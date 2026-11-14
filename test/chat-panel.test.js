@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { rendererSource } from "./renderer-source.js";
 
 /**
  * The 问答 panel's risk controls.
@@ -17,7 +18,7 @@ import { fileURLToPath } from "node:url";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const read = (rel) => fs.readFileSync(path.join(HERE, "..", rel), "utf8");
 
-const APP = read("desktop/app.js");
+const APP = rendererSource();
 const MAIN = read("desktop/main.js");
 const PRELOAD = read("desktop/preload.cjs");
 const HTML = read("desktop/index.html");
@@ -80,8 +81,8 @@ test("a truncated answer says so, and a dropped stream tail is not lost", () => 
 });
 
 test("the model list is the enabled allowlist, not every upstream model", () => {
-  // snapshot.models is the agent-facing list (added models only).
-  assert.match(APP, /return \(snapshot\?\.models \|\| \[\]\)\.filter/);
+  // state.snapshot.models is the agent-facing list (added models only).
+  assert.match(APP, /return \(state\.snapshot\?\.models \|\| \[\]\)\.filter/);
 });
 
 test("a failed turn is not carried into the next question", () => {

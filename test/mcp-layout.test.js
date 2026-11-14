@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { rendererSource } from "./renderer-source.js";
 
 /**
  * A long MCP test verdict (eight tool names) used to knock the row's lamps
@@ -16,7 +17,7 @@ import { fileURLToPath } from "node:url";
  */
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const APP = fs.readFileSync(path.join(HERE, "..", "desktop", "app.js"), "utf8");
+const APP = rendererSource();
 const CSS = fs.readFileSync(path.join(HERE, "..", "desktop", "styles.css"), "utf8");
 
 const esc = (value) => String(value)

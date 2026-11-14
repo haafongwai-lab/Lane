@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { rendererSource } from "./renderer-source.js";
 
 /**
  * How a multi-round question is billed and how it ends.
@@ -20,7 +21,7 @@ import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const MAIN = fs.readFileSync(path.join(HERE, "..", "desktop", "main.js"), "utf8");
-const APP = fs.readFileSync(path.join(HERE, "..", "desktop", "app.js"), "utf8");
+const APP = rendererSource();
 
 test("the token budget counts growth, not each round's re-sent context", () => {
   // The delta is taken against the previous round's prompt size.

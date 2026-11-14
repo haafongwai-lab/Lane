@@ -1,0 +1,1010 @@
+import { $ } from "./util.js";
+import { esc } from "../format.js";
+import { compact } from "./shared.js";
+import { state } from "./state.js";
+import { toast } from "../app.js";
+import { renderMarkdown } from "./markdown.js";
+
+// ---- 问答 -----------------------------------------------------------------
+//
+// Lane's own console. The look follows DSH's chat: the assistant's text flows
+// without a bubble, the user's words sit in a soft bubble on the right, and the
+// composer is a floating card docked at the bottom. The page scrolls as one -
+// there is no scrollbar of its own inside the transcript.
+//
+// Two sets of limits live here rather than in the page's markup: the context
+// kept between turns (so a long conversation does not blow the model's window)
+// and the send cadence. The tool-loop budgets (rounds, tokens, time) are
+// enforced in the main process, where the loop actually runs.
+
+const CHAT_MIN_GAP_MS = 2000;
+// The answer and the carried context are both 128k. They were 32768 and 6000,
+// which cut long answers short and threw away most of a conversation the
+// models can hold: every model in the pool advertises a 960k-1M window, so a
+// 128k working set is comfortable and leaves room for the prompt.
+const CHAT_MAX_TOKENS = 131072;
+const CHAT_CONTEXT_TOKEN_CEILING = 131072;
+const CHAT_DEFAULT_HISTORY_TURNS = 40;
+
+let chatHistory = [];
+let chatBusy = false;
+let chatLastSentAt = 0;
+let chatCurrentId = "";
+let chatSelectedModel = "";
+let chatModelsKey = "";
+let chatPrefs = null;
+let chatMcpServers = [];
+let chatMcpKey = "";
+
+const CHAT_CHECK_SVG = '<svg viewBox="0 0 14 14" width="14" height="14" fill="none" aria-hidden="true"><path d="M3 7.5l2.5 2.5L11 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
+function chatModelList() {
+  return (state.snapshot?.models || []).filter((model) => model && model.id);
+}
+
+function chatRoughTokens(text) {
+  const s = String(text || "");
+  const cjk = (s.match(/[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]/g) || []).length;
+  return Math.ceil(cjk + (s.length - cjk) / 4);
+}
+
+// The picker lists the enabled models (the same allowlist the agents read).
+export function renderChatModels() {
+  const label = $("#chat-model-label");
+  const button = $("#chat-model-button");
+  const menu = $("#chat-model-menu");
+  if (!label || !button || !menu) return;
+  const models = chatModelList();
+  if (!models.some((m) => m.id === chatSelectedModel)) chatSelectedModel = models[0]?.id || "";
+  const current = models.find((m) => m.id === chatSelectedModel);
+  label.textContent = current ? (current.name || current.id) : (models.length ? "选择模型" : "无可用模型");
+  button.disabled = !models.length || chatBusy;
+
+  const key = `${models.map((m) => `${m.id}:${m.name || ""}`).join("|")}#${chatSelectedModel}`;
+  if (key !== chatModelsKey) {
+    chatModelsKey = key;
+    menu.innerHTML = models.length
+      ? models.map((m) => {
+        const on = m.id === chatSelectedModel;
+        return `<button type="button" class="chat-model-option${on ? " selected" : ""}" role="option" aria-selected="${on}" data-model="${esc(m.id)}"><span class="chat-model-name">${esc(m.name || m.id)}</span><span class="chat-model-check">${on ? CHAT_CHECK_SVG : ""}</span></button>`;
+      }).join("")
+      : '<div class="chat-model-none">还没有启用任何模型</div>';
+  }
+
+  const send = $("#chat-send");
+  if (send) send.disabled = !models.length || chatBusy;
+  if (!models.length) {
+    const log = $("#chat-log");
+    if (log && !chatHistory.length) {
+      chatResetEmpty("先到「模型」页启用一个模型。");
+    }
+  }
+}
+
+function chatMenuOpen(open) {
+  const menu = $("#chat-model-menu");
+  const button = $("#chat-model-button");
+  if (!menu || !button) return;
+  menu.hidden = !open;
+  button.setAttribute("aria-expanded", String(Boolean(open)));
+}
+
+// ---- MCP picker -----------------------------------------------------------
+export async function loadChatPrefs() {
+  try { chatPrefs = await window.lane.consolePrefs(); } catch { chatPrefs = chatPrefs || { mcpEnabled: false, mcpServers: [] }; }
+  try { chatMcpServers = (await window.lane.mcpList())?.servers || []; } catch { chatMcpServers = []; }
+  renderChatMcp();
+  renderChatEffort();
+}
+
+function renderChatMcp() {
+  const master = $("#chat-mcp-enabled");
+  const localBox = $("#chat-local-tools");
+  const list = $("#chat-mcp-servers");
+  const count = $("#chat-mcp-count");
+  const hint = $("#chat-mcp-enabled-hint");
+  if (!master || !list) return;
+
+  // Local tools are a separate switch: they read Lane's own state and never
+  // reach an upstream, so they stay on unless the user turns them off.
+  if (localBox) {
+    localBox.checked = chatPrefs?.localTools !== false;
+    localBox.disabled = chatBusy;
+  }
+
+  const usable = chatMcpServers.filter((server) => server && !server.off);
+  master.checked = chatPrefs?.mcpEnabled === true;
+  master.disabled = chatBusy;
+  const chosen = Array.isArray(chatPrefs?.mcpServers) ? chatPrefs.mcpServers : [];
+  const picked = usable.filter((server) => chosen.includes(server.name)).length;
+
+  // One row per server: a switch, its transport, and whether it is selected.
+  // A server the switch has turned off is dimmed but still listed, so it is
+  // obvious what is available rather than what has silently disappeared.
+  const key = `${usable.map((s) => `${s.name}:${s.transport || ""}`).join("|")}#${chosen.join(",")}#${master.checked}#${chatBusy}`;
+  if (key !== chatMcpKey) {
+    chatMcpKey = key;
+    if (!usable.length) {
+      list.innerHTML = '<p class="chat-menu-empty">扩展页里还没有启用的 MCP 服务器。</p>';
+    } else {
+      list.innerHTML = usable.map((server) => {
+        const on = chosen.includes(server.name);
+        return '<label class="chat-menu-row sub' + (master.checked ? "" : " muted") + '">' +
+          '<span class="chat-menu-row-main"><b>' + esc(server.name) + '</b></span>' +
+          '<input type="checkbox" class="chat-menu-check" data-mcp-server="' + esc(server.name) + '"' +
+          (on ? " checked" : "") + (master.checked ? "" : " disabled") + '>' +
+          '<span class="chat-menu-track"><span class="chat-menu-knob"></span></span></label>';
+      }).join("");
+    }
+  }
+
+  if (hint) hint.textContent = master.checked ? `${picked}/${usable.length}` : "已关闭";
+  if (count) {
+    const n = (master.checked ? chosen.length : 0) + (chatPrefs?.localTools !== false ? 1 : 0);
+    count.hidden = n === 0;
+    count.textContent = n ? String(n) : "";
+  }
+}
+
+// The reasoning level, shaped after dsh-effort-switcher (the plugin this was
+// asked to follow): a quiet trigger that names the current level, and a panel
+// that opens above it holding a gradient slider — 26px rail, 30px white knob
+// travelling between 15px insets, 4px ticks on the rail, and a blue-to-violet
+// bloom that fades in at the top level. The panel is a frosted surface, not a
+// plain menu. Dragging only moves a draft; the value is saved on release.
+// The slider's stops come from the SELECTED MODEL's own reasoning levels.
+// They are not the same across the pool — hy4free offers only "high",
+// deepseek-v4.1 offers none/low/high/max, qoder offers low/medium/xhigh — so a
+// fixed five-stop slider could send a level the upstream rejects outright.
+// "自动" is always first and means "send no reasoning_effort at all".
+const CHAT_EFFORT_LABELS = {
+  none: { label: "不思考", desc: "不推理直接作答，最快最省。" },
+  minimal: { label: "极轻", desc: "几乎不推理。" },
+  low: { label: "轻度", desc: "简单问题略作推理。" },
+  medium: { label: "中度", desc: "平衡速度与质量。" },
+  high: { label: "深度", desc: "最深推理，耗时更长，适合复杂任务。" },
+  xhigh: { label: "极深", desc: "比深度更充分的推理。" },
+  max: { label: "最大", desc: "模型允许的最深推理，最慢最贵。" }
+};
+const CHAT_EFFORT_AUTO = { value: "", label: "自动", desc: "由模型决定，通常最稳。" };
+
+// The levels the current model advertises, with 自动 in front. A model that
+// declares none (a plain non-reasoning model) still gets 自动 alone, and the
+// slider then has nothing to drag.
+function chatEffortLevels() {
+  const model = chatModelList().find((item) => item.id === chatSelectedModel);
+  const offered = Array.isArray(model?.efforts) ? model.efforts.filter((effort) => typeof effort === "string" && effort) : [];
+  const seen = new Set();
+  const stops = [CHAT_EFFORT_AUTO];
+  for (const effort of offered) {
+    if (seen.has(effort)) continue;
+    seen.add(effort);
+    const known = CHAT_EFFORT_LABELS[effort];
+    stops.push({ value: effort, label: known?.label || effort, desc: known?.desc || `模型档位 ${effort}。` });
+  }
+  return stops;
+}
+
+function chatEffortIndex() {
+  const level = String(chatPrefs?.effort ?? "");
+  const at = chatEffortLevels().findIndex((item) => item.value === level);
+  return at < 0 ? 0 : at;
+}
+
+// Paints the slider for one index. The knob travels between the first and last
+// tick, which sit 15px in from each end — the same geometry the reference uses,
+// so a tick is exactly under the knob at every stop.
+function chatEffortPaint(index) {
+  const levels = chatEffortLevels();
+  const last = levels.length - 1;
+  const level = levels[index] || levels[0];
+  const percent = last ? (index / last) * 100 : 0;
+  const fill = $("#chat-effort-fill");
+  if (fill) {
+    fill.style.width = `calc(15px + (100% - 30px) * ${percent / 100})`;
+    fill.classList.toggle("max", index === last);
+  }
+  const knob = $("#chat-effort-knob");
+  if (knob) knob.style.left = `calc(15px + (100% - 30px) * ${percent / 100})`;
+  const value = $("#chat-effort-value");
+  if (value) value.textContent = level.label;
+  const desc = $("#chat-effort-desc");
+  if (desc) desc.textContent = level.desc;
+  const range = $("#chat-effort-range");
+  if (range) {
+    range.value = String(index);
+    range.setAttribute("aria-valuetext", level.label);
+  }
+  const ticks = $("#chat-effort-ticks");
+  if (ticks) {
+    [...ticks.children].forEach((tick, at) => tick.classList.toggle("active", at <= index));
+  }
+}
+
+function renderChatEffort() {
+  const label = $("#chat-effort-label");
+  const button = $("#chat-effort-button");
+  if (!label) return;
+  const index = chatEffortIndex();
+  // The button always reads 思考强度: it names the control, and the chosen
+  // level is shown in the panel's head row. A caption that swapped with the
+  // level made the button change width as the slider moved.
+  label.textContent = "思考强度";
+  button?.classList.toggle("set", index > 0);
+
+  // One tick per stop, rebuilt only when the model's level list changes.
+  const levels = chatEffortLevels();
+  const ticks = $("#chat-effort-ticks");
+  const key = levels.map((item) => item.value).join("|");
+  if (ticks && ticks.dataset.key !== key) {
+    ticks.dataset.key = key;
+    ticks.replaceChildren(...levels.map(() => {
+      const tick = document.createElement("span");
+      tick.className = "chat-effort-tick";
+      return tick;
+    }));
+  }
+  const range = $("#chat-effort-range");
+  if (range) {
+    range.max = String(Math.max(0, levels.length - 1));
+    // A model with no levels of its own has nothing to drag.
+    range.disabled = levels.length < 2;
+  }
+  chatEffortPaint(index);
+}
+
+async function saveChatPrefs(patch) {
+  try {
+    chatPrefs = await window.lane.consolePrefs(patch);
+    chatMcpKey = "";
+    renderChatMcp();
+    renderChatEffort();
+  } catch (error) {
+    toast(error.message || "保存失败", true);
+  }
+}
+
+// ---- transcript -----------------------------------------------------------
+//
+// The empty transcript is the Lane mark rather than a paragraph: it is the
+// first thing a new conversation shows, and a logo says what this page is
+// faster than a sentence does. A subtitle is kept only where it explains an
+// actual condition (no model enabled, an empty saved session).
+function chatEmptyNode(message = "") {
+  const node = document.createElement("div");
+  node.className = "chat-empty";
+  // The Lane wordmark itself, in the same italic serif the sidebar uses -
+  // an artistic word rather than an icon, and it needs no image asset.
+  const mark = document.createElement("span");
+  mark.className = "chat-empty-wordmark";
+  mark.textContent = "Lane";
+  mark.setAttribute("aria-hidden", "true");
+  node.append(mark);
+  if (message) {
+    const text = document.createElement("p");
+    text.textContent = message;
+    node.append(text);
+  }
+  return node;
+}
+
+function chatResetEmpty(message = "") {
+  const log = $("#chat-log");
+  if (!log) return;
+  chatClearLog();
+  log.append(chatEmptyNode(message));
+}
+function chatAtBottom() {
+  return window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 160;
+}
+
+function chatBubble(role, text = "") {
+  const log = $("#chat-log");
+  if (!log) return null;
+  const empty = log.querySelector(".chat-empty");
+  if (empty) empty.remove();
+  const follow = chatAtBottom();
+  const node = document.createElement("div");
+  node.className = `chat-msg ${role}`;
+  const body = document.createElement("div");
+  body.className = "chat-text";
+  body.textContent = text;
+  node.append(body);
+  // An assistant turn carries two quiet actions: copy the whole answer, and
+  // ask again. They appear on hover so a long transcript stays readable.
+  if (role === "assistant") {
+    const actions = document.createElement("div");
+    actions.className = "chat-actions";
+    const copy = document.createElement("button");
+    copy.type = "button";
+    copy.className = "chat-action";
+    copy.dataset.chatAction = "copy";
+    copy.textContent = "复制";
+    const retry = document.createElement("button");
+    retry.type = "button";
+    retry.className = "chat-action";
+    retry.dataset.chatAction = "retry";
+    retry.textContent = "重新回答";
+    // 继续 asks for the rest of a long answer. It keeps the turn instead of
+    // replacing it, so the model carries on from where it stopped.
+    const more = document.createElement("button");
+    more.type = "button";
+    more.className = "chat-action";
+    more.dataset.chatAction = "continue";
+    more.textContent = "继续";
+    actions.append(copy, retry, more);
+    node.append(actions);
+  }
+  log.append(node);
+  if (follow) chatScroll(true);
+  chatUpdateToBottom();
+  return body;
+}
+
+// The floating 回到底部 button: shown once the reader has left the end of the
+// transcript, hidden again the moment they are back. DSH keys this off its
+// scroll container; Lane's transcript is the page, so the page's own scroll
+// position is the same signal.
+function chatUpdateToBottom() {
+  const button = $("#chat-to-bottom");
+  if (!button) return;
+  const atBottom = chatAtBottom();
+  button.hidden = atBottom;
+}
+
+window.addEventListener("scroll", chatUpdateToBottom, { passive: true });
+
+// Follow the answer only while the reader is at the bottom.
+export function chatScroll(force = false) {
+  if (force || chatAtBottom()) window.scrollTo(0, document.documentElement.scrollHeight);
+}
+
+// A tool call is a transient status, not a transcript entry: the user asked
+// only to see which MCP is being used, so this writes one line above the
+// composer and clears it when the call returns.
+function chatToolStatus(text) {
+  const el = $("#chat-tool-status");
+  if (!el) return;
+  if (!text) { el.hidden = true; el.textContent = ""; return; }
+  el.hidden = false;
+  el.textContent = text;
+}
+
+// A collapsible 思考 block above the answer. DSH keeps reasoning available
+// rather than discarding it; this does the same with a <details> element so
+// it needs no state of its own.
+function chatReasoningPaint(answer, text) {
+  if (!answer) return;
+  const host = answer.parentElement;
+  if (!host) return;
+  let block = host.querySelector(".chat-reasoning");
+  if (!block) {
+    block = document.createElement("details");
+    block.className = "chat-reasoning";
+    const summary = document.createElement("summary");
+    summary.className = "chat-reasoning-summary";
+    summary.textContent = "思考过程";
+    const body = document.createElement("div");
+    body.className = "chat-reasoning-body";
+    block.append(summary, body);
+    host.insertBefore(block, answer);
+  }
+  const body = block.querySelector(".chat-reasoning-body");
+  if (body) body.textContent = text;
+}
+
+let chatPaintAt = 0;
+
+// The longest prefix that later text cannot change: everything up to the last
+// blank line outside a fenced block. Markdown is line-oriented, so a boundary
+// there is final once text after it has started arriving.
+function chatStablePrefix(text) {
+  const src = String(text || "");
+  let inFence = false;
+  let cut = 0;
+  let at = 0;
+  while (at <= src.length) {
+    const nl = src.indexOf("\n", at);
+    const line = src.slice(at, nl < 0 ? src.length : nl);
+    if (/^\s*```/.test(line)) inFence = !inFence;
+    if (!inFence && !line.trim() && nl >= 0) cut = nl + 1;
+    if (nl < 0) break;
+    at = nl + 1;
+  }
+  return cut;
+}
+
+// Two layers: a settled prefix that is rendered once, and a tail rebuilt on
+// every tick. At 15k characters the old whole-answer rebuild threw away every
+// node on each pass; now only the tail is replaced while the answer grows.
+function chatPaint(el, text, force = false) {
+  if (!el) return;
+  const now = Date.now();
+  if (!force && now - chatPaintAt < 80) return;
+  chatPaintAt = now;
+  const src = String(text || "");
+  const cut = force ? 0 : chatStablePrefix(src);
+  const settled = src.slice(0, cut);
+  const tail = src.slice(cut);
+
+  let layer = el.querySelector(":scope > .chat-md-settled");
+  let live = el.querySelector(":scope > .chat-md-live");
+  if (!layer || !live) {
+    // The reasoning block, if any, stays; only the text layers are replaced.
+    el.replaceChildren();
+    layer = document.createElement("div");
+    layer.className = "chat-md-settled";
+    live = document.createElement("div");
+    live.className = "chat-md-live";
+    el.append(layer, live);
+  }
+  if (layer.dataset.settled !== settled) {
+    layer.dataset.settled = settled;
+    layer.replaceChildren(renderMarkdown(settled));
+  }
+  live.replaceChildren(renderMarkdown(tail));
+}
+
+export function chatSetBusy(busy) {
+  chatBusy = busy;
+  const send = $("#chat-send");
+  const stop = $("#chat-stop");
+  const input = $("#chat-input");
+  if (send) send.hidden = busy;
+  if (send) send.disabled = busy || !chatModelList().length;
+  if (stop) stop.hidden = !busy;
+  if (input) input.disabled = busy;
+  renderChatModels();
+  renderChatMcp();
+}
+
+// Trimming is never silent: an answer that suddenly cannot resolve "it" or
+// "the one above" is confusing unless the user knows the early turns went.
+function chatTrimHistory({ notify = false } = {}) {
+  const turns = Math.max(1, Number(chatPrefs?.historyTurns || CHAT_DEFAULT_HISTORY_TURNS));
+  const limit = turns * 2;
+  if (chatHistory.length <= limit) return 0;
+  const dropped = Math.ceil((chatHistory.length - limit) / 2);
+  chatHistory = chatHistory.slice(-limit);
+  if (notify) toast(`已丢弃最早的 ${dropped} 轮对话，只保留最近 ${turns} 轮`);
+  return dropped;
+}
+
+// A message's content is a string for a plain question and a parts array when
+// files ride along. Only the text parts cost tokens here; an image's size is
+// the gateway's business, not this estimate's.
+function chatContentTokens(content) {
+  if (typeof content === "string") return chatRoughTokens(content);
+  if (!Array.isArray(content)) return 0;
+  return content.reduce((sum, part) => sum + (part?.type === "text" ? chatRoughTokens(part.text) : 0), 0);
+}
+
+function chatBuildMessages(content) {
+  chatTrimHistory();
+  let hist = chatHistory.slice();
+  // Token guard on top of the turn guard: drop the oldest pairs until the
+  // carried context fits, so a few huge turns cannot fill the window either.
+  const chars = (rows) => rows.reduce((sum, row) => sum + chatContentTokens(row.content), 0);
+  while (hist.length >= 2 && chars(hist) + chatContentTokens(content) > CHAT_CONTEXT_TOKEN_CEILING) {
+    hist = hist.slice(2);
+  }
+  return [...hist, { role: "user", content }];
+}
+
+// A question typed while an answer streams waits for it instead of being
+// refused: the text stays in the box and is sent when the turn ends.
+let chatQueued = null;
+
+// ---- attachments ----------------------------------------------------------
+//
+// Images go to the model as image parts; text files are read here and inlined
+// as a fenced block. Both are ordinary message content, so the request shape a
+// vendor sees is unchanged - it just carries more of it.
+//
+// Limits are deliberate: a base64 image is roughly a third larger than the
+// file, and a 128k context will not survive several of them. Text is capped by
+// characters for the same reason.
+const CHAT_IMAGE_MAX_BYTES = 4 * 1024 * 1024;
+const CHAT_TEXT_MAX_BYTES = 512 * 1024;
+const CHAT_TEXT_MAX_CHARS = 24_000;
+const CHAT_ATTACH_MAX = 6;
+const CHAT_IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"];
+let chatAttachments = [];
+
+function chatAttachmentSize(bytes) {
+  const n = Number(bytes) || 0;
+  if (n >= 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
+  if (n >= 1024) return `${Math.round(n / 1024)} KB`;
+  return `${n} B`;
+}
+
+function renderChatAttachments() {
+  const tray = $("#chat-attach-tray");
+  if (!tray) return;
+  if (!chatAttachments.length) {
+    tray.hidden = true;
+    tray.replaceChildren();
+    return;
+  }
+  tray.hidden = false;
+  tray.replaceChildren(...chatAttachments.map((item, index) => {
+    const chip = document.createElement("div");
+    chip.className = `chat-attach-chip${item.kind === "image" ? " image" : ""}`;
+    if (item.kind === "image") {
+      const thumb = document.createElement("img");
+      thumb.src = item.dataUrl;
+      thumb.alt = item.name;
+      chip.append(thumb);
+    }
+    const label = document.createElement("span");
+    label.className = "chat-attach-name";
+    label.textContent = item.name;
+    const size = document.createElement("span");
+    size.className = "chat-attach-size";
+    size.textContent = chatAttachmentSize(item.bytes);
+    const drop = document.createElement("button");
+    drop.type = "button";
+    drop.className = "chat-attach-drop";
+    drop.dataset.attachDrop = String(index);
+    drop.setAttribute("aria-label", `移除 ${item.name}`);
+    drop.textContent = "✕";
+    chip.append(label, size, drop);
+    return chip;
+  }));
+}
+
+function readFileAs(file, as) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("读取失败"));
+    reader.onload = () => resolve(reader.result);
+    if (as === "dataUrl") reader.readAsDataURL(file);
+    else reader.readAsText(file);
+  });
+}
+
+async function addChatFiles(fileList) {
+  const files = [...(fileList || [])];
+  if (!files.length) return;
+  for (const file of files) {
+    if (chatAttachments.length >= CHAT_ATTACH_MAX) {
+      toast(`最多附加 ${CHAT_ATTACH_MAX} 个文件`, true);
+      break;
+    }
+    const isImage = CHAT_IMAGE_TYPES.includes(file.type);
+    if (isImage) {
+      if (file.size > CHAT_IMAGE_MAX_BYTES) {
+        toast(`图片过大：${file.name}（上限 4 MB）`, true);
+        continue;
+      }
+      try {
+        const dataUrl = await readFileAs(file, "dataUrl");
+        chatAttachments.push({ kind: "image", name: file.name, bytes: file.size, mime: file.type, dataUrl });
+      } catch { toast(`读取失败：${file.name}`, true); }
+      continue;
+    }
+    if (file.size > CHAT_TEXT_MAX_BYTES) {
+      toast(`文件过大：${file.name}（上限 512 KB）`, true);
+      continue;
+    }
+    try {
+      const text = String(await readFileAs(file, "text") || "");
+      const clipped = text.length > CHAT_TEXT_MAX_CHARS
+        ? `${text.slice(0, CHAT_TEXT_MAX_CHARS)}\n…（已截断，原文件 ${text.length} 字符）`
+        : text;
+      chatAttachments.push({ kind: "text", name: file.name, bytes: file.size, text: clipped });
+    } catch { toast(`读取失败：${file.name}`, true); }
+  }
+  renderChatAttachments();
+}
+
+// The message content for one turn: text parts plus image parts, with text
+// files inlined as fenced blocks the model can read as code.
+function chatAttachContent(prompt) {
+  const parts = [];
+  if (prompt) parts.push({ type: "text", text: prompt });
+  for (const item of chatAttachments) {
+    if (item.kind === "text") {
+      const fence = item.name.split(".").pop() || "";
+      parts.push({ type: "text", text: `\n\n文件 ${item.name}：\n\n\`\`\`${fence}\n${item.text}\n\`\`\`` });
+    }
+  }
+  // Images come last so the prompt reads first in the message.
+  for (const item of chatAttachments) {
+    if (item.kind === "image") parts.push({ type: "image_url", image_url: { url: item.dataUrl } });
+  }
+  return parts.length === 1 && parts[0].type === "text" ? parts[0].text : parts;
+}
+
+function chatAttachmentNames() {
+  return chatAttachments.map((item) => item.name).join("、");
+}
+
+async function sendChat() {
+  if (chatBusy) {
+    const pending = $("#chat-input");
+    const text = String(pending?.value || "").trim();
+    if (!text) return;
+    chatQueued = text;
+    toast("已排队，上一条回答结束后发送");
+    return;
+  }
+  const input = $("#chat-input");
+  const typed = String(input?.value || "").trim();
+  // An attachment alone is a valid turn: "what is this screenshot" needs no
+  // typed text.
+  if (!typed && !chatAttachments.length) return;
+  const text = chatQuickCommand(typed);
+  const model = chatSelectedModel;
+  if (!model) { toast("先在「模型」页启用一个模型", true); return; }
+  const since = Date.now() - chatLastSentAt;
+  if (since < CHAT_MIN_GAP_MS) {
+    toast(`请稍等 ${Math.ceil((CHAT_MIN_GAP_MS - since) / 1000)} 秒再发`);
+    return;
+  }
+  chatLastSentAt = Date.now();
+  input.value = "";
+  input.style.height = "";
+
+  // The bubble shows what was attached, so the transcript records it.
+  const attached = chatAttachmentNames();
+  chatBubble("user", attached ? `${text || "（见附件）"}\n\n附件：${attached}` : text);
+  const answer = chatBubble("assistant", "");
+  if (answer) answer.classList.add("streaming");
+  // The content is a string for a plain question and a parts array when files
+  // ride along; both are ordinary message content to the gateway.
+  const content = chatAttachContent(text);
+  const messages = chatBuildMessages(content);
+  // Attachments belong to this turn only.
+  const sentNames = attached;
+  chatAttachments = [];
+  renderChatAttachments();
+  const id = `c${Date.now()}${Math.floor(Math.random() * 1000)}`;
+  chatCurrentId = id;
+  chatSetBusy(true);
+  chatScroll(true);
+
+  let streamed = "";
+  let reasoned = "";
+  const off = window.lane.onConsoleDelta((msg) => {
+    if (!msg || msg.id !== id) return;
+    if (msg.toolServers) {
+      if (msg.toolServers.error) toast(`MCP「${msg.toolServers.name}」未打开：${msg.toolServers.error}`, true);
+      return;
+    }
+    if (msg.tool) {
+      if (msg.tool.phase === "notice") { toast(msg.tool.text || ""); return; }
+      if (msg.tool.phase === "start") {
+        const server = msg.tool.server || String(msg.tool.name || "").split("__")[0] || "MCP";
+        // A local tool reads Lane's own state; an MCP tool runs on a server.
+        // The line names which, so 「Lane 本地 MCP」 never appears.
+        chatToolStatus(server === "Lane 本地" ? `正在读取 Lane 状态（${msg.tool.name}）…` : `正在调用「${server} MCP」…`);
+      } else {
+        chatToolStatus("");
+      }
+      return;
+    }
+    if (msg.text) {
+      streamed += msg.text;
+      if (answer) { answer.classList.remove("reasoning"); chatPaint(answer, streamed); chatScroll(); }
+    } else if (msg.reasoning) {
+      reasoned += msg.reasoning;
+      // The reasoning accumulates into its own collapsible block, so it stays
+      // readable after the answer replaces it on screen.
+      if (answer) chatReasoningPaint(answer, reasoned);
+      chatScroll();
+    }
+  });
+  try {
+    const result = await window.lane.consoleChat({ id, model, messages, maxTokens: CHAT_MAX_TOKENS });
+    if (result?.ok) {
+      const final = result.text || streamed;
+      if (answer) {
+        if (final) chatPaint(answer, final, true);
+        else answer.textContent = result.rounds > 1 ? "（工具已执行，模型未给出文字）" : "（空回答）";
+        answer.classList.remove("streaming", "reasoning");
+        // The note says what ended the run AND that an answer was still
+        // produced from what the tools returned, so "已停止" never reads as a
+        // silent failure.
+        const wrapped = final ? "，已用已查到的结果作答" : "";
+        if (result.truncated) chatNote(answer, "回答达到长度上限，已被截断");
+        else if (result.stopped === "rounds") chatNote(answer, `已达工具轮数上限（${result.rounds} 轮）${wrapped}`);
+        else if (result.stopped === "tokens") chatNote(answer, `已达本次提问的 token 预算${wrapped}`);
+        else if (result.stopped === "time") chatNote(answer, `已达本次提问的耗时上限${wrapped}`);
+        chatMetaLine(answer, result.meta);
+      }
+      // Only a successful turn becomes context; keep the final text only.
+      chatHistory.push({ role: "user", content: sentNames ? `${text || "（见附件）"}\n\n附件：${sentNames}` : text }, { role: "assistant", content: final });
+      chatTrimHistory({ notify: true });
+    } else if (!result?.cancelled) {
+      if (answer) { answer.textContent = result?.error || "请求失败"; answer.classList.add("error"); answer.classList.remove("streaming"); }
+      toast(result?.error || "请求失败", true);
+    } else {
+      // A stopped turn keeps whatever it managed to say: the user pressed
+      // stop, not delete, and asking "continue" next needs that text as
+      // context. Nothing is kept when nothing was produced.
+      const partial = streamed || reasoned;
+      if (answer) {
+        answer.classList.remove("streaming", "reasoning");
+        if (!partial) answer.textContent = "已停止";
+      }
+      if (partial) {
+        chatHistory.push({ role: "user", content: text }, { role: "assistant", content: partial });
+        chatTrimHistory({ notify: true });
+      }
+    }
+  } catch (error) {
+    if (answer) { answer.textContent = error.message || "请求失败"; answer.classList.add("error"); answer.classList.remove("streaming"); }
+    toast(error.message || "请求失败", true);
+  } finally {
+    off?.();
+    chatCurrentId = "";
+    chatSetBusy(false);
+    $("#chat-input")?.focus();
+    // A question that arrived mid-answer goes out now.
+    if (chatQueued) {
+      const next = chatQueued;
+      chatQueued = null;
+      const box = $("#chat-input");
+      if (box) { box.value = next; box.dispatchEvent(new Event("input")); }
+      sendChat();
+    }
+  }
+}
+
+// What the turn cost, under the answer: the model, the tokens this question
+// added, how long it took, and how many rounds the tool loop used. The same
+// numbers the journal records, so the panel and the 积分花费 page agree.
+function chatMetaLine(anchor, meta) {
+  if (!anchor || !meta) return;
+  const parts = [];
+  if (meta.model) parts.push(meta.model);
+  if (Number.isFinite(meta.tokens) && meta.tokens > 0) parts.push(`${compact(meta.tokens)} tokens`);
+  if (Number.isFinite(meta.elapsedMs) && meta.elapsedMs > 0) {
+    parts.push(meta.elapsedMs >= 1000 ? `${(meta.elapsedMs / 1000).toFixed(1)} 秒` : `${meta.elapsedMs} 毫秒`);
+  }
+  if (Number.isFinite(meta.rounds) && meta.rounds > 1) parts.push(`${meta.rounds} 轮工具`);
+  if (!parts.length) return;
+  const line = document.createElement("div");
+  line.className = "chat-meta";
+  line.textContent = parts.join(" · ");
+  anchor.parentElement?.appendChild(line);
+}
+
+function chatNote(anchor, text) {
+  if (!anchor) return;
+  const note = document.createElement("div");
+  note.className = "chat-truncated";
+  note.textContent = text;
+  anchor.parentElement?.appendChild(note);
+}
+
+// Copy and retry, delegated: the transcript is rebuilt as answers stream.
+document.addEventListener("click", (event) => {
+  const action = event.target.closest("[data-chat-action]");
+  if (!action) return;
+  const message = action.closest(".chat-msg.assistant");
+  const body = message?.querySelector(".chat-text");
+  if (!body) return;
+  if (action.dataset.chatAction === "copy") {
+    navigator.clipboard.writeText(body.textContent || "").then(() => {
+      action.textContent = "已复制";
+      setTimeout(() => { action.textContent = "复制"; }, 1600);
+    }).catch(() => toast("复制失败", true));
+    return;
+  }
+  if (action.dataset.chatAction === "continue") {
+    // Continue from what is already there: the previous answer stays in the
+    // context, and the prompt asks only for the rest.
+    const box = $("#chat-input");
+    if (box) {
+      box.value = "继续，接着上面没说完的地方写，不要重复已经说过的内容。";
+      box.dispatchEvent(new Event("input"));
+    }
+    sendChat();
+    return;
+  }
+  if (action.dataset.chatAction === "retry") {
+    // Ask the same question again: the turn's own prompt is the user message
+    // right before it.
+    const previous = message.previousElementSibling;
+    const prompt = previous?.classList.contains("chat-msg")
+      ? (previous.querySelector(".chat-text")?.textContent || "").trim()
+      : "";
+    if (!prompt) { toast("找不到这条回答对应的问题", true); return; }
+    // Drop the turn being replaced so the retry does not read as a follow-up.
+    if (chatHistory.length >= 2 && chatHistory[chatHistory.length - 1].content === (body.textContent || "")) {
+      chatHistory = chatHistory.slice(0, -2);
+    }
+    const input = $("#chat-input");
+    if (input) { input.value = prompt; input.dispatchEvent(new Event("input")); }
+    sendChat();
+    return;
+  }
+});
+
+$("#chat-to-bottom")?.addEventListener("click", () => {
+  window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "smooth" });
+  chatUpdateToBottom();
+});
+
+// Clearing keeps the 回到底部 button: it lives inside the transcript, so
+// replacing the transcript's innerHTML would delete it.
+function chatClearLog() {
+  const log = $("#chat-log");
+  if (!log) return;
+  [...log.querySelectorAll(".chat-msg, .chat-empty")].forEach((node) => node.remove());
+}
+
+// A few shorthand commands, because these are the questions this panel exists
+// to answer. They are ordinary prompts; the model decides to call the tool.
+const CHAT_QUICK = {
+  "/花费": "查一下我最近的积分花费：请求数、总积分，以及按模型和客户端的分布。",
+  "/余额": "我有多少剩余额度？各账号分别还有多少，什么时候重置？",
+  "/插件": "Lane 的插件现在是什么版本？有没有可更新的？",
+  "/模型": "现在有哪些可用模型？各自的积分倍率和上下文窗口是多少，哪个最省？",
+  "/mcp": "Lane 注册了哪些 MCP 服务器？分别是什么状态？",
+  "/账号": "我登录了哪些上游账号？各自的站点、是否参与模型池、今天签到情况？"
+};
+
+function chatQuickCommand(text) {
+  const key = String(text || "").trim().toLowerCase();
+  return CHAT_QUICK[key] || text;
+}
+
+$("#chat-attach")?.addEventListener("click", () => $("#chat-file")?.click());
+$("#chat-file")?.addEventListener("change", async (event) => {
+  await addChatFiles(event.target.files);
+  // Reset so picking the same file twice still fires.
+  event.target.value = "";
+});
+$("#chat-attach-tray")?.addEventListener("click", (event) => {
+  const drop = event.target.closest("[data-attach-drop]");
+  if (!drop) return;
+  chatAttachments.splice(Number(drop.dataset.attachDrop), 1);
+  renderChatAttachments();
+});
+
+// Dropping files on the transcript or the composer attaches them.
+for (const id of ["chat-log", "chat-input"]) {
+  const host = document.getElementById(id);
+  if (!host) continue;
+  host.addEventListener("dragover", (event) => {
+    if (!event.dataTransfer?.types?.includes("Files")) return;
+    event.preventDefault();
+    host.classList.add("drop-target");
+  });
+  host.addEventListener("dragleave", () => host.classList.remove("drop-target"));
+  host.addEventListener("drop", async (event) => {
+    if (!event.dataTransfer?.files?.length) return;
+    event.preventDefault();
+    host.classList.remove("drop-target");
+    await addChatFiles(event.dataTransfer.files);
+  });
+}
+
+// Pasting an image into the composer attaches it, the way a chat app does.
+$("#chat-input")?.addEventListener("paste", async (event) => {
+  const files = [...(event.clipboardData?.files || [])];
+  if (!files.length) return;
+  event.preventDefault();
+  await addChatFiles(files);
+});
+
+$("#chat-send")?.addEventListener("click", sendChat);
+$("#chat-stop")?.addEventListener("click", () => {
+  if (chatCurrentId) window.lane.consoleCancel(chatCurrentId);
+});
+$("#chat-clear")?.addEventListener("click", () => {
+  chatHistory = [];
+  chatClearLog();
+  const log = $("#chat-log");
+  if (log) log.append(chatEmptyNode());
+  renderChatModels();
+});
+$("#chat-model-button")?.addEventListener("click", (event) => {
+  event.stopPropagation();
+  chatMenuOpen($("#chat-model-menu")?.hidden);
+});
+$("#chat-model-menu")?.addEventListener("click", (event) => {
+  const option = event.target.closest("[data-model]");
+  if (!option) return;
+  chatSelectedModel = option.dataset.model || "";
+  chatMenuOpen(false);
+  renderChatModels();
+  // The new model brings its own reasoning levels, so the slider is rebuilt and
+  // a saved level it does not offer falls back to 自动.
+  renderChatEffort();
+  $("#chat-input")?.focus();
+});
+function chatEffortOpen(open) {
+  const panel = $("#chat-effort-panel");
+  const button = $("#chat-effort-button");
+  if (!panel || !button) return;
+  panel.hidden = !open;
+  button.setAttribute("aria-expanded", String(Boolean(open)));
+  button.classList.toggle("open", Boolean(open));
+  // Opening repaints from the saved level: a draft abandoned by a click
+  // elsewhere must not survive as the shown value.
+  if (open) chatEffortPaint(chatEffortIndex());
+}
+
+
+$("#chat-local-tools")?.addEventListener("change", (event) => {
+  saveChatPrefs({ localTools: event.target.checked });
+});
+
+$("#chat-effort-button")?.addEventListener("click", (event) => {
+  event.stopPropagation();
+  chatEffortOpen($("#chat-effort-panel")?.hidden);
+});
+// Dragging moves a draft only: the paint follows every step, but the value is
+// written once, on release.
+$("#chat-effort-range")?.addEventListener("input", (event) => {
+  chatEffortPaint(Number(event.target.value) || 0);
+});
+$("#chat-effort-range")?.addEventListener("change", (event) => {
+  const index = Number(event.target.value) || 0;
+  const level = chatEffortLevels()[index] || chatEffortLevels()[0];
+  saveChatPrefs({ effort: level.value });
+});
+
+$("#chat-mcp-button")?.addEventListener("click", (event) => {
+  event.stopPropagation();
+  const menu = $("#chat-mcp-menu");
+  const button = $("#chat-mcp-button");
+  if (!menu || !button) return;
+  menu.hidden = !menu.hidden;
+  button.setAttribute("aria-expanded", String(!menu.hidden));
+  if (!menu.hidden) loadChatPrefs();
+});
+$("#chat-mcp-enabled")?.addEventListener("change", (event) => {
+  saveChatPrefs({ mcpEnabled: event.target.checked });
+});
+$("#chat-mcp-servers")?.addEventListener("change", (event) => {
+  const box = event.target.closest("[data-mcp-server]");
+  if (!box) return;
+  const chosen = new Set(Array.isArray(chatPrefs?.mcpServers) ? chatPrefs.mcpServers : []);
+  if (box.checked) chosen.add(box.dataset.mcpServer); else chosen.delete(box.dataset.mcpServer);
+  saveChatPrefs({ mcpServers: [...chosen] });
+});
+document.addEventListener("click", (event) => {
+  const copyButton = event.target.closest(".chat-code-copy");
+  if (copyButton) {
+    const code = copyButton.closest(".chat-code")?.querySelector("pre code");
+    if (code) {
+      navigator.clipboard.writeText(code.textContent || "").then(() => {
+        copyButton.textContent = "已复制";
+        setTimeout(() => { copyButton.textContent = "复制"; }, 1600);
+      }).catch(() => toast("复制失败", true));
+    }
+    return;
+  }
+  const link = event.target.closest("a.chat-link");
+  if (link) {
+    event.preventDefault();
+    const url = link.dataset.url;
+    if (url) window.lane.openURL(url);
+  }
+});
+
+document.addEventListener("click", (event) => {
+  if (!event.target.closest("#chat-model-picker")) chatMenuOpen(false);
+  if (!event.target.closest("#chat-effort")) chatEffortOpen(false);
+  if (!event.target.closest("#chat-mcp")) {
+    const menu = $("#chat-mcp-menu");
+    const button = $("#chat-mcp-button");
+    if (menu && !menu.hidden) { menu.hidden = true; button?.setAttribute("aria-expanded", "false"); }
+  }
+});
+$("#chat-input")?.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    sendChat();
+  }
+});
+$("#chat-input")?.addEventListener("input", (event) => {
+  const el = event.target;
+  el.style.height = "auto";
+  el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+});

@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { normalizePrefs, readConsolePrefs, writeConsolePrefs, DEFAULTS } from "../src/console-prefs.js";
+import { rendererSource } from "./renderer-source.js";
 
 /**
  * The 问答 panel's tool loop and its context budget.
@@ -19,7 +20,7 @@ import { normalizePrefs, readConsolePrefs, writeConsolePrefs, DEFAULTS } from ".
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const read = (rel) => readFileSync(path.join(HERE, "..", rel), "utf8");
 const MAIN = read("desktop/main.js");
-const APP = read("desktop/app.js");
+const APP = rendererSource();
 
 test("default budgets are 6 rounds, a 128k token ceiling and a time ceiling", () => {
   assert.equal(DEFAULTS.maxRounds, 6);

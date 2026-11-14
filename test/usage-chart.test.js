@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { credits, rmb } from "../desktop/format.js";
+import { rendererSource } from "./renderer-source.js";
 
 /**
  * The daily spend chart: a full-width smooth area instead of the old centred
@@ -13,7 +14,7 @@ import { credits, rmb } from "../desktop/format.js";
  */
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const APP = fs.readFileSync(path.join(HERE, "..", "desktop", "app.js"), "utf8");
+const APP = rendererSource();
 const CSS = fs.readFileSync(path.join(HERE, "..", "desktop", "styles.css"), "utf8");
 
 const from = APP.indexOf("function niceCeil(");

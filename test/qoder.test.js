@@ -6,6 +6,7 @@ import path from "node:path";
 import { ProviderRouter, SITE_PROVIDER, providerOfSiteName } from "../src/provider-router.js";
 import { providerOfSite, SITES } from "../src/accounts.js";
 import { runCheckins, readCheckin } from "../src/checkin.js";
+import { rendererSource } from "./renderer-source.js";
 
 /**
  * Qoder is the third upstream, and only its two Qoder sites are wired:
@@ -162,7 +163,7 @@ test("a Qoder check-in reports the vendor's credit, not a fixed number", async (
 });
 
 test("the account row prints the credit the vendor reported", async () => {
-  const app = await fs.readFile(new URL("../desktop/app.js", import.meta.url), "utf8");
+  const app = rendererSource();
   assert.match(app, /已签到 \+\$\{esc\(item\.reward\)\}/);
 });
 

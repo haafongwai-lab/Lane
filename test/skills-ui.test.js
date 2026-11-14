@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { rendererSource } from "./renderer-source.js";
 
 /**
  * "Imported successfully, but the library is empty": the desktop IPC handler
@@ -13,7 +14,7 @@ import { fileURLToPath } from "node:url";
  */
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const APP = fs.readFileSync(path.join(HERE, "..", "desktop", "app.js"), "utf8");
+const APP = rendererSource();
 const MAIN = fs.readFileSync(path.join(HERE, "..", "desktop", "main.js"), "utf8");
 
 function liftLoadExtensions() {

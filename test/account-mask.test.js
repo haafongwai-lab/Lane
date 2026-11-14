@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { rendererSource } from "./renderer-source.js";
 
 /**
  * Account masking: the account list can hide names and ids for screenshots
@@ -12,7 +13,7 @@ import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(HERE, "..");
-const APP = fs.readFileSync(path.join(ROOT, "desktop/app.js"), "utf8");
+const APP = rendererSource();
 const HTML = fs.readFileSync(path.join(ROOT, "desktop/index.html"), "utf8");
 const CSS = fs.readFileSync(path.join(ROOT, "desktop/styles.css"), "utf8");
 
@@ -68,11 +69,17 @@ function renderAccounts({ masked, accounts }) {
     accounts, activeId: accounts[0]?.id || "", signInError: "",
     checkin: { accounts: [] }
   };
+  // The split moved the panel's shared fields onto the state store, so the
+  // harness now supplies one `state` object instead of loose bindings.
   const fn = new Function(
-    "$", "snapshot", "enabledPending", "routablePending", "accountMasked", "esc", "checkinChip", "creditsChip", "maskName", "maskId", "upstreamLabel", "upstreamIcon",
+    "$", "state", "esc", "checkinChip", "creditsChip", "maskName", "maskId", "upstreamLabel", "upstreamIcon",
     body + "\nreturn renderAccounts;"
   );
-  fn((sel) => nodes[sel], snapshot, new Map(), new Map(), masked, esc, checkinChip, creditsChip, maskName, maskId, upstreamLabel, upstreamIcon)();
+  fn((sel) => nodes[sel], {
+    snapshot,
+    accountMasked: masked,
+    routablePending: new Map()
+  }, esc, checkinChip, creditsChip, maskName, maskId, upstreamLabel, upstreamIcon)();
   return nodes;
 }
 
@@ -119,6 +126,6 @@ test("the toggle is wired, persisted and present in the panel head", () => {
   assert.match(APP, /localStorage\.setItem\("lane\.accountMasked"/);
   assert.match(APP, /\$\("#account-mask"\)\.addEventListener\("click"/);
   // The failed-checkin list names its accounts too; it must mask as well.
-  assert.match(APP, /esc\(accountMasked \? maskName\(item\.label\) : item\.label\)/);
+  assert.match(APP, /esc\(state\.accountMasked \? maskName\(item\.label\) : item\.label\)/);
   assert.match(CSS, /\.account-tools \.text-button\.on/);
 });

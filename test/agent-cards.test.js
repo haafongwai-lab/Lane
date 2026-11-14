@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { rendererSource } from "./renderer-source.js";
 
 /**
  * The agent page used to be a grid of four hand-written cards with three
@@ -16,7 +17,7 @@ import { fileURLToPath } from "node:url";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(HERE, "..");
 const HTML = fs.readFileSync(path.join(ROOT, "desktop/index.html"), "utf8");
-const APP = fs.readFileSync(path.join(ROOT, "desktop/app.js"), "utf8");
+const APP = rendererSource();
 const CSS = fs.readFileSync(path.join(ROOT, "desktop/styles.css"), "utf8");
 const CONTROL = fs.readFileSync(path.join(ROOT, "src/control-center.js"), "utf8");
 

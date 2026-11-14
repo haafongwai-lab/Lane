@@ -9,6 +9,7 @@ import { createControlCenter } from "../src/control-center.js";
 import { createServer } from "../src/server.js";
 import { ensureControlToken } from "../src/control-token.js";
 import { summary, rangeStart, rangeEnd } from "../src/usage.js";
+import { rendererSource } from "./renderer-source.js";
 
 /**
  * Deleting one model's rows from the "模型消耗构成" table. The table is an
@@ -19,7 +20,7 @@ import { summary, rangeStart, rangeEnd } from "../src/usage.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(HERE, "..");
-const APP = fs.readFileSync(path.join(ROOT, "desktop/app.js"), "utf8");
+const APP = rendererSource();
 const MAIN = fs.readFileSync(path.join(ROOT, "desktop/main.js"), "utf8");
 const PRELOAD = fs.readFileSync(path.join(ROOT, "desktop/preload.cjs"), "utf8");
 const CSS = fs.readFileSync(path.join(ROOT, "desktop/styles.css"), "utf8");

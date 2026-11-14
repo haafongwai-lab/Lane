@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { rendererSource } from "./renderer-source.js";
 
 /**
  * The composer stays put at the bottom of the window.
@@ -18,7 +19,7 @@ import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const read = (rel) => fs.readFileSync(path.join(HERE, "..", rel), "utf8");
-const APP = read("desktop/app.js");
+const APP = rendererSource();
 const CSS = read("desktop/styles.css");
 
 test("the chat view fills the card edge to edge", () => {

@@ -3,10 +3,11 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { rendererSource } from "./renderer-source.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const html = fs.readFileSync(path.join(HERE, "..", "desktop", "index.html"), "utf8");
-const app = fs.readFileSync(path.join(HERE, "..", "desktop", "app.js"), "utf8");
+const app = rendererSource();
 
 /**
  * Trae is a second upstream, so the chrome must stop describing the whole
@@ -81,11 +82,11 @@ test("the model list carries a per-model add switch and only added models are se
 
 test("account masking reaches the route and health cards too", () => {
   assert.match(app, /function renderAccountIdentity\(\)/);
-  assert.match(app, /const shown = accountMasked \? maskName\(account\) : account/);
+  assert.match(app, /const shown = state\.accountMasked \? maskName\(account\) : account/);
   // The PROVIDER node names the account it is describing (the first one
   // switched into the pool unless another is picked), and masking applies to
   // that name as much as to the account list's.
-  assert.match(app, /const nameOf = \(item\) => \(accountMasked \? maskName\(item\.label\) : item\.label\)/);
+  assert.match(app, /const nameOf = \(item\) => \(state\.accountMasked \? maskName\(item\.label\) : item\.label\)/);
   assert.match(app, /\$\("#account-name"\)\.textContent = view \? nameOf\(view\) : \(shown \|\| "上游账号"\)/);
   assert.match(app, /\$\("#health-account"\)\.textContent = shown/);
   assert.match(app, /renderAccounts\(\);\s*renderAccountIdentity\(\)/);

@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { RequestJournal } from "../src/request-journal.js";
 import { summary } from "../src/usage.js";
+import { rendererSource } from "./renderer-source.js";
 
 /**
  * Qoder reports only token counts back from a chat. Its model listing carries a
@@ -73,7 +74,7 @@ test("cycle-billed rows are reported as unbilled traffic", async (t) => {
 });
 
 test("the request row shows tokens and names the multiple in its tooltip", async () => {
-  const app = await fs.readFile(new URL("../desktop/app.js", import.meta.url), "utf8");
+  const app = rendererSource();
   // The credit column carries a measured charge or a token count, never a
   // multiplier printed as if it were credits.
   assert.match(app, /const measured = item\.creditsSource === "upstream"/);

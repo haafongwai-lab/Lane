@@ -6,6 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ensureBuiltins, listLibrary, isBuiltinSkill } from "../src/skills.js";
 import { createControlCenter } from "../src/control-center.js";
+import { rendererSource } from "./renderer-source.js";
 
 /**
  * find-skills ships with Lane: it is copied into the user's skill library on
@@ -17,7 +18,7 @@ import { createControlCenter } from "../src/control-center.js";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(HERE, "..");
 const CONTENT = fs.readFileSync(path.join(ROOT, "src/builtin-skills/find-skills/SKILL.md"), "utf8");
-const APP = fs.readFileSync(path.join(ROOT, "desktop/app.js"), "utf8");
+const APP = rendererSource();
 const CSS = fs.readFileSync(path.join(ROOT, "desktop/styles.css"), "utf8");
 
 function tempEnv(t) {

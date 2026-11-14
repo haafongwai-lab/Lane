@@ -8,6 +8,7 @@ import { createServer } from "../src/server.js";
 import { createControlCenter } from "../src/control-center.js";
 import { ensureControlToken } from "../src/control-token.js";
 import { readServers } from "../src/mcp-servers.js";
+import { rendererSource } from "./renderer-source.js";
 
 /**
  * The desktop main process cannot be imported into node:test (it needs a
@@ -20,7 +21,7 @@ import { readServers } from "../src/mcp-servers.js";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const MAIN = fs.readFileSync(path.join(HERE, "..", "desktop", "main.js"), "utf8");
 const PRELOAD = fs.readFileSync(path.join(HERE, "..", "desktop", "preload.cjs"), "utf8");
-const APP = fs.readFileSync(path.join(HERE, "..", "desktop", "app.js"), "utf8");
+const APP = rendererSource();
 const SERVER = fs.readFileSync(path.join(HERE, "..", "src", "server.js"), "utf8");
 
 // ---------------------------------------------------------------------------
@@ -145,7 +146,9 @@ test("a failed client rewrite is reported, not swallowed", () => {
   assert.match(handler, /^\s*failures,$/m);
   assert.match(handler, /^\s*autostartError,$/m);
   assert.doesNotMatch(handler, /\} catch \{\}/);
-  const ui = APP.slice(APP.indexOf('$("#gateway-port-save")'), APP.indexOf('$("#refresh-route")'));
+  // The port-save handler moved to the settings panel module; slice through
+  // its toast, which is where the handler ends.
+  const ui = APP.slice(APP.indexOf('$("#gateway-port-save")'), APP.indexOf("网关端口已保存为"));
   assert.match(ui, /result\.failures/);
   assert.match(ui, /result\.autostartError/);
   assert.match(ui, /但有配置未同步/);

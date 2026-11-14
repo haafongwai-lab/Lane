@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { rendererSource } from "./renderer-source.js";
 
 /**
  * The 问答 panel's experience pass, plus 回到底部.
@@ -17,7 +18,7 @@ import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const read = (rel) => fs.readFileSync(path.join(HERE, "..", rel), "utf8");
-const APP = read("desktop/app.js");
+const APP = rendererSource();
 const HTML = read("desktop/index.html");
 const CSS = read("desktop/styles.css");
 

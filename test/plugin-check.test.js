@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { rendererSource } from "./renderer-source.js";
 
 /**
  * 检查更新 used to do nothing visible.
@@ -16,7 +17,7 @@ import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const read = (rel) => fs.readFileSync(path.join(HERE, "..", rel), "utf8");
-const APP = read("desktop/app.js");
+const APP = rendererSource();
 const CSS = read("desktop/styles.css");
 const STORE = read("src/plugin-store.js");
 

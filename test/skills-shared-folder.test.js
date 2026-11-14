@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { installTo, listLibrary, removeFromLibrary, uninstallFrom } from "../src/skills.js";
+import { rendererSource } from "./renderer-source.js";
 
 /**
  * `~/.agents/skills` is a shared convention folder, not Lane's own. Another
@@ -99,7 +100,7 @@ test("removing a library skill takes only Lane's own links", async (t) => {
 });
 
 test("the renderer uses the shared hover popup, never a native title", () => {
-  const app = fs.readFileSync(path.join(ROOT, "desktop/app.js"), "utf8");
+  const app = rendererSource();
   const html = fs.readFileSync(path.join(ROOT, "desktop/index.html"), "utf8");
   assert.doesNotMatch(app, /title="/, "no native title tooltip in the renderer");
   assert.doesNotMatch(html, /title="/, "no native title tooltip in the markup");

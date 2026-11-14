@@ -3,13 +3,14 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { rendererSource } from "./renderer-source.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const read = (f) => fs.readFileSync(path.join(HERE, "..", f), "utf8");
 const CONTROL = read("src/control-center.js");
 const SERVER = read("src/server.js");
 const ROUTER = read("src/provider-router.js");
-const APP_SRC = read("desktop/app.js");
+const APP_SRC = rendererSource();
 
 /**
  * The status snapshot crosses Electron IPC, which structured-clones it. A

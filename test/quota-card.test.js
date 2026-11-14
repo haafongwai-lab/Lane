@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { creditBreakdown, creditWindowOf, tokenWindowsOf } from "../desktop/format.js";
+import { rendererSource } from "./renderer-source.js";
 
 /**
  * The quota card's per-allowance rows. Their labels and dates are the part a
@@ -13,7 +14,7 @@ import { creditBreakdown, creditWindowOf, tokenWindowsOf } from "../desktop/form
  */
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const APP = fs.readFileSync(path.join(HERE, "..", "desktop", "app.js"), "utf8");
+const APP = rendererSource();
 
 const from = APP.indexOf("function renderUsageQuota(");
 const to = APP.indexOf("// The donut's slice colours", from);

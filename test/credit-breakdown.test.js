@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { creditBreakdown, creditWindowOf, isTokenWindow } from "../desktop/format.js";
+import { rendererSource } from "./renderer-source.js";
 
 /**
  * A Free plan holds two kinds of credits and they are not the same money: the
@@ -126,13 +127,13 @@ test("a token window is never part of the credit breakdown", () => {
 
 test("the free-model card is gone from the page and the renderer", () => {
   const html = fs.readFileSync(path.join(ROOT, "desktop/index.html"), "utf8");
-  const app = fs.readFileSync(path.join(ROOT, "desktop/app.js"), "utf8");
+  const app = rendererSource();
   assert.doesNotMatch(html, /usage-free/, "no free-model card in the markup");
   assert.doesNotMatch(app, /renderFreeAllowance/, "no free-model renderer left");
 });
 
 test("a skill description carries no hover popup", () => {
-  const app = fs.readFileSync(path.join(ROOT, "desktop/app.js"), "utf8");
+  const app = rendererSource();
   const at = app.indexOf("skill.description");
   assert.ok(at > 0, "the description is still rendered");
   const around = app.slice(at - 200, at + 120);

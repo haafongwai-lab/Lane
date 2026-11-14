@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { rendererSource } from "./renderer-source.js";
 
 /**
  * The models page's source column is masked on the same switch as the accounts
@@ -16,11 +17,11 @@ import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const read = (rel) => fs.readFileSync(path.join(HERE, "..", rel), "utf8");
-const APP = read("desktop/app.js");
+const APP = rendererSource();
 const HTML = read("desktop/index.html");
 
 test("the source column runs through the mask helper", () => {
-  assert.match(APP, /const ownerName = \(value\) => \(accountMasked \? maskName\(value\) : value\);/);
+  assert.match(APP, /const ownerName = \(value\) => \(state\.accountMasked \? maskName\(value\) : value\);/);
   // Both the cell and its tooltip go through it — the tooltip lists the other
   // accounts, which are names too.
   assert.match(APP, /\$\{ownerName\(model\.ownerLabel\)\}/);
@@ -40,5 +41,5 @@ test("one preference drives both pages", () => {
   assert.match(APP, /\$\("#account-mask"\)\.addEventListener\("click", toggleAccountMask\);/);
   assert.match(APP, /\$\("#model-mask"\)\?\.addEventListener\("click", toggleAccountMask\);/);
   // An empty catalogue must not be repainted into the placeholder.
-  assert.match(APP, /if \(snapshot\?\.catalogue\?\.length \|\| snapshot\?\.models\?\.length\) \{/);
+  assert.match(APP, /if \(state\.snapshot\?\.catalogue\?\.length \|\| state\.snapshot\?\.models\?\.length\) \{/);
 });

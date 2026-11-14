@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { rendererSource } from "./renderer-source.js";
 
 /**
  * The three additions: what a turn cost, the two new local tools, and search
@@ -16,7 +17,7 @@ import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const read = (rel) => fs.readFileSync(path.join(HERE, "..", rel), "utf8");
-const APP = read("desktop/app.js");
+const APP = rendererSource();
 const MAIN = read("desktop/main.js");
 const HTML = read("desktop/index.html");
 const CSS = read("desktop/styles.css");

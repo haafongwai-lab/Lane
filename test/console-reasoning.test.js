@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { normalizePrefs, DEFAULTS, EFFORTS } from "../src/console-prefs.js";
+import { rendererSource } from "./renderer-source.js";
 
 /**
  * Reasoning and the answer share one max_tokens.
@@ -22,7 +23,7 @@ import { normalizePrefs, DEFAULTS, EFFORTS } from "../src/console-prefs.js";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const read = (rel) => fs.readFileSync(path.join(HERE, "..", rel), "utf8");
 const MAIN = read("desktop/main.js");
-const APP = read("desktop/app.js");
+const APP = rendererSource();
 const HTML = read("desktop/index.html");
 const CSS = read("desktop/styles.css");
 

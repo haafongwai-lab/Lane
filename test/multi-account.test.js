@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { ProviderRouter } from "../src/provider-router.js";
+import { rendererSource } from "./renderer-source.js";
 
 /**
  * Several accounts of different providers serve models at once.
@@ -230,7 +231,7 @@ test("a provider id that already carries a prefix is not prefixed twice", async 
 });
 
 test("the account row has one switch: the model pool", async () => {
-  const app = await fs.readFile(path.join(import.meta.dirname, "..", "desktop/app.js"), "utf8");
+  const app = rendererSource();
   assert.match(app, /data-act="routable"/, "a switch for the model pool");
   // The 启用 switch is gone: an account is in the list because it was signed
   // in, and the 切换 button went with the single-route design.

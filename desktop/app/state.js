@@ -1,0 +1,36 @@
+/**
+ * The renderer's cross-panel state.
+ *
+ * Panels are separate modules; the pieces they all read and write — the
+ * status snapshot, which view is open, the display switches that outlive a
+ * re-render — live here as one store, so a module never reaches into another
+ * panel's private scope. Fields a single panel owns stay in that panel.
+ */
+
+export const state = {
+  // The gateway status snapshot the 3s poll refreshes; every renderer reads it.
+  snapshot: null,
+  activeView: "routing",
+  refreshing: false,
+  refreshQueued: null,
+  lastAnomalyToasted: null,
+  // A toggle still waiting on its command: a poll that lands first must not
+  // render the old state over the user's click.
+  autostartPending: false,
+  // The "contributes models" switches: a poll that lands between the click and
+  // its reply must not put the old state back.
+  routablePending: new Map(),
+  // Account masking: a display preference, not account state, so it lives in
+  // the renderer and survives restarts without touching the gateway's files.
+  // Default off; the list shows real names until the user asks otherwise.
+  accountMasked: false,
+  providerViewId: "",
+  usageAccountId: "",
+  hideDshLoaded: false,
+  hideDshPending: false,
+  redactLoaded: false,
+  redactPending: false
+};
+
+try { state.accountMasked = localStorage.getItem("lane.accountMasked") === "1"; } catch {}
+

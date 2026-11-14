@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { rendererSource } from "./renderer-source.js";
 
 /**
  * Theme foundation: theme.js applies the saved choice before the stylesheet,
@@ -14,7 +15,7 @@ import { fileURLToPath } from "node:url";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(HERE, "..");
 const THEME = fs.readFileSync(path.join(ROOT, "desktop/theme.js"), "utf8");
-const APP = fs.readFileSync(path.join(ROOT, "desktop/app.js"), "utf8");
+const APP = rendererSource();
 const HTML = fs.readFileSync(path.join(ROOT, "desktop/index.html"), "utf8");
 const CSS = fs.readFileSync(path.join(ROOT, "desktop/styles.css"), "utf8");
 const PRELOAD = fs.readFileSync(path.join(ROOT, "desktop/preload.cjs"), "utf8");
