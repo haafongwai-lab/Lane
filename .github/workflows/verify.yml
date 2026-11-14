@@ -37,3 +37,60 @@ jobs:
       - name: Whitespace errors in the diff
         if: github.event_name == 'pull_request'
         run: git diff --check "origin/${{ github.base_ref }}...HEAD"
+
+  # The lockfile resolves from a mainland mirror, whose registry answers no
+  # audit endpoint; the audit needs the canonical registry named explicitly.
+  # Runtime dependencies only — the build toolchain's advisories are noise for
+  # a shipped app, and the mirror cannot hear about them either way.
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Audit runtime dependencies
+        run: npm audit --omit=dev --registry=https://registry.npmjs.org --audit-level=high
+
+  # The real gate for a desktop app: the installer build must succeed and the
+  # packaged binary must boot, mount its gateway and render every view. The
+  # smoke run drives the window itself and exits non-zero on a failed view,
+  # so a packaging or fuse mistake fails this job instead of a release.
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Pillow for the icon build
+        run: python -m pip install pillow
+
+      - name: Install
+        run: npm ci
+
+      - name: Build (unpacked, x64)
+        run: npx electron-builder --win --x64 --dir --publish never
+
+      - name: Smoke the packaged app
+        shell: pwsh
+        run: |
+          $out = & .\dist\win-unpacked\Lane.exe --smoke-test | Tee-Object -Variable smoke
+          $LASTEXITCODE -eq 0
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          if (-not ($smoke -join "`n" -match '"ok":true')) {
+            Write-Host "::error::smoke test did not report ok:true"
+            exit 1
+          }
