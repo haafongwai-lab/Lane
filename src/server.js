@@ -213,7 +213,7 @@ export function createApp({ provider = new FallbackProvider(), control = null, e
           // credentials and personal data before they can reach the log file.
           console.error(`chat request from ${req.socket.remoteAddress}: ${redactForLog(JSON.stringify(body)).slice(0, 2000)}`);
         }
-        const meta = await modelMeta(servingProvider, body.model);
+        const meta = await modelMeta(servingProvider, body.model, resolved?.accountId);
         await proxyChat(res, servingProvider, body, {
           control,
           agent: isLaneConsole(req) ? "lane" : isDsh(req) ? "dsh" : isVscode(req) ? "vscode" : "openai",
@@ -283,7 +283,7 @@ export function createApp({ provider = new FallbackProvider(), control = null, e
         if (servedCodex?.known) body.model = servedCodex.id;
         const chat = responsesToChat(body);
         const id = randomUUID().replaceAll("-", "");
-        const meta = await modelMeta(servingCodex, body.model);
+        const meta = await modelMeta(servingCodex, body.model, servedCodex?.accountId);
         const record = control?.journal.start({
           agent: "codex",
           endpoint: url.pathname,
@@ -349,7 +349,7 @@ export function createApp({ provider = new FallbackProvider(), control = null, e
         // for a model this catalogue no longer has. Forwarded as-is, the
         // upstream answers 11102 in its own words, which reads as a broken
         // gateway. Name the real cause instead, and say how to recover.
-        if (isLaneAlias(requested) && !models.some((model) => model.id === body.model)) {
+        if (isLaneAlias(requested) && !servesRow(models, body.model)) {
           errorJSON(
             res,
             400,
@@ -361,7 +361,7 @@ export function createApp({ provider = new FallbackProvider(), control = null, e
         }
         // A model the user has not added is not in the served list; refuse it
         // here rather than forwarding a request the allowlist meant to stop.
-        if (!models.some((model) => model.id === body.model)) {
+        if (!servesRow(models, body.model)) {
           errorJSON(
             res,
             400,
@@ -370,7 +370,7 @@ export function createApp({ provider = new FallbackProvider(), control = null, e
           );
           return;
         }
-        fitEffort(body, models.find((model) => model.id === body.model));
+        fitEffort(body, rowFor(models, body.model));
         // The account that owns the model, not the route: several accounts
         // can serve models at once, and a model listed from any of them has
         // to be callable through the same account.
@@ -387,7 +387,7 @@ export function createApp({ provider = new FallbackProvider(), control = null, e
         if (served?.known) body.model = served.id;
         const chat = anthropicToChat(body);
         const id = randomUUID().replaceAll("-", "");
-        const meta = await modelMeta(servingProvider, body.model);
+        const meta = await modelMeta(servingProvider, body.model, served?.accountId);
         const record = control?.journal.start({
           agent: messagesClientAgent(req),
           endpoint: url.pathname,
@@ -462,8 +462,26 @@ async function mappedModel(provider, requested, agent) {
 async function servedModel(provider, requested, agent) {
   const models = withAliases(await provider.listModels(), agent);
   const id = resolveModel(requested, models, agent);
-  const known = models.some((model) => model.id === id);
+  const known = servesRow(models, id);
   return { id, known };
+}
+
+/**
+ * Membership in the served list, `#suffix` ids included. Two accounts of one
+ * provider serving one id fold into a single row with the other accounts
+ * recorded on its `sharedWith` — those ids are documented as selectable, so
+ * a client pinning one passes the gate and resolveModel routes it to the
+ * folded account.
+ */
+function servesRow(models, id) {
+  return models.some((model) => model.id === id)
+    || models.some((model) => (model.sharedWith || []).some((entry) => entry.id === id));
+}
+
+/** The row a served id names, `#suffix` ids included. */
+function rowFor(models, id) {
+  return models.find((model) => model.id === id)
+    || models.find((model) => (model.sharedWith || []).some((entry) => entry.id === id));
 }
 
 // The credit multiple WorkBuddy charges for this model and the context
@@ -471,9 +489,13 @@ async function servedModel(provider, requested, agent) {
 // cannot rewrite what this request cost or which window it ran in. Missing
 // fields stay undefined, which leaves the request uncosted and the window
 // unknown rather than invented.
-async function modelMeta(provider, id) {
+async function modelMeta(provider, id, accountId) {
   try {
-    const model = (await provider.listModels()).find((model) => model.id === id);
+    // The account that serves the request, not the route: a model served by
+    // a pooled account was looked up against the route account's rows, and
+    // its rate and context window came back missing — or, when two accounts
+    // list the same id, as the other account's numbers.
+    const model = (await provider.listModels(accountId || "")).find((model) => model.id === id);
     return { rate: model?.rate, contextWindow: model?.context };
   } catch {
     return { rate: undefined, contextWindow: undefined };
@@ -747,12 +769,33 @@ async function controlRoute(req, res, url, control, env = process.env) {
       return;
     }
     if (req.method === "POST" && url.pathname === "/lane/checkin") {
-      json(res, 200, await control.checkin(""));
+      const body = await readJSONBody(req);
+      json(res, 200, await control.checkin(String(body?.id || "")));
       return;
     }
     if (req.method === "POST" && url.pathname === "/lane/checkin/settings") {
       const body = await readJSONBody(req);
       json(res, 200, await control.checkinSettings(body || {}));
+      return;
+    }
+    // The plugin writes are shared-state operations like every other /lane/*
+    // write: a follower window forwards here instead of staging into the
+    // shared plugin directories and reloading only its own provider, which
+    // left the owner serving the old plugin code while both UIs claimed the
+    // update had applied.
+    if (req.method === "POST" && url.pathname === "/lane/plugins/stage") {
+      const body = await readJSONBody(req);
+      json(res, 200, await control.pluginStage(String(body?.key || "")));
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/lane/plugins/apply") {
+      const body = await readJSONBody(req);
+      json(res, 200, await control.pluginApply(String(body?.key || "")));
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/lane/plugins/rollback") {
+      const body = await readJSONBody(req);
+      json(res, 200, await control.pluginRollback(String(body?.key || "")));
       return;
     }
     if (req.method === "POST" && url.pathname === "/lane/sign-out") {

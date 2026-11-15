@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { ProviderRouter, SITE_PROVIDER, providerOfSiteName } from "../src/provider-router.js";
 import { providerOfSite, SITES } from "../src/accounts.js";
+import { setModelEnabled } from "../src/model-gate.js";
 import { runCheckins, readCheckin } from "../src/checkin.js";
 import { rendererSource } from "./renderer-source.js";
 
@@ -64,6 +65,10 @@ test("Qoder models are namespaced once, and a bare id resolves", async (t) => {
   const catalogue = await r.catalogue();
   assert.deepEqual(catalogue.map((m) => m.id), ["qoder:ultimate", "qoder:fast"]);
   assert.equal(catalogue.some((m) => /qoder:qoder:/.test(m.id)), false, "the prefix is not stacked");
+
+  // Resolution applies the allowlist; name the model the two reads below
+  // resolve against.
+  await setModelEnabled("qoder:ultimate", true, env, "qoder");
 
   const prefixed = await r.resolveModel("qoder:ultimate");
   assert.equal(prefixed.known, true);

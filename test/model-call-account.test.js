@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { ProviderRouter } from "../src/provider-router.js";
+import { setModelEnabled } from "../src/model-gate.js";
 
 /**
  * A model the catalogue lists must be callable through the account that
@@ -51,6 +52,7 @@ test("a model served by a second account is called on that account", async (t) =
     return new Response("ok");
   };
   const r = new ProviderRouter({ env, workbuddy, trae: fakeProvider("trae", [], {}) });
+  await setModelEnabled("glm-5.3", true, env, "workbuddy");
 
   // The model belongs to the second account, not the route.
   const { resolved } = await r.chatOn({ model: "glm-5.3", messages: [] });
@@ -75,6 +77,7 @@ test("a model served by the route account still goes there", async (t) => {
     return new Response("ok");
   };
   const r = new ProviderRouter({ env, workbuddy, trae: fakeProvider("trae", [], {}) });
+  await setModelEnabled("hy3", true, env, "workbuddy");
   const { resolved } = await r.chatOn({ model: "hy3", messages: [] });
   assert.equal(resolved.accountId, "wb-route");
   assert.equal(sent[0].accountId, "wb-route");
@@ -114,6 +117,7 @@ test("a bare id a client still carries resolves to its namespaced row", async (t
 
   // Claude Desktop keeps the chosen model in the conversation and an agent's
   // config names it; both still say `glm-5.3` from before ids were namespaced.
+  await setModelEnabled("trae:glm-5.3", true, env, "trae");
   const namespaced = await r.resolveModel("trae:glm-5.3");
   assert.equal(namespaced.known, true);
   const bare = await r.resolveModel("glm-5.3");
@@ -136,7 +140,9 @@ test("a bare id the default provider owns stays on the default provider", async 
   });
   const r = new ProviderRouter({ env, workbuddy, trae });
   // Both serve it; the unprefixed row is WorkBuddy's, so the bare id is
-  // unambiguous — it means that one.
+  // unambiguous — it means that one. The gate needs both named to resolve.
+  await setModelEnabled("glm-5.3", true, env, "workbuddy");
+  await setModelEnabled("trae:glm-5.3", true, env, "trae");
   const bare = await r.resolveModel("glm-5.3");
   assert.equal(bare.accountId, "wb-1");
   const prefixed = await r.resolveModel("trae:glm-5.3");
@@ -220,6 +226,7 @@ test("a client's own namespace is stripped before matching", async (t) => {
   const r = new ProviderRouter({ env, workbuddy, trae });
 
   // VS Code's Chat writes every entry as `lane/<id>` and sends that back.
+  await setModelEnabled("trae:glm-5.3", true, env, "trae");
   const direct = await r.resolveModel("trae:glm-5.3");
   assert.equal(direct.known, true);
   const namespaced = await r.resolveModel("lane/trae:glm-5.3");

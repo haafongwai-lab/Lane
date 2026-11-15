@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { ProviderRouter } from "../src/provider-router.js";
+import { setModelEnabled } from "../src/model-gate.js";
 import { rendererSource } from "./renderer-source.js";
 
 /**
@@ -120,6 +121,11 @@ test("an id two providers share is namespaced, and both stay selectable", async 
   const catalogue = await r.catalogue();
   assert.deepEqual(catalogue.map((m) => m.id), ["glm-5.3", "trae:glm-5.3"]);
 
+  // Resolution now applies the allowlist (the request paths consult it, so a
+  // model the user removed must not resolve); name both models served here.
+  await setModelEnabled("glm-5.3", true, env, "workbuddy");
+  await setModelEnabled("trae:glm-5.3", true, env, "trae");
+
   const plain = await r.resolveModel("glm-5.3");
   assert.equal(plain.accountId, "wb-1");
   const namespaced = await r.resolveModel("trae:glm-5.3");
@@ -149,6 +155,10 @@ test("a second account serving one id is folded into the first row", async (t) =
   assert.equal(row.sharedWith[0].ownerAccountId, "wb-2");
   assert.equal(row.sharedWith[0].id, "hy3#wb-2", "the folded id is the plain id plus an account suffix");
 
+  // The suffixed id resolves through the allowed row's sharedWith, so adding
+  // the model is what makes the fold reachable.
+  await setModelEnabled("hy3", true, env, "workbuddy");
+
   // The folded account is still selectable by its suffixed id.
   const folded = await r.resolveModel(row.sharedWith[0].id);
   assert.equal(folded.accountId, "wb-2");
@@ -163,6 +173,20 @@ test("an unknown model resolves to nothing rather than to an arbitrary account",
   const r = router(env, { workbuddy, trae: fakeProvider("trae", [], {}) });
   assert.equal((await r.resolveModel("nope")).known, false);
   assert.equal((await r.resolveModel("")).known, false);
+});
+
+test("a model the user has not added resolves to nothing, even though the catalogue lists it", async (t) => {
+  const env = await tempEnv(t);
+  const workbuddy = fakeProvider("wb", [{ id: "wb-1", label: "WB", provider: "workbuddy", enabled: true, routable: true }], {
+    "wb-1": [{ id: "hy3" }, { id: "pricey" }]
+  });
+  const r = router(env, { workbuddy, trae: fakeProvider("trae", [], {}) });
+  await setModelEnabled("hy3", true, env, "workbuddy");
+  // `pricey` is in the upstream catalogue but not on the 模型 page. The
+  // request paths resolve through here, so a missing gate let an agent call
+  // (and bill) a model the user deliberately left out.
+  assert.equal((await r.resolveModel("pricey")).known, false);
+  assert.equal((await r.resolveModel("hy3")).known, true, "an added model still resolves");
 });
 
 test("the allowlist still gates what agents see", async (t) => {
@@ -195,6 +219,7 @@ test("a failure is never retried on another account", async (t) => {
     return new Response("refused", { status: 500 });
   };
   const r = router(env, { workbuddy, trae: fakeProvider("trae", [], {}) });
+  await setModelEnabled("hy3", true, env, "workbuddy");
   const { resolved, response } = await r.chatOn({ model: "hy3" });
   assert.equal(resolved.accountId, "wb-1");
   assert.equal(response.status, 500);
@@ -213,6 +238,7 @@ test("the router's chatOn sends the bare id to the resolved provider", async (t)
     return new Response("ok");
   };
   const r = router(env, { workbuddy, trae });
+  await setModelEnabled("trae:gpt-5.4", true, env, "trae");
   const { resolved } = await r.chatOn({ model: "trae:gpt-5.4", messages: [] });
   assert.equal(resolved.provider, "trae");
   assert.equal(seen.model, "gpt-5.4", "the prefix is Lane's, not the upstream's");

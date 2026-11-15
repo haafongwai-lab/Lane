@@ -338,6 +338,11 @@ export class ProviderRouter {
    * model id. Resolving against a fresh per-account scan would miss those and
    * refuse a model the page lists.
    *
+   * The gate applies here, not only in `listModels`: every request path
+   * consults this method, and it reads the FULL upstream catalogue — without
+   * the filter a model the user removed from the 模型 page still resolved
+   * (and still billed) on the chat endpoint.
+   *
    * A failure is never retried against another account: switching silently
    * would move the charge to a different account, and the bill would stop
    * matching what the user chose. The caller reports the refusal instead.
@@ -345,7 +350,7 @@ export class ProviderRouter {
   async resolveModel(requested) {
     const wanted = String(requested || "");
     if (!wanted) return { known: false };
-    const catalogue = await this.catalogueMerged();
+    const catalogue = await restrictModels(await this.catalogueMerged(), this.env);
     const accounts = await this.accounts();
 
     const answer = (model, account, id) => ({

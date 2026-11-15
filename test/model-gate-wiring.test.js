@@ -59,7 +59,7 @@ test("an unlisted model cannot be requested on any agent protocol", () => {
   // (rather than reading the allowlist file) also keeps the fallback and the
   // test providers working, since they serve their whole catalogue.
   assert.match(SERVER, /async function servedModel\(provider, requested, agent\)/);
-  assert.match(SERVER, /const known = models\.some\(\(model\) => model\.id === id\)/);
+  assert.match(SERVER, /const known = servesRow\(models, id\)/);
   const chat = SERVER.slice(SERVER.indexOf('url.pathname === "/v1/chat/completions"'));
   assert.match(chat.slice(0, 2000), /await servedModel\(provider, requested, "openai"\)/);
   assert.match(chat.slice(0, 2000), /if \(!mapped\.known\)/);
