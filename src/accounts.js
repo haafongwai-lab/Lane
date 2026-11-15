@@ -85,26 +85,44 @@ export async function crossProcessLock(key, work, { waitMs = LOCK_WAIT_MS } = {}
       await wait();
       continue;
     }
-    // The lock looks stale. Breaking it is a rename, not a delete: a rename
-    // is exclusive, so two waiters that both judged the lock stale cannot
-    // both come out holding the seat. The moved file is checked before it is
-    // dropped — if it belongs to a holder that went live in the meantime,
-    // putting it back costs a retry instead of stranding that holder
-    // unlocked with a second writer inside the critical section.
+    // The lock looks stale. A live holder touches the lock while it works
+    // (the heartbeat below), so staleness alone is the dead-or-wedged signal:
+    // Windows recycles pids, and judging liveness by pid alone used to wedge
+    // every contender for as long as the unrelated process lived. Breaking it
+    // is a rename, not a delete: a rename is exclusive, so two waiters that
+    // both judged the lock stale cannot both come out holding the seat. The
+    // moved file is checked before it is dropped — if it is a fresh claim a
+    // parallel starter created in the gap, putting it back costs a retry
+    // instead of stranding that holder unlocked with a second writer inside
+    // the critical section.
     const aside = `${lock}.${process.pid}.${randomUUID().slice(0, 8)}.stale`;
     const moved = await fs.rename(lock, aside).then(() => true, () => false);
     if (!moved) continue;
     const breaker = await lockHolder(aside);
-    if (!Number.isNaN(breaker) && breaker !== process.pid && processAlive(breaker)) {
+    // rename preserves mtime, so the aside answers the same freshness
+    // question: a live holder on a fresh claim goes back where it was.
+    const asideAge = await fs.stat(aside).then(
+      (info) => Date.now() - info.mtimeMs,
+      () => Number.POSITIVE_INFINITY
+    );
+    if (!Number.isNaN(breaker) && breaker !== process.pid && processAlive(breaker) && asideAge <= LOCK_STALE_MS) {
       await fs.rename(aside, lock).catch(() => fs.rm(aside, { force: true }).catch(() => {}));
       await wait();
       continue;
     }
     await fs.rm(aside, { force: true }).catch(() => {});
   }
+  // A holder that heartbeats keeps the lock fresh, so a waiter's stale
+  // reading always means the holder is really gone — the pid may name some
+  // unrelated process Windows recycled, and that must not block the break.
+  const heartbeat = setInterval(() => {
+    fs.utimes(lock, new Date(), new Date()).catch(() => {});
+  }, 5_000);
+  heartbeat.unref?.();
   try {
     return await work();
   } finally {
+    clearInterval(heartbeat);
     await fs.rm(lock, { force: true }).catch(() => {});
   }
 }

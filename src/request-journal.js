@@ -269,6 +269,13 @@ export class RequestJournal {
    * log's own rows winning because they are written last.
    */
   migrateLegacy() {
+    // A shared journal is followed, not owned: every write path refuses it,
+    // and this rewrite is no exception. It runs from load() on every change
+    // the file sees, so a follower converting the owner's log races the
+    // owner's appends with a full rewrite — rows appended in the window
+    // between the read and the write were lost for good, and the owner had
+    // already cleared its pending copy. The owner converts when it starts.
+    if (this.shared) return;
     let text;
     let stamp;
     try {

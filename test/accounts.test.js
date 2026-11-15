@@ -169,8 +169,36 @@ test("an empty stale lock file does not wedge the store", async () => {
 });
 
 test("a lock held by a live process is still respected", async () => {
-  // The fix above must not turn every lock into a free-for-all: a live
-  // holder's lock is refused, even when it is older than the stale window.
+  // A holder that heartbeats keeps the lock fresh, and a fresh lock is
+  // refused even though the pid alone could not be trusted — the heartbeat
+  // is what makes staleness a reliable dead-holder signal.
+  const { env, dir } = await tempEnv();
+  const other = await new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"]);
+    child.once("spawn", () => resolve(child));
+    child.once("error", reject);
+  });
+  try {
+    const lock = path.join(dir, "accounts.json.lock");
+    await fs.writeFile(lock, `${other.pid} ${new Date().toISOString()}`);
+
+    // A short wait keeps the test quick; the production wait is 15 s.
+    await assert.rejects(
+      () => crossProcessLock(path.join(dir, "accounts.json"), async () => "ran", { waitMs: 200 }),
+      /locked by another Lane/
+    );
+    assert.ok(await fs.stat(lock), "the live holder's lock is left in place");
+  } finally {
+    other.kill();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a stale lock is broken even when its recycled pid reads as alive", async () => {
+  // Windows recycles pids: a crashed holder's pid on an unrelated long-lived
+  // process used to wedge every contender for as long as that process lived.
+  // A holder that heartbeats keeps the lock fresh, so a stale lock is broken
+  // no matter what the pid says.
   const { env, dir } = await tempEnv();
   const other = await new Promise((resolve, reject) => {
     const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"]);
@@ -182,13 +210,8 @@ test("a lock held by a live process is still respected", async () => {
     await fs.writeFile(lock, `${other.pid} ${new Date().toISOString()}`);
     const old = new Date(Date.now() - 120_000);
     await fs.utimes(lock, old, old);
-
-    // A short wait keeps the test quick; the production wait is 15 s.
-    await assert.rejects(
-      () => crossProcessLock(path.join(dir, "accounts.json"), async () => "ran", { waitMs: 200 }),
-      /locked by another Lane/
-    );
-    assert.ok(await fs.stat(lock), "the live holder's lock is left in place");
+    const result = await crossProcessLock(path.join(dir, "accounts.json"), async () => "ran", { waitMs: 200 });
+    assert.equal(result, "ran", "the stale lock is broken despite the live-looking pid");
   } finally {
     other.kill();
     await fs.rm(dir, { recursive: true, force: true });

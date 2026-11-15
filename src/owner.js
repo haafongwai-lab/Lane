@@ -110,8 +110,20 @@ export async function claimOwnership(env = process.env) {
         && processAlive(stolen)
         && await seatAgeMs(aside) < SEAT_STALE_MS;
       if (stolenHeld) {
-        const back = await fs.rename(aside, file).then(() => true, () => false);
-        if (!back) await fs.rm(aside, { force: true }).catch(() => {});
+        // The rename-back must not clobber a claim that landed in the gap
+        // between moving the seat aside and putting it back: fs.rename
+        // replaces silently, and a contender that wx-created the seat in that
+        // window would keep serving under a file that no longer names it —
+        // two processes both believing they own the journal. If the seat is
+        // taken again, the newcomer won the create (the same rule the claim
+        // itself uses); the next round re-judges the seat as it now stands.
+        const taken = await fs.stat(file).then(() => true, () => false);
+        if (!taken) {
+          const back = await fs.rename(aside, file).then(() => true, () => false);
+          if (!back) await fs.rm(aside, { force: true }).catch(() => {});
+        } else {
+          await fs.rm(aside, { force: true }).catch(() => {});
+        }
         await new Promise((resolve) => setTimeout(resolve, 50));
         continue;
       }

@@ -129,12 +129,18 @@ test("a reader journal follows the file the owner writes", async (t) => {
     durationMs: null
   }]);
 
+  // The owner converts the legacy file when it starts. A shared reader never
+  // rewrites the log — its migration raced the owner's appends and dropped
+  // rows appended between the read and the write — so it only ever follows
+  // what the owner produced.
+  const owner = new RequestJournal({ dir });
+  assert.equal(owner.list()[0].status, "running");
+
   // A secondary window reads the owner's file: its in-flight request is
   // genuinely running, and new rows appear as the owner writes them.
   const reader = new RequestJournal({ dir, shared: true });
   assert.equal(reader.list()[0].status, "running");
 
-  const owner = new RequestJournal({ dir });
   owner.start({ agent: "codex", endpoint: "/v1/responses", model: "hy3", rate: 1 });
   // The owner's writes are debounced; the flush is what puts them on disk.
   await owner.flush();

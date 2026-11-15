@@ -24,6 +24,12 @@ import { restrictToOwner } from "./agents/store.js";
 
 const TOKEN_FILE = "control.token";
 const TOKEN_BYTES = 32;
+// The shape this module writes: 32 random bytes, hex. Anything else — an
+// empty file, a truncated prefix left by a crash or a full disk between the
+// create and the write — is not a token: an empty one bricked every /lane/*
+// route until the file was deleted by hand, and a truncated hex prefix would
+// be accepted as a short token another local user could brute-force.
+const TOKEN_SHAPE = /^[0-9a-f]{64}$/;
 
 export function controlTokenPath(env = process.env) {
   return path.join(dataDir(env), TOKEN_FILE);
@@ -34,22 +40,28 @@ export async function ensureControlToken(env = process.env) {
   const file = controlTokenPath(env);
   await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 }).catch(() => {});
   for (let attempt = 0; attempt < 3; attempt += 1) {
+    let existing = "";
     try {
-      const token = (await fs.readFile(file, "utf8")).trim();
-      if (token) return token;
-      // An empty file is not a token: fall through and create one.
+      existing = (await fs.readFile(file, "utf8")).trim();
     } catch {}
+    if (TOKEN_SHAPE.test(existing)) return existing;
     try {
       const handle = await fs.open(file, "wx", 0o600);
       await handle.write(randomBytes(TOKEN_BYTES).toString("hex"), null, "utf8");
       await handle.close();
       await restrictToOwner(file).catch(() => {});
-      return (await fs.readFile(file, "utf8")).trim();
+      const created = (await fs.readFile(file, "utf8")).trim();
+      if (TOKEN_SHAPE.test(created)) return created;
+      // The write did not land whole; the next pass replaces the file.
     } catch (error) {
       // Another process created it first; read theirs on the next pass. A
       // different failure (permissions, disk) is not ours to paper over.
       if (error?.code !== "EEXIST") throw error;
     }
+    // The file exists but does not hold a valid token, so it is ours to
+    // replace. When several contenders race here, one unlinks and wins the
+    // create; the rest read the winner's token on their next pass.
+    await fs.rm(file, { force: true }).catch(() => {});
   }
   throw new Error("control token file exists but cannot be read");
 }
