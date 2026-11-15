@@ -95,22 +95,70 @@ const BEARER = /(\bBearer\s+)([A-Za-z0-9._~+/-]{20,2048}={0,2})/gi;
 // `token` and the session spellings are assignments too — a bare `token=…`
 // was exactly the blind spot; `code`/`auth`/`sig` stay query-only because as
 // prose keys they would mask status codes and ordinary words.
-const ASSIGNMENT = /\b(password|passwd|pwd|secret|api[_-]?key|apikey|access[_-]?key|client[_-]?secret|auth[_-]?token|access[_-]?token|id[_-]?token|refresh[_-]?token|session[_-]?id|sessionid|sid|token)\b(\s*[:=]\s*)(["']?)([^\s"'`,;&#)]{4,2048})\3/gi;
-const KEYED_ASSIGNMENT = /\b([A-Za-z][A-Za-z0-9_]*(?:API_KEY|APIKEY|SECRET_KEY|SECRET|ACCESS_KEY|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY|api[_-]?key|apikey|access[_-]?key|auth[_-]?token|client[_-]?secret|password|passwd|pwd))\b(\s*[:=]\s*)(["']?)([^\s"'`,;&#)]{4,2048})\3/gi;
-const CN_ASSIGNMENT = /(密码|口令|密钥|令牌)(\s*[：:=]\s*)(["']?)([^\s"'`,;&#)]{4,2048})\3/g;
+//
+// The separator tolerates the JSON shape (`"password": "x"`): the key's own
+// closing quote sits between the name and the `:` there, and without letting
+// the separator cross it every quoted assignment passed through unmasked —
+// the shape pasted configs and request bodies actually use.
+const ASSIGNMENT = /\b(password|passwd|pwd|secret|api[_-]?key|apikey|access[_-]?key|client[_-]?secret|auth[_-]?token|access[_-]?token|id[_-]?token|refresh[_-]?token|session[_-]?id|sessionid|sid|token)\b(\s*["']?\s*[:=]\s*)(["']?)([^\s"'`,;&#)]{4,2048})\3/gi;
+const KEYED_ASSIGNMENT = /\b([A-Za-z][A-Za-z0-9_]*(?:API_KEY|APIKEY|SECRET_KEY|SECRET|ACCESS_KEY|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY|api[_-]?key|apikey|access[_-]?key|auth[_-]?token|client[_-]?secret|password|passwd|pwd))\b(\s*["']?\s*[:=]\s*)(["']?)([^\s"'`,;&#)]{4,2048})\3/gi;
+const CN_ASSIGNMENT = /(密码|口令|密钥|令牌)(\s*["']?\s*[：:=]\s*)(["']?)([^\s"'`,;&#)]{4,2048})\3/g;
 const CONNECTION = /(\b[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^:\s/@]{1,256}:)([^@\s/]{1,256})(@)/g;
 // `Authorization:` with a scheme word (Basic, Digest, …) or a long unlabelled
 // credential value. Short bare words after the header name stay untouched, so
 // "authorization: required" in prose is not masked.
-const AUTH_HEADER = /(\bauthorization\b(\s*[:=]\s*)(["']?))((?:basic|bearer|digest|token|apikey|hmac|negotiate|ntlm)\s+[A-Za-z0-9._~+/=-]{6,2048}|[A-Za-z0-9._~+/=-]{24,2048})\3/gi;
+const AUTH_HEADER = /(\bauthorization\b(\s*["']?\s*[:=]\s*)(["']?))((?:basic|bearer|digest|token|apikey|hmac|negotiate|ntlm)\s+[A-Za-z0-9._~+/=-]{6,2048}|[A-Za-z0-9._~+/=-]{24,2048})\3/gi;
 // The whole header value up to the end of the line: cookie pairs come in
 // chains, and masking only the first pair would leave the rest in the clear.
-const COOKIE_HEADER = /\b((?:set-)?cookie)\b(\s*[:=]\s*)(["']?)([^\r\n]{4,4096})/gi;
+const COOKIE_HEADER = /\b((?:set-)?cookie)\b(\s*["']?\s*[:=]\s*)(["']?)([^\r\n]{4,4096})/gi;
 // Query-string credentials: OAuth `?code=`, signed URLs, `?token=` shapes the
 // assignment rules cannot see because `?` is not a word boundary before them.
-const QUERY_TOKEN = /([?&](?:code|auth|auth[_-]?token|access[_-]?token|refresh[_-]?token|id[_-]?token|token|session|session[_-]?id|sid|sig|signature|apikey|api[_-]?key)=)([^&#\s"'`]{4,2048})/gi;
+const QUERY_TOKEN = /([?&](?:code|auth|auth[_-]?token|access[_-]?token|refresh[_-]?token|id[_-]?token|token|session|session[_-]?id|sid|sig|signature|apikey|api[_-]?key|key|pass|pwd|passphrase)=)([^&#\s"'`]{4,2048})/gi;
 const LABELLED_ADDRESS = /(地址|住址|收货地址|家庭住址)(\s*[:：]\s*)([^\n，。；;]{5,80})/g;
 const ADDRESS = /(?:[\u4e00-\u9fa5]{2,16}(?:市|自治州|地区))[\u4e00-\u9fa5]{1,32}(?:区|县)[\u4e00-\u9fa5\dA-Za-z-]{2,32}(?:路|街|道|巷|弄)[^\s，。；;]{0,40}/g;
+
+/**
+ * Emails, matched without a regex.
+ *
+ * This is the one rule whose honest shape makes a bounded quantifier
+ * backtrack once per start position over long non-email runs: a body of word
+ * characters measured ~600ms per MB, and the data plane takes 64MB bodies
+ * unauthenticated — one request stalled the whole gateway for half a minute.
+ * The scan is a linear indexOf('@') walk instead; the local part expands
+ * backward from each `@` and the domain forward, both bounded.
+ *
+ * The object satisfies the same exec()/lastIndex contract collectSpans uses
+ * regexes with, so it rides the windowed scan unchanged.
+ */
+function makeEmailPattern() {
+  const LOCAL = /[A-Za-z0-9._%+-]/;
+  const DOMAIN = /[A-Za-z0-9.-]/;
+  return {
+    lastIndex: 0,
+    exec(text) {
+      let at = text.indexOf("@", this.lastIndex);
+      while (at >= 0) {
+        let begin = at;
+        while (begin > 0 && at - begin < 128 && LOCAL.test(text[begin - 1])) begin -= 1;
+        let end = at + 1;
+        while (end < text.length && end - (at + 1) < 256 && DOMAIN.test(text[end])) end += 1;
+        const dotted = text.lastIndexOf(".", end - 1);
+        const tld = dotted > at ? text.slice(dotted + 1, end) : "";
+        if (at > begin && tld.length >= 2 && tld.length <= 16 && /^[A-Za-z]+$/.test(tld)) {
+          const match = [text.slice(begin, end)];
+          match.index = begin;
+          this.lastIndex = end;
+          return match;
+        }
+        at = text.indexOf("@", at + 1);
+      }
+      this.lastIndex = 0;
+      return null;
+    }
+  };
+}
+
+const EMAIL_PATTERN = makeEmailPattern();
 
 // Whole-match rules that are line-local and run in the windowed scan. A PEM
 // block is the one credential that spans lines, so it is applied to the whole
@@ -123,7 +171,7 @@ const SEGMENT_MATCH_RULES = [
   ["apiKey", "api_key", /\bxox[baprs]-[A-Za-z0-9-]{10,2048}\b/g],
   ["apiKey", "api_key", /\bAIza[0-9A-Za-z_-]{35}\b/g],
   ["jwt", "jwt", /\beyJ[A-Za-z0-9_-]{10,2048}\.[A-Za-z0-9_-]{10,2048}\.[A-Za-z0-9_-]{10,2048}\b/g],
-  ["email", "email", /[A-Za-z0-9._%+-]{1,128}@[A-Za-z0-9.-]{1,128}\.[A-Za-z]{2,16}/g],
+  ["email", "email", EMAIL_PATTERN],
   ["phone", "phone", /(?<!\d)1[3-9]\d{9}(?!\d)/g],
   ["idCard", "id_card", /\b\d{17}[\dXx]\b/g, validChineseId],
   ["bankCard", "bank_card", /\b(?:\d[ -]?){15,18}\d\b/g, validBankCard],
@@ -319,9 +367,13 @@ export function redactText(text, { vault = null, personal = true, rules = DEFAUL
   const mark = replacementFor(vault);
   const effective = resolveRules(rules, { personal });
   const saved = [];
+  // The sentinel is unique per call: those two bytes can arrive inside the
+  // user's own text (echoed back from a model turn, say), and a collision
+  // materialized an allowlist term or a placeholder at the wrong position.
+  const nonce = Math.random().toString(36).slice(2, 10);
   const sentinel = (value) => {
     saved.push(value);
-    return `\u0001${saved.length - 1}\u0001`;
+    return `\u0001${nonce}:${saved.length - 1}\u0001`;
   };
   let out = text.replace(PLACEHOLDER, (match) => sentinel(match));
 
@@ -352,16 +404,36 @@ export function redactText(text, { vault = null, personal = true, rules = DEFAUL
   // Line-local rules through the windowed scan, then one splice of the spans.
   out = applySpans(out, scanSpans(out, lineRules(mark, effective)));
 
-  return out.replace(/\u0001(\d+)\u0001/g, (match, index) => saved[Number(index)] || match);
+  return out.replace(new RegExp(`\\u0001${nonce}:(\\d+)\\u0001`, "g"), (match, index) => saved[Number(index)] || match);
 }
+
+/**
+ * A key whose name names a credential. The assignment rules above need the
+ * label and the value in one string; here the key and the value arrive as
+ * separate fields of an object, so the name alone has to decide. Anchored at
+ * the end: `max_tokens` is a number and `tokenize` is prose, neither should
+ * mask, while `refresh_token`, `x-api-key` and `OPENAI_API_KEY` all must.
+ */
+const CREDENTIAL_KEY = /(?:api[_-]?key|apikey|secret|token|password|passwd|pwd|cookie|authorization|credential|session[_-]?id|sessionid|sid)$/i;
 
 /** Redacts every string in a JSON-like request body. */
 export function redactBody(body, { vault, personal = true, rules = DEFAULT_RULES, allowlist = [], custom = [] } = {}) {
   if (typeof body === "string") return redactText(body, { vault, personal, rules, allowlist, custom });
   if (Array.isArray(body)) return body.map((item) => redactBody(item, { vault, personal, rules, allowlist, custom }));
   if (body && typeof body === "object") {
+    const mark = replacementFor(vault);
+    const effective = resolveRules(rules, { personal });
     const out = {};
     for (const [key, value] of Object.entries(body)) {
+      // A credential-shaped key masks its value whole — an opaque token has
+      // no sk-/eyJ- shape the value rules could catch. The user's switches
+      // still govern the header spellings; assignments have no off switch.
+      if (typeof value === "string" && !value.includes("{{secret:") && CREDENTIAL_KEY.test(key)) {
+        if (/cookie$/i.test(key) && effective.cookie === false) { out[key] = value; continue; }
+        if (/authorization$/i.test(key) && effective.authHeader === false) { out[key] = value; continue; }
+        out[key] = mark(value, "password");
+        continue;
+      }
       out[key] = redactBody(value, { vault, personal, rules, allowlist, custom });
     }
     return out;
