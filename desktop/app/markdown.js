@@ -26,7 +26,7 @@ function katexReady() {
     .catch(() => { katexStarted = false; });
 }
 
-function upgradeMath() {
+export function upgradeMath() {
   if (!katex) return;
   for (const host of document.querySelectorAll(".chat-math[data-math]")) {
     const tex = host.dataset.math;

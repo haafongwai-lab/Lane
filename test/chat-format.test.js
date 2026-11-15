@@ -155,3 +155,12 @@ test("the LaTeX conventions \\(..\\) and \\[..\\] are math too", () => {
   // A formula KaTeX rejects stays visible as a styled chip, not prose.
   assert.match(MD, /classList\.add\("math-error"\)/);
 });
+
+test("the last paint of a turn typesets its own math", () => {
+  // During streaming the next tick upgraded inserted placeholders; the turn's
+  // final force-paint had no next tick and left formulas as raw TeX forever.
+  const paint = APP.slice(APP.indexOf("function chatPaint"), APP.indexOf("export function chatSetBusy"));
+  assert.match(paint, /live\.replaceChildren\(renderMarkdown\(tail\)\)/);
+  assert.ok(paint.indexOf("upgradeMath();") > paint.indexOf("live.replaceChildren"),
+    "every paint ends with a typeset pass over what it inserted");
+});

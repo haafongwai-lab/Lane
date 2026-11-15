@@ -2,7 +2,7 @@ import { $ } from "./util.js";
 import { esc } from "../format.js";
 import { compact, toast } from "./shared.js";
 import { state } from "./state.js";
-import { renderMarkdown } from "./markdown.js";
+import { renderMarkdown, upgradeMath } from "./markdown.js";
 import {
   createSession, normalizeSession, getVisiblePath, appendBranch,
   selectVersion, buildVersions, getMessage, touchSession
@@ -684,6 +684,11 @@ function chatPaint(el, text, force = false) {
     layer.replaceChildren(renderMarkdown(settled));
   }
   live.replaceChildren(renderMarkdown(tail));
+  // Math placeholders are created off-document inside the fragments above, so
+  // their typeset pass skipped them. The next tick used to cover that during
+  // streaming — and the turn's LAST paint left them raw forever, which is why
+  // formulas looked fine while streaming and broke when the answer ended.
+  upgradeMath();
 }
 
 export function chatSetBusy(busy) {
