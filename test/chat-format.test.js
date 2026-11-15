@@ -127,3 +127,18 @@ test("math segments become KaTeX placeholders, and code is never typeset", () =>
   assert.match(MD, /root\.append\(chatMathBlock\(/);
   void read;
 });
+
+test("mermaid blocks carry a 图表 toggle rendered strictly, on demand", () => {
+  const MD = read("desktop/app/markdown.js");
+  // The bundle loads as a classic script (its top-level `var` must land on
+  // window for the companion globals to resolve — an ES import would scope it),
+  // and src resolves against index.html: one ../ reaches the repo root.
+  assert.match(MD, /script\.src = "\.\.\/vendor\/mermaid\/mermaid\.js"/);
+  assert.doesNotMatch(MD, /script\.src = "\.\.\/\.\.\/vendor/);
+  assert.match(MD, /dataset\.mermaidToggle/);
+  assert.match(MD, /securityLevel: "strict"/);
+  // A broken diagram reports itself; the raw source is never blanked.
+  assert.match(MD, /图表渲染失败/);
+  // Mermaid's own SVG comes in through DOMParser, not innerHTML.
+  assert.match(MD, /DOMParser\(\)\.parseFromString\(svg, "image\/svg\+xml"\)/);
+});

@@ -188,6 +188,48 @@ export function chatHighlight(code, lang) {
   return frag;
 }
 
+// Mermaid is vendored as its UMD bundle and loaded on the first toggle: the
+// bundle attaches itself to `window`, and the theme follows the page at render
+// time. Diagrams render strictly — mermaid sanitizes its own output — and a
+// broken diagram reports itself instead of a blank card.
+let mermaidReady = null;
+
+function mermaidLib() {
+  if (!mermaidReady) {
+    mermaidReady = new Promise((resolve, reject) => {
+      if (window.mermaid) { resolve(window.mermaid); return; }
+      // The bundle must load as a classic script: its top-level `var` has to
+      // land on `window` for the companion globals to resolve, which an ES
+      // module import would not do.
+      const script = document.createElement("script");
+      script.src = "../vendor/mermaid/mermaid.js";
+      script.onload = () => resolve(window.mermaid);
+      script.onerror = () => reject(new Error("mermaid 未加载"));
+      document.head.append(script);
+    }).then((lib) => {
+      if (!lib) throw new Error("mermaid 未加载");
+      return lib;
+    });
+  }
+  return mermaidReady;
+}
+
+async function renderMermaid(code) {
+  const lib = await mermaidLib();
+  lib.initialize({
+    startOnLoad: false,
+    securityLevel: "strict",
+    theme: document.documentElement.dataset.theme === "dark" ? "dark" : "default"
+  });
+  const { svg } = await lib.render(`mmd${Math.random().toString(36).slice(2, 9)}`, code);
+  const parsed = new DOMParser().parseFromString(svg, "image/svg+xml");
+  const el = parsed.documentElement;
+  if (el.nodeName !== "svg" || el.querySelector("parsererror")) {
+    throw new Error("图表输出无法解析");
+  }
+  return el;
+}
+
 export function chatCodeCard(lang, source) {
   const card = document.createElement("div");
   card.className = "chat-code";
@@ -207,6 +249,50 @@ export function chatCodeCard(lang, source) {
   code.append(chatHighlight(source, lang));
   pre.append(code);
   card.append(head, pre);
+  if (String(lang || "").toLowerCase() === "mermaid") {
+    // A mermaid block ships its own 图表/源码 toggle: the diagram renders on
+    // demand (the bundle is heavy and most messages have none), a syntax
+    // error reports itself under the card, and 源码 always comes back.
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "chat-code-copy";
+    toggle.dataset.mermaidToggle = "";
+    toggle.textContent = "图表";
+    head.insertBefore(toggle, copy);
+    card.classList.add("chat-mermaid");
+    let diagramShown = false;
+    toggle.addEventListener("click", async () => {
+      let host = card.querySelector(".chat-mermaid-host");
+      if (!host) {
+        host = document.createElement("div");
+        host.className = "chat-mermaid-host";
+        card.append(host);
+      }
+      if (diagramShown) {
+        diagramShown = false;
+        toggle.textContent = "图表";
+        host.hidden = true;
+        pre.hidden = false;
+        return;
+      }
+      toggle.disabled = true;
+      toggle.textContent = "渲染中…";
+      try {
+        const svg = await renderMermaid(source);
+        host.replaceChildren(svg);
+        host.hidden = false;
+        pre.hidden = true;
+        diagramShown = true;
+        toggle.textContent = "源码";
+      } catch (error) {
+        host.textContent = `图表渲染失败：${error?.message || error}`;
+        host.hidden = false;
+        pre.hidden = true;
+      } finally {
+        toggle.disabled = false;
+      }
+    });
+  }
   return card;
 }
 

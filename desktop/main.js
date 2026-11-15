@@ -1504,8 +1504,44 @@ app.whenReady().then(async () => {
             `document.querySelector('.nav[data-view="${view}"]')?.click()`
           );
           // The chat view lazy-loads KaTeX on its first math placeholder; the
-          // typeset needs a beat longer than a plain view switch.
+          // typeset needs a beat longer than a plain view switch. A mermaid
+          // toggle (when the store carries a fixture) is clicked so the capture
+          // shows the diagram pipeline, not just the source card.
           await new Promise((resolve) => setTimeout(resolve, view === "chat" ? 900 : 250));
+          if (view === "chat") {
+            await window.webContents.executeJavaScript(
+              `window.__errs = []; window.addEventListener("error", (e) => window.__errs.push(String(e.message || e.error)));`
+            );
+            await window.webContents.executeJavaScript(
+              `document.querySelector('[data-mermaid-toggle]')?.click()`
+            );
+            // The 8MB bundle parses for a while; poll for the diagram (or the
+            // error text the card reports) instead of a fixed wait.
+            const state = await window.webContents.executeJavaScript(
+              `new Promise((resolve) => {
+                const t0 = Date.now();
+                const poll = () => {
+                  const host = document.querySelector('.chat-mermaid-host');
+                  if (host && (host.querySelector('svg') || host.textContent)) resolve(true);
+                  else if (Date.now() - t0 > 8000) resolve(false);
+                  else setTimeout(poll, 150);
+                };
+                poll();
+              }).then((done) => ({
+                done,
+                hasLib: Boolean(window.mermaid),
+                hasNm: Boolean(window.__esbuild_esm_mermaid_nm),
+                perfTotal: performance.getEntriesByType("resource").length,
+                src: document.querySelector('script[src*="mermaid"]')?.src || "",
+                headKids: document.head.children.length,
+                errs: (window.__errs || []).slice(0, 4),
+                script: Boolean(document.querySelector('script[src*="mermaid"]')),
+                hostText: (document.querySelector('.chat-mermaid-host')?.textContent || '').slice(0, 140)
+              }))`
+            );
+            console.log("[smoke] mermaid state:", JSON.stringify(state));
+            await new Promise((resolve) => setTimeout(resolve, 300));
+          }
           // The usage view's charts need a beat more, and its 15-day range
           // exercises the widest bar layout the page ever renders.
           if (view === "activity") {

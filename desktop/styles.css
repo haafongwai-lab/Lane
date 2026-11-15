@@ -3158,6 +3158,10 @@ body.view-chat .chat-shell { min-height: calc(100vh - 16px); }
 .chat-branch .chat-action:hover:not(:disabled) { background: var(--chat-hover); }
 .chat-branch .chat-action:disabled { opacity: .28; cursor: default; background: transparent; }
 .chat-branch-label { min-width: 42px; text-align: center; font-variant-numeric: tabular-nums; letter-spacing: .04em; }
+.chat-mermaid-host { padding: 4px 8px 8px; overflow-x: auto; background: var(--chat-card-bg, transparent); }
+.chat-mermaid-host svg { max-width: 100%; height: auto; display: block; }
+.chat-mermaid .chat-code-lang { text-transform: lowercase; }
+
 .chat-math { font-size: 1.02em; }
 .chat-math.block { margin: 10px 0; overflow-x: auto; }
 .chat-math:not(.block) { display: inline-block; }

@@ -24,6 +24,20 @@ without reaching the registry. No modifications have been made yet —
 notice and permission notice are shipped inside the built application because
 `vendor/**/*` is listed in `build.files`.
 
+## Mermaid (vendored)
+
+Chat answers may carry ```mermaid fenced blocks; the chat panel renders them
+as diagrams on demand through a copy of Mermaid's UMD bundle.
+
+- Version: `11.17.2` (the 11.x line the reference demo integrates), the
+  unmodified `dist/mermaid.min.js`
+- License: MIT - see <https://github.com/mermaid-js/mermaid/blob/main/LICENSE>
+- Upstream: <https://github.com/mermaid-js/mermaid>
+- Local copy: `vendor/mermaid/` (`mermaid.min.js`)
+- Loaded lazily by `desktop/app/markdown.js` when a 图表 toggle is pressed;
+  diagrams render with `securityLevel: "strict"` in the page's theme, and the
+  raw source stays one click away.
+
 ## KaTeX (vendored)
 
 The chat panel renders `$...$` and `$$...$$` math through a copy of KaTeX.
