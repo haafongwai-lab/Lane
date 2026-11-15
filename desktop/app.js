@@ -171,13 +171,20 @@ function render() {
   $("#vscode-connect-state").classList.toggle("on", vscodeOn);
   $("#dsh-connect-state").textContent = dshOn ? "已接入" : "未接入";
   $("#dsh-connect-state").classList.toggle("on", dshOn);
-  // One toggle per client: the button reads its action off the row's state —
-  // the chip beside the client's name carries the state itself.
-  $("#codex-connect").textContent = codexOn ? "断开" : "接入";
-  $("#claude-connect").textContent = claudeOn ? "断开" : "接入";
-  $("#zcode-connect").textContent = zcodeOn ? "断开" : "接入";
-  $("#vscode-connect").textContent = vscodeOn ? "断开" : "接入";
-  $("#dsh-connect").textContent = dshOn ? "断开" : "接入";
+  // One switch per client: checked means wired. A switch running its
+  // connect command keeps its own state — a poll must not render the old
+  // state over it, nor re-enable it mid-flight.
+  const setAgentSwitch = (id, stateKey, on) => {
+    const box = $(`#${id}`);
+    const pending = state.agentPending.has(stateKey);
+    box.checked = pending ? state.agentPending.get(stateKey) : on;
+    box.disabled = pending;
+  };
+  setAgentSwitch("codex-connect", "codex", codexOn);
+  setAgentSwitch("claude-connect", "claudeDesktop", claudeOn);
+  setAgentSwitch("zcode-connect", "zcode", zcodeOn);
+  setAgentSwitch("vscode-connect", "vscode", vscodeOn);
+  setAgentSwitch("dsh-connect", "dsh", dshOn);
   // The settings page owns the port field now; keep it from being cleared
   // while the user is typing, and only fill it once.
   const portField = $("#gateway-port");
@@ -373,9 +380,9 @@ $$(".nav").forEach((button) => button.addEventListener("click", () => go(button.
 $("#refresh-agents").addEventListener("click", () => refresh());
 $("#refresh-models").addEventListener("click", () => refresh());
 
-// One toggle per client: the button's label follows the row's state (render),
-// and the click reads the live snapshot, so a stale label cannot act twice —
-// two clicks always land as wire-then-unwire, never two wires.
+// One switch per client: checked means wired. The intent is the checkbox's
+// own new state; the switch is disabled for the command's duration so a poll
+// cannot render over it and a second flip cannot race the first.
 const AGENT_TOGGLES = [
   ["codex-connect", "codex", "codex", "Codex 已接入，请新建会话", "Codex 已断开"],
   ["claude-connect", "claudeDesktop", "claude-desktop", "Claude Desktop 已接入，请重启客户端", "Claude Desktop 已断开"],
@@ -384,9 +391,16 @@ const AGENT_TOGGLES = [
   ["dsh-connect", "dsh", "dsh", "DeepSeek Harness 已接入，请重启客户端", "DeepSeek Harness 已断开"]
 ];
 for (const [id, stateKey, agent, wired, dropped] of AGENT_TOGGLES) {
-  $(`#${id}`).addEventListener("click", () => {
-    const on = Boolean(state.snapshot?.agents?.[stateKey]?.connected);
-    command(on ? "disconnect" : "connect", { agent }, on ? dropped : wired);
+  $(`#${id}`).addEventListener("change", () => {
+    const on = $(`#${id}`).checked;
+    state.agentPending.set(stateKey, on);
+    $(`#${id}`).disabled = true;
+    command(on ? "connect" : "disconnect", { agent }, on ? wired : dropped)
+      .finally(() => {
+        state.agentPending.delete(stateKey);
+        $(`#${id}`).disabled = false;
+        refresh({ quiet: true });
+      });
   });
 }
 

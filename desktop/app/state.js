@@ -34,6 +34,9 @@ export const state = {
   // model list from the last snapshot, and without this the switch visibly
   // snapped back mid-flight and invited a second conflicting click.
   modelPending: new Map(),
+  // The agent rows' 接入 switches: a connect command writes client configs
+  // and can outlive a poll, which must not render the old state over it.
+  agentPending: new Map(),
   // The gateway start failure already surfaced as a toast: the poll re-reads
   // it every 3s, and one failure must not toast forever.
   lastStartErrorToasted: null

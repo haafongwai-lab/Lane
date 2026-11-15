@@ -871,7 +871,6 @@ h1 {
 /* One width for every connect button, so the actions form a straight
    column; the label is the same "接入" on all five rows, the row's state
    lives in the chip beside the client's name. */
-.agent-actions .primary { width: 46px; padding: 6px 0; font-size: 11px; box-shadow: none; white-space: nowrap; justify-content: center; text-align: center; }
 /* Narrow windows drop the config-path column before anything overlaps: the
    identity, the gateway and the actions are what a row is for. */
 @media (max-width: 1180px) {
