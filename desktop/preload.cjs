@@ -41,6 +41,7 @@ contextBridge.exposeInMainWorld("lane", {
   chatTitle: (payload) => ipcRenderer.invoke("lane:chat-title", payload),
   chatExport: () => ipcRenderer.invoke("lane:chat-export"),
   chatImport: () => ipcRenderer.invoke("lane:chat-import"),
+  chatExecute: (payload) => ipcRenderer.invoke("lane:chat-execute", payload),
   // The frameless titlebar's three buttons.
   windowAction: (action) => ipcRenderer.invoke("lane:window-action", action),
   windowState: () => ipcRenderer.invoke("lane:window-state"),

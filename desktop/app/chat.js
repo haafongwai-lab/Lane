@@ -637,6 +637,43 @@ function chatReasoningPaint(answer, text) {
   if (body) body.textContent = text;
 }
 
+// A write proposal: the model asked for an action, so the answer carries a
+// card with the action, its arguments and two buttons — 确认执行 is the ONLY
+// thing that can run a write (lane:chat-execute), which is what keeps a
+// pasted document from tricking the model into flipping switches.
+function chatProposalPaint(answer, tool) {
+  if (!answer) return;
+  const host = answer.parentElement;
+  if (!host) return;
+  const card = document.createElement("div");
+  card.className = "chat-proposal";
+  card.dataset.proposalTool = tool.name || "";
+  card.dataset.proposalArgs = JSON.stringify(tool.args || {});
+  card.dataset.proposalLabel = tool.label || tool.name || "";
+  const title = document.createElement("div");
+  title.className = "chat-proposal-title";
+  title.textContent = tool.label || tool.name || "写操作";
+  const args = document.createElement("div");
+  args.className = "chat-proposal-args";
+  args.textContent = JSON.stringify(tool.args || {});
+  const row = document.createElement("div");
+  row.className = "chat-proposal-row";
+  const confirm = document.createElement("button");
+  confirm.type = "button";
+  confirm.className = "chat-proposal-confirm";
+  confirm.dataset.proposalAction = "confirm";
+  confirm.textContent = "确认执行";
+  const cancel = document.createElement("button");
+  cancel.type = "button";
+  cancel.className = "chat-action";
+  cancel.dataset.proposalAction = "cancel";
+  cancel.textContent = "取消";
+  const result = document.createElement("div");
+  result.className = "chat-proposal-result";
+  row.append(confirm, cancel);
+  card.append(title, args, row, result);
+  host.append(card);
+}
 let chatPaintAt = 0;
 
 // The longest prefix that later text cannot change: everything up to the last
@@ -727,7 +764,12 @@ function chatTrimmed(rows, extra = "") {
 }
 
 function toHistoryMessage(record) {
-  return { role: record.role, content: record.content };
+  // Executed proposals ride along, so the next turn knows the action ran and
+  // with what outcome.
+  const actions = (record.actions || [])
+    .map((a) => `[${a.label}：${a.result}]`)
+    .join("\n");
+  return { role: record.role, content: record.content + (actions ? `\n${actions}` : "") };
 }
 
 // A message's content is a string for a plain question and a parts array when
@@ -760,8 +802,8 @@ let chatQueued = null;
 // file, and a 128k context will not survive several of them. Text is capped by
 // characters for the same reason.
 const CHAT_IMAGE_MAX_BYTES = 4 * 1024 * 1024;
-const CHAT_TEXT_MAX_BYTES = 512 * 1024;
-const CHAT_TEXT_MAX_CHARS = 24_000;
+const CHAT_TEXT_MAX_BYTES = 2 * 1024 * 1024;
+const CHAT_TEXT_MAX_CHARS = 400_000;
 const CHAT_ATTACH_MAX = 6;
 const CHAT_IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"];
 let chatAttachments = [];
@@ -829,7 +871,7 @@ async function addChatFiles(fileList) {
       continue;
     }
     if (file.size > CHAT_TEXT_MAX_BYTES) {
-      toast(`文件过大：${file.name}（上限 512 KB）`, true);
+      toast(`文件过大：${file.name}（上限 2 MB）`, true);
       continue;
     }
     try {
@@ -932,6 +974,7 @@ async function runStreamingTurn({ model, messages, answer, record }) {
     }
     if (msg.tool) {
       if (msg.tool.phase === "notice") { toast(msg.tool.text || ""); return; }
+      if (msg.tool.phase === "proposal") { chatProposalPaint(answer, msg.tool); return; }
       if (msg.tool.phase === "start") {
         const server = msg.tool.server || String(msg.tool.name || "").split("__")[0] || "MCP";
         // A local tool reads Lane's own state; an MCP tool runs on a server.
@@ -1154,6 +1197,51 @@ function branchSwitcher(versions, msgId) {
 
 // Copy / retry / continue / edit, delegated: the transcript is rebuilt as
 // answers stream and on every branch switch.
+// Confirm / cancel a write proposal. The click is the whole security gate:
+// nothing runs until this handler fires, and the outcome is recorded into
+// the session so the next turn knows what happened.
+document.addEventListener("click", async (event) => {
+  const button = event.target.closest("[data-proposal-action]");
+  if (!button) return;
+  const card = button.closest(".chat-proposal");
+  if (!card) return;
+  const tool = card.dataset.proposalTool;
+  const label = card.dataset.proposalLabel || tool;
+  let args = {};
+  try { args = JSON.parse(card.dataset.proposalArgs || "{}"); } catch {}
+  const msgId = card.closest("[data-msg-id]")?.dataset.msgId;
+  const record = msgId && session ? getMessage(session, msgId) : null;
+  const note = (result) => {
+    if (record) {
+      record.actions = [...(record.actions || []), { label, result: String(result) }];
+      persistSession();
+    }
+  };
+  const result = card.querySelector(".chat-proposal-result");
+  if (button.dataset.proposalAction === "cancel") {
+    card.classList.add("cancelled");
+    if (result) result.textContent = "已取消，没有执行";
+    note("已取消");
+    return;
+  }
+  button.disabled = true;
+  const cancel = card.querySelector('[data-proposal-action="cancel"]');
+  if (cancel) cancel.disabled = true;
+  if (result) result.textContent = "执行中…";
+  try {
+    const text = await window.lane.chatExecute({ tool, args });
+    card.classList.add("done");
+    if (result) result.textContent = `✓ ${text}`;
+    note(text);
+  } catch (error) {
+    card.classList.add("failed");
+    if (result) result.textContent = `✕ ${error.message || "执行失败"}`;
+    note(`失败：${error.message || error}`);
+    button.disabled = false;
+    if (cancel) cancel.disabled = false;
+  }
+});
+
 document.addEventListener("click", (event) => {
   const action = event.target.closest("[data-chat-action]");
   if (!action) return;

@@ -1,14 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { LOCAL_TOOL_DEFS, createLocalTools } from "../src/console-tools.js";
+import { LOCAL_TOOL_DEFS, WRITE_TOOL_DEFS, createLocalTools, executeWriteTool } from "../src/console-tools.js";
 
 /**
- * Lane's own read-only tools.
+ * Lane's own read tools, plus the write proposals.
  *
- * They exist so the 问答 panel can answer what no other client can — how much
- * was spent, what is left, which plugins are current — and they do it by
- * reading local state only. Nothing here sends a request upstream, so adding
+ * The read tools exist so the 问答 panel can answer what no other client can —
+ * how much was spent, what is left, which plugins are current — and they do it
+ * by reading local state only. Nothing here sends a request upstream, so adding
  * them changes no request shape the vendor sees.
+ *
+ * The write tools are proposals: the model can ask for them, but the panel
+ * shows a card and nothing runs until the user confirms. The executor below is
+ * the one place a confirmed proposal actually touches Lane.
  */
 
 const EXPECTED = ["lane_usage", "lane_balance", "lane_plugins", "lane_models", "lane_mcp", "lane_skills", "lane_settings", "lane_accounts"];
@@ -149,4 +153,62 @@ test("the tools only read; nothing that mutates Lane is reachable", async () => 
 test("a missing control centre is reported, not crashed into", async () => {
   const { impl } = createLocalTools({});
   await assert.rejects(() => impl.lane_usage({}), /控制中心/);
+});
+
+test("the write table proposes five low-risk, reversible actions", () => {
+  assert.deepEqual(
+    WRITE_TOOL_DEFS.map((t) => t.function.name),
+    ["lane_switch_account", "lane_set_account", "lane_wire_agent", "lane_toggle_model", "lane_daily_checkin"]
+  );
+  for (const t of WRITE_TOOL_DEFS) {
+    assert.match(t.function.description, /提议|明确要求/, "each description says when the model may ask");
+  }
+});
+
+test("a confirmed proposal runs through the validated executor", async (t) => {
+  const calls = [];
+  const control = {
+    accounts: async () => ({ accounts: [
+      { id: "a1", label: "海外账号", enabled: true, routable: true },
+      { id: "a2", label: "国内账号", enabled: true, routable: false }
+    ] }),
+    activate: async (id) => { calls.push(["activate", id]); return { id }; },
+    setEnabled: async (id, enabled) => { calls.push(["setEnabled", id, enabled]); },
+    setRoutable: async (id, routable) => { calls.push(["setRoutable", id, routable]); },
+    connect: async (agent) => { calls.push(["connect", agent]); },
+    disconnect: async (agent) => { calls.push(["disconnect", agent]); },
+    status: async () => ({ models: [{ id: "hy3", name: "Hy3" }, { id: "kimi", name: "Kimi" }] }),
+    setModelEnabled: async (id, enabled) => { calls.push(["setModelEnabled", id, enabled]); },
+    checkin: async () => ({ results: [{ status: "done", reward: 100 }, { status: "done", reward: 100 }] })
+  };
+
+  const switched = await executeWriteTool(control, "lane_switch_account", { account: "海外" });
+  assert.match(switched, /已切换路由账号到「海外账号」/);
+  await executeWriteTool(control, "lane_set_account", { account: "国内", enabled: false, routable: false });
+  await executeWriteTool(control, "lane_wire_agent", { agent: "zcode", wired: true });
+  await executeWriteTool(control, "lane_toggle_model", { model: "kimi", enabled: false });
+  const checkin = await executeWriteTool(control, "lane_daily_checkin", {});
+  assert.match(checkin, /签到完成（2\/2 个账号），共 \+200 积分/);
+  assert.deepEqual(calls, [
+    ["activate", "a1"],
+    ["setEnabled", "a2", false],
+    ["setRoutable", "a2", false],
+    ["connect", "zcode"],
+    ["setModelEnabled", "kimi", false]
+  ]);
+});
+
+test("the executor refuses unknown tools, clients, accounts and empty edits", async (t) => {
+  const control = {
+    accounts: async () => ({ accounts: [{ id: "a1", label: "海外账号" }] }),
+    activate: async () => {},
+    connect: async () => {},
+    status: async () => ({ models: [] }),
+    setModelEnabled: async () => {}
+  };
+  await assert.rejects(() => executeWriteTool(control, "lane_delete_everything", {}), /未知的写操作/);
+  await assert.rejects(() => executeWriteTool(control, "lane_switch_account", { account: "不存在" }), /找不到账号/);
+  await assert.rejects(() => executeWriteTool(control, "lane_wire_agent", { agent: "cursor", wired: true }), /未知客户端/);
+  await assert.rejects(() => executeWriteTool(control, "lane_toggle_model", { model: "nope", enabled: true }), /没有找到模型/);
+  await assert.rejects(() => executeWriteTool(control, "lane_set_account", { account: "a1" }), /没有指定要更改的项目/);
 });

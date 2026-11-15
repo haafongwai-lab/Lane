@@ -95,3 +95,15 @@ test("a failed turn is not carried into the next question", () => {
   assert.match(drop, /msg !== record && msg !== question/,
     "the question and its empty answer are both gone from the context");
 });
+
+test("write tools propose and wait for the user's confirm", () => {
+  // The loop pauses on a write call (the panel shows a card; the model never
+  // executes), the bridge carries the confirmed call, and the local-tools
+  // gate governs the execution channel.
+  assert.match(MAIN, /phase: "proposal"/);
+  assert.match(MAIN, /executeWriteTool\(control, String\(tool \|\| ""\)/);
+  assert.match(PRELOAD, /chatExecute: \(payload\) => ipcRenderer\.invoke\("lane:chat-execute", payload\)/);
+  assert.match(APP, /chatProposalPaint\(answer, msg\.tool\)/);
+  assert.match(APP, /data-proposal-action="confirm"/);
+  assert.match(MAIN, /本地工具已停用，写操作不可用/);
+});

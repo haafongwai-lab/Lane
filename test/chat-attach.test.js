@@ -39,8 +39,8 @@ test("images become image parts and text files are inlined", () => {
 
 test("limits keep one turn from blowing the context", () => {
   assert.match(APP, /const CHAT_IMAGE_MAX_BYTES = 4 \* 1024 \* 1024/);
-  assert.match(APP, /const CHAT_TEXT_MAX_BYTES = 512 \* 1024/);
-  assert.match(APP, /const CHAT_TEXT_MAX_CHARS = 24_000/);
+  assert.match(APP, /const CHAT_TEXT_MAX_BYTES = 2 \* 1024 \* 1024/);
+  assert.match(APP, /const CHAT_TEXT_MAX_CHARS = 400_000/);
   assert.match(APP, /const CHAT_ATTACH_MAX = 6/);
   assert.match(APP, /图片过大：/);
   assert.match(APP, /文件过大：/);

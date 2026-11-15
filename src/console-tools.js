@@ -6,10 +6,12 @@
  * anything upstream, so none of them changes the request shape the vendor sees:
  * the model simply gets a tool result like it already does for MCP tools.
  *
- * They are deliberately read-only. Anything that would *change* Lane (sign in,
- * enable a model, install a plugin) is left to its page, where the user can see
- * the consequence; an answer that silently flipped a switch would be worse than
- * useless.
+ * They are deliberately read-only. The one exception is the write table at the
+ * bottom of this file: five low-risk, reversible actions the model may PROPOSE
+ * (switch account, wire an agent, toggle a model, run the daily check-in) —
+ * a proposal never executes inside the tool loop; the panel shows a card and
+ * the user confirms before lane:chat-execute runs it. Anything heavier (sign
+ * in, plugin updates, autostart, the egress guard) stays on its page.
  */
 
 const RANGES = new Set(["today", "7d", "30d", "all"]);
@@ -285,4 +287,163 @@ export function createLocalTools({ control, settings = null } = {}) {
   };
 
   return { defs: LOCAL_TOOL_DEFS, impl };
+}
+
+// ---- write tools ----------------------------------------------------------
+//
+// The model may PROPOSE these; it may never run them. The panel shows a card
+// with the action and arguments and the user confirms, so a pasted document
+// tricking the model into "delete everything" ends at a card nobody clicked.
+
+export const WRITE_TOOL_DEFS = [
+  {
+    type: "function",
+    function: {
+      name: "lane_switch_account",
+      description: "把路由切换到指定账号（按账号名称或 id，支持模糊匹配）。只有用户要求切换账号时才提议。",
+      parameters: {
+        type: "object",
+        properties: { account: { type: "string", description: "账号名称或 id 的一部分" } },
+        required: ["account"]
+      }
+    }
+  },
+  {
+    type: "function",
+    function: {
+      name: "lane_set_account",
+      description: "启用/停用一个账号，或让它加入/退出模型池。只有用户明确要求时才提议。",
+      parameters: {
+        type: "object",
+        properties: {
+          account: { type: "string", description: "账号名称或 id 的一部分" },
+          enabled: { type: "boolean", description: "true 启用该账号，false 停用" },
+          routable: { type: "boolean", description: "true 加入模型池，false 退出模型池" }
+        },
+        required: ["account"]
+      }
+    }
+  },
+  {
+    type: "function",
+    function: {
+      name: "lane_wire_agent",
+      description: "接入或断开一个客户端（codex、claude-desktop、zcode、vscode、dsh）。只有用户明确要求时才提议。",
+      parameters: {
+        type: "object",
+        properties: {
+          agent: { type: "string", enum: ["codex", "claude-desktop", "zcode", "vscode", "dsh"] },
+          wired: { type: "boolean", description: "true 接入，false 断开" }
+        },
+        required: ["agent", "wired"]
+      }
+    }
+  },
+  {
+    type: "function",
+    function: {
+      name: "lane_toggle_model",
+      description: "在模型页的允许列表里启用或停用一个模型（按模型 id 或名称匹配）。只有用户明确要求时才提议。",
+      parameters: {
+        type: "object",
+        properties: {
+          model: { type: "string", description: "模型 id 或名称的一部分" },
+          enabled: { type: "boolean", description: "true 启用，false 停用" }
+        },
+        required: ["model", "enabled"]
+      }
+    }
+  },
+  {
+    type: "function",
+    function: {
+      name: "lane_daily_checkin",
+      description: "执行今日签到（全部账号）。只在用户明确要求签到时提议；一天一次，重复提议没有意义。",
+      parameters: { type: "object", properties: {} }
+    }
+  }
+];
+
+// The card title each proposal carries, computed from its arguments.
+export const WRITE_TOOL_LABELS = {
+  lane_switch_account: (args) => `切换路由账号到「${String(args?.account || "").trim()}」`,
+  lane_set_account: (args) => {
+    if (args?.routable !== undefined) return `让账号「${String(args.account || "").trim()}」${args.routable ? "加入" : "退出"}模型池`;
+    return `${args?.enabled === false ? "停用" : "启用"}账号「${String(args.account || "").trim()}」`;
+  },
+  lane_wire_agent: (args) => `${args?.wired === false ? "断开" : "接入"} ${ARGS_NAME[args?.agent] || args?.agent || "客户端"}`,
+  lane_toggle_model: (args) => `${args?.enabled === false ? "停用" : "启用"}模型「${String(args?.model || "").trim()}」`,
+  lane_daily_checkin: () => "执行今日签到"
+};
+
+const ARGS_NAME = {
+  codex: "Codex", "claude-desktop": "Claude Desktop", zcode: "ZCode",
+  vscode: "VS Code", dsh: "DeepSeek Harness"
+};
+
+async function resolveAccount(control, wanted) {
+  const key = String(wanted || "").trim().toLowerCase();
+  if (!key) return null;
+  const { accounts = [] } = await control.accounts();
+  return accounts.find((a) => String(a.id || "").toLowerCase() === key)
+    || accounts.find((a) => String(a.label || "").toLowerCase().includes(key))
+    || accounts.find((a) => String(a.id || "").toLowerCase().includes(key))
+    || null;
+}
+
+/**
+ * Runs a confirmed write. Only names from WRITE_TOOL_DEFS get here, and every
+ * argument passes the validations below — a proposal card can carry anything
+ * the model typed, so the executor is the security boundary.
+ */
+export async function executeWriteTool(control, tool, args = {}) {
+  if (!control) throw new Error("控制中心还不可用");
+  const spec = WRITE_TOOL_DEFS.find((t) => t.function.name === tool);
+  if (!spec) throw new Error(`未知的写操作：${tool}`);
+  const a = args || {};
+  switch (tool) {
+    case "lane_switch_account": {
+      const account = await resolveAccount(control, a.account);
+      if (!account) throw new Error(`找不到账号「${String(a.account || "")}」`);
+      await control.activate(account.id);
+      return `已切换路由账号到「${account.label || account.id}」`;
+    }
+    case "lane_set_account": {
+      const account = await resolveAccount(control, a.account);
+      if (!account) throw new Error(`找不到账号「${String(a.account || "")}」`);
+      const parts = [];
+      if (typeof a.enabled === "boolean") { await control.setEnabled(account.id, a.enabled); parts.push(a.enabled ? "已启用" : "已停用"); }
+      if (typeof a.routable === "boolean") { await control.setRoutable(account.id, a.routable); parts.push(a.routable ? "已加入模型池" : "已退出模型池"); }
+      if (!parts.length) throw new Error("没有指定要更改的项目（enabled / routable）");
+      return `账号「${account.label || account.id}」：${parts.join("，")}`;
+    }
+    case "lane_wire_agent": {
+      const name = ARGS_NAME[a.agent] || a.agent;
+      if (!name || !Object.values(ARGS_NAME).includes(name) && !ARGS_NAME[a.agent]) throw new Error(`未知客户端：${a.agent}`);
+      if (a.wired === false) { await control.disconnect(a.agent); return `已断开 ${name} 的接入`; }
+      await control.connect(a.agent);
+      return `已接入 ${name}`;
+    }
+    case "lane_toggle_model": {
+      const wanted = String(a.model || "").trim().toLowerCase();
+      if (!wanted) throw new Error("没有指定模型");
+      const status = await control.status();
+      const models = Array.isArray(status?.models) ? status.models : [];
+      const model = models.find((m) => String(m.id || "").toLowerCase() === wanted)
+        || models.find((m) => String(m.name || "").toLowerCase().includes(wanted));
+      if (!model) throw new Error(`没有找到模型「${String(a.model || "")}」`);
+      const enabled = a.enabled !== false;
+      await control.setModelEnabled(model.id, enabled);
+      return `已${enabled ? "启用" : "停用"}模型「${model.name || model.id}」`;
+    }
+    case "lane_daily_checkin": {
+      const run = await control.checkin("");
+      const rows = Array.isArray(run?.results) ? run.results : [];
+      const done = rows.filter((row) => row.status === "done");
+      const reward = done.reduce((sum, row) => sum + (Number(row.reward) || 0), 0);
+      return `签到完成（${done.length}/${rows.length} 个账号）${reward ? `，共 +${reward} 积分` : ""}`;
+    }
+    default:
+      throw new Error(`未知的写操作：${tool}`);
+  }
 }

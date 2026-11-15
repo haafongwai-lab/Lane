@@ -15,7 +15,7 @@ import { openMcpSession } from "../src/mcp-session.js";
 import { readServers } from "../src/mcp-servers.js";
 import { readConsolePrefs, writeConsolePrefs } from "../src/console-prefs.js";
 import { loadStore, upsertSession, removeSession, renameSession, replaceStore, setActiveSession } from "../src/chat-store.js";
-import { createLocalTools } from "../src/console-tools.js";
+import { createLocalTools, WRITE_TOOL_DEFS, WRITE_TOOL_LABELS, executeWriteTool } from "../src/console-tools.js";
 import { CONTROL_TOKEN_HEADER, ensureControlToken } from "../src/control-token.js";
 import { redactForLog } from "../src/redact.js";
 
@@ -795,11 +795,13 @@ handleIpc("lane:console-chat", async (event, { id, model, messages, maxTokens } 
   let toolSet = { defs: [], byName: new Map(), sessions: [] };
   try {
     if (prefs?.mcpEnabled) toolSet = await openConsoleTools(prefs, emit);
-    // Lane's own read-only tools ride along with whatever MCP offers. They are
-    // local reads, so they cost nothing upstream and are on by default.
+    // Lane's own tools ride along with whatever MCP offers: the read table
+    // costs nothing upstream and is on by default, and the write table rides
+    // the same gate — the model can only PROPOSE from it (the loop pauses on
+    // a write call and the panel asks the user), never execute.
     const local = prefs?.localTools === false ? null : createLocalTools({ control, settings: () => readSettings() });
     if (local) {
-      toolSet = { ...toolSet, defs: [...local.defs, ...toolSet.defs], local: local.impl };
+      toolSet = { ...toolSet, defs: [...local.defs, ...WRITE_TOOL_DEFS, ...toolSet.defs], local: local.impl };
     }
     const convo = Array.isArray(messages) ? messages.slice() : [];
     let text = "";
@@ -883,7 +885,21 @@ handleIpc("lane:console-chat", async (event, { id, model, messages, maxTokens } 
           const target = toolSet.byName.get(call.name);
           const args = parseToolArgs(call.arguments);
           const localTool = toolSet.local?.[call.name];
+          const writeCall = WRITE_TOOL_DEFS.some((t) => t.function.name === call.name);
           const where = localTool ? "Lane 本地" : (target?.session?.name || "");
+          // A write tool is a proposal, not an execution: the card the panel
+          // renders is the only thing that can run it, so a pasted document
+          // tricking the model into "delete everything" ends at a card
+          // nobody clicked.
+          if (writeCall) {
+            emit({ tool: { phase: "proposal", name: call.name, label: WRITE_TOOL_LABELS[call.name]?.(args) || call.name, args } });
+            convo.push({
+              role: "tool",
+              tool_call_id: call.id || `call_${consoleToolName("t", call.name)}`,
+              content: JSON.stringify({ status: "awaiting_user_confirmation", note: "已向用户展示确认卡片。先向用户说明这个操作；执行结果要等用户确认后才有。" })
+            });
+            continue;
+          }
           emit({ tool: { phase: "start", name: call.name, server: where, args } });
           let result;
           try {
@@ -1045,6 +1061,18 @@ handleIpc("lane:chat-import", async () => {
   const sessions = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.sessions) ? parsed.sessions : null);
   if (!sessions) return { read: false, error: "文件里没有会话数据" };
   return { read: true, sessions, activeId: String(parsed.activeId || "") };
+});
+
+// The execution half of a confirmed proposal: the panel sends the tool name
+// and arguments it showed the user, and this side re-validates everything —
+// only names from the write table get through, and the local-tools gate
+// still governs the whole channel.
+handleIpc("lane:chat-execute", async (_event, { tool, args } = {}) => {
+  await startGateway();
+  const prefs = await readConsolePrefs().catch(() => null);
+  if (prefs?.localTools === false) throw new Error("本地工具已停用，写操作不可用");
+  if (!control) throw new Error("控制中心还不可用");
+  return executeWriteTool(control, String(tool || ""), args || {});
 });
 
 handleIpc("lane:clear-history", async (_event, { ids } = {}) => {
