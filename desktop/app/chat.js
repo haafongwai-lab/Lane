@@ -766,13 +766,6 @@ const CHAT_ATTACH_MAX = 6;
 const CHAT_IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"];
 let chatAttachments = [];
 
-function chatAttachmentSize(bytes) {
-  const n = Number(bytes) || 0;
-  if (n >= 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
-  if (n >= 1024) return `${Math.round(n / 1024)} KB`;
-  return `${n} B`;
-}
-
 function renderChatAttachments() {
   const tray = $("#chat-attach-tray");
   if (!tray) return;
@@ -794,16 +787,13 @@ function renderChatAttachments() {
     const label = document.createElement("span");
     label.className = "chat-attach-name";
     label.textContent = item.name;
-    const size = document.createElement("span");
-    size.className = "chat-attach-size";
-    size.textContent = chatAttachmentSize(item.bytes);
     const drop = document.createElement("button");
     drop.type = "button";
     drop.className = "chat-attach-drop";
     drop.dataset.attachDrop = String(index);
     drop.setAttribute("aria-label", `移除 ${item.name}`);
     drop.textContent = "✕";
-    chip.append(label, size, drop);
+    chip.append(label, drop);
     return chip;
   }));
 }

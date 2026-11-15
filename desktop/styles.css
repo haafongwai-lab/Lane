@@ -3280,7 +3280,6 @@ body.view-chat .chat-shell { min-height: calc(100vh - 16px); }
 .chat-attach-name {
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.chat-attach-size { flex: none; color: var(--chat-muted); font-size: 10.5px; }
 .chat-attach-drop {
   flex: none; width: 16px; height: 16px; padding: 0;
   border: 0; border-radius: 4px; background: transparent;
