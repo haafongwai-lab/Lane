@@ -30,7 +30,28 @@ function isWindowsShim(command) {
 }
 
 function shellSafeArgs(args) {
-  return (args || []).every((arg) => !/[&|<>^%!\r\n]/.test(String(arg)));
+  return (args || []).every((arg) => !/[&|<>^%!\r\n"]/.test(String(arg)));
+}
+
+/**
+ * Ends a shell-spawned process AND its tree. On Windows the shell path
+ * spawns cmd.exe, and `child.kill()` terminates only that shell — the
+ * npx→node grandchild underneath stays alive holding its stdio pipes.
+ * taskkill's /T walks the whole tree; a taskkill that will not start falls
+ * back to the plain kill. A direct child (no shell) dies with kill() alone.
+ */
+export function killTree(child) {
+  if (!child?.pid) return;
+  if (process.platform !== "win32") {
+    try { child.kill(); } catch {}
+    return;
+  }
+  try {
+    const killer = spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
+    killer.on("error", () => { try { child.kill(); } catch {} });
+  } catch {
+    try { child.kill(); } catch {}
+  }
 }
 
 function toTools(list) {
@@ -48,14 +69,27 @@ function openStdio(server, { timeoutMs, spawnImpl }) {
   // On Windows `npx` is a `.cmd` shim a bare spawn cannot execute; go through
   // the shell only for the known shims and only when the args are shell-safe.
   const useShell = process.platform === "win32" && isWindowsShim(server.command) && shellSafeArgs(args);
-  const child = spawnImpl(server.command, args, {
+  // With `shell: true` Node only CONCATENATES command and args (DEP0190), so
+  // an argument carrying a space — "C:\My Tools", the common path case —
+  // silently became two arguments and the server started on wrong argv. The
+  // shell path is reached only for the known shims with shell-safe args, so
+  // wrapping space-bearing arguments in plain quotes is enough here; a quote
+  // inside an argument is refused outright by shellSafeArgs above.
+  const commandLine = useShell
+    ? [server.command, ...args.map((arg) => (/\s/.test(arg) ? `"${arg}"` : arg))].join(" ")
+    : server.command;
+  const child = spawnImpl(commandLine, useShell ? [] : args, {
     stdio: ["pipe", "pipe", "pipe"],
     shell: useShell,
     env: { ...process.env, ...(server.env || {}) }
   });
 
-  let buffer = "";
-  let stderrTail = "";
+  // Raw bytes, not a running string: pipes arrive in 64KB chunks, and decoding
+  // each chunk on its own split multi-byte UTF-8 at chunk boundaries — a
+  // 3-byte CJK character had roughly one chance in four per boundary, and MCP
+  // tool answers are frequently Chinese. Lines are decoded whole.
+  let buffer = Buffer.alloc(0);
+  let stderrBuf = Buffer.alloc(0);
   let nextId = 0;
   let closed = false;
   const pending = new Map();
@@ -69,18 +103,22 @@ function openStdio(server, { timeoutMs, spawnImpl }) {
   };
 
   child.on("error", (error) => failAll(new Error(`无法启动：${error.message}`)));
-  child.stderr.on("data", (chunk) => { stderrTail = `${stderrTail}${chunk}`.slice(-400); });
+  child.stderr.on("data", (chunk) => {
+    // A diagnostic tail; decoding from a byte boundary can cost one character
+    // at the seam, which is fine for the last words this reports.
+    stderrBuf = stderrBuf.length > 2048 ? Buffer.concat([stderrBuf, chunk]).subarray(-2048) : Buffer.concat([stderrBuf, chunk]);
+  });
   child.on("exit", (code) => {
     closed = true;
-    const last = stderrTail.trim().split("\n").pop() || "";
+    const last = stderrBuf.toString("utf8").trim().split("\n").pop() || "";
     failAll(new Error(`MCP 进程已退出（code ${code}）${last ? `：${last}` : ""}`));
   });
   child.stdout.on("data", (chunk) => {
-    buffer += chunk.toString("utf8");
+    buffer = Buffer.concat([buffer, chunk]);
     let index;
-    while ((index = buffer.indexOf("\n")) >= 0) {
-      const line = buffer.slice(0, index).trim();
-      buffer = buffer.slice(index + 1);
+    while ((index = buffer.indexOf(0x0a)) >= 0) {
+      const line = buffer.subarray(0, index).toString("utf8").trim();
+      buffer = buffer.subarray(index + 1);
       if (!line) continue;
       let message;
       try { message = JSON.parse(line); } catch { continue; }
@@ -115,12 +153,24 @@ function openStdio(server, { timeoutMs, spawnImpl }) {
     try { child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method, params })}\n`); } catch {}
   };
 
-  return { child, request, notify, close: () => { try { child.kill(); } catch {} } };
+  return {
+    child,
+    request,
+    notify,
+    close: () => {
+      // Only a shell child leaves a grandchild alive under the killed
+      // cmd.exe; a direct child dies with kill().
+      if (useShell) killTree(child);
+      else { try { child.kill(); } catch {} }
+    }
+  };
 }
 
 function openHttp(server, { timeoutMs, fetchImpl }) {
   let sessionId = "";
   let nextId = 0;
+  let closed = false;
+  const inflight = new Set();
   const baseHeaders = {
     "content-type": "application/json",
     accept: "application/json, text/event-stream",
@@ -148,7 +198,9 @@ function openHttp(server, { timeoutMs, fetchImpl }) {
   };
 
   const call = async (message) => {
+    if (closed) throw new Error("MCP 会话已关闭");
     const controller = new AbortController();
+    inflight.add(controller);
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     const headers = { ...baseHeaders };
     if (sessionId) headers["mcp-session-id"] = sessionId;
@@ -163,6 +215,7 @@ function openHttp(server, { timeoutMs, fetchImpl }) {
       return { response, message: await readMessage(response) };
     } finally {
       clearTimeout(timer);
+      inflight.delete(controller);
     }
   };
 
@@ -184,7 +237,29 @@ function openHttp(server, { timeoutMs, fetchImpl }) {
     return message?.result;
   };
 
-  return { request, initialize, notify: () => {}, close: () => {} };
+  return {
+    request,
+    initialize,
+    notify: () => {},
+    close: () => {
+      closed = true;
+      // A streamable-HTTP session lives server-side until the client says
+      // goodbye, and a long-running tool kept executing after close() until
+      // the server's own TTL. Best effort, fire and forget: the session ends,
+      // in-flight calls die with it.
+      if (sessionId) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 3000);
+        timer.unref?.();
+        Promise.resolve(fetchImpl(server.url, {
+          method: "DELETE",
+          headers: { "mcp-session-id": sessionId, ...(server.headers || {}) },
+          signal: controller.signal
+        })).catch(() => {}).finally(() => clearTimeout(timer));
+      }
+      for (const controller of inflight) controller.abort();
+    }
+  };
 }
 
 /**

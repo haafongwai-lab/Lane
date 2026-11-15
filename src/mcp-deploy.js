@@ -221,7 +221,25 @@ export async function targets(env = process.env) {
  * them for, and records the names written per client so a later deploy only
  * touches Lane's own entries. Returns a per-client report.
  */
-export async function deploy(servers, env = process.env) {
+// One deploy at a time. Two overlapping deploys (a double-click on a toggle,
+// the renderer and the lane_mcp tool, two windows) interleave their
+// read-modify-write over the clients' config files and wiring.json: the loser
+// re-appends a block the winner already stripped, and Codex rejects the whole
+// config.toml over the duplicate table. The queue is per process; deploys are
+// rare, and each caller still gets its own report back.
+let deployChain = Promise.resolve();
+
+function enqueueDeploy(work) {
+  const next = deployChain.then(work, work);
+  deployChain = next.catch(() => {});
+  return next;
+}
+
+export function deploy(servers, env = process.env) {
+  return enqueueDeploy(() => deployNow(servers, env));
+}
+
+async function deployNow(servers, env = process.env) {
   // Re-check the names at the sink. The HTTP and IPC entries normalize
   // first, but deploy() is also fed from the persisted registry file — and a
   // hand-edited mcp.json (or a name an older Lane wrote) reaches the Codex
@@ -236,109 +254,117 @@ export async function deploy(servers, env = process.env) {
   const state = await readState(env);
   state.mcp = state.mcp || {};
   const report = [];
-
-  // -- Claude Desktop: every installation's mode + 3p configs, stdio only --
-  const claude = forClient(servers, "claude-desktop", true);
-  const claudeState = state.mcp["claude-desktop"] || { roots: {} };
-  const claudeRoots = claudeState.roots || {};
-  const claudeWritten = [];
-  for (const set of claudeConfigs(env)) {
-    const prev = claudeRoots[set.root] || [];
-    const { doc, existed } = await readConfig(set.file);
-    if (!doc) {
-      report.push({ agent: "claude-desktop", error: `配置无法解析，已跳过：${path.basename(set.file)}` });
-      continue;
-    }
-    const bag = doc.mcpServers && typeof doc.mcpServers === "object" ? doc.mcpServers : {};
-    for (const name of prev) delete bag[name];
-    for (const s of claude.active) bag[s.name] = claudeEntry(s);
-    if (Object.keys(bag).length) doc.mcpServers = bag;
-    else delete doc.mcpServers;
-    if (await writeIfChangedJSON(set.file, doc)) claudeWritten.push(path.basename(set.file));
-    claudeRoots[set.root] = claude.active.map((s) => s.name);
-  }
-  state.mcp["claude-desktop"] = { roots: claudeRoots };
-  report.push({
-    agent: "claude-desktop",
-    written: [...new Set(claude.active.map((s) => s.name))],
-    unsupported: claude.unsupported,
-    files: claudeWritten,
-  });
-
-  // -- Codex: config.toml tables, stdio only -------------------------------
-  const codex = forClient(servers, "codex", true);
-  const codexPrev = state.mcp.codex || [];
-  let toml = (await readMaybe(codexConfigPath(env))) ?? "";
-  const tomlBefore = toml;
-  for (const name of codexPrev) toml = stripCodexEntry(toml, name);
-  const codexBlocks = codex.active.map((s) => codexEntryText(s));
-  if (codexBlocks.length) {
-    toml = toml.trimEnd() ? `${toml.replace(/\s+$/, "")}\n\n${codexBlocks.join("\n\n")}\n` : `${codexBlocks.join("\n\n")}\n`;
-  }
-  if (toml !== tomlBefore) await writeTextAtomic(codexConfigPath(env), toml);
-  state.mcp.codex = codex.active.map((s) => s.name);
-  report.push({ agent: "codex", written: codex.active.map((s) => s.name), unsupported: codex.unsupported });
-
-  // -- ZCode: mcp.servers.<name> in the CLI config, both transports ---------
-  const zcode = forClient(servers, "zcode", false);
-  // Captured before the state is overwritten: these are the names a previous
-  // deploy left behind, in the CLI config and in the legacy v2 location.
-  const zcodePrev = state.mcp.zcode || [];
-  const zc = zcodeConfigs(env)[0];
-  const { doc: zdoc, existed: zExisted } = await readConfig(zc.file);
-  if (zdoc) {
-    // The CLI config carries the user's settings; only Lane's own names under
-    // mcp.servers are touched, everything else passes through untouched.
-    const mcp = zdoc.mcp && typeof zdoc.mcp === "object" ? zdoc.mcp : {};
-    const bag = mcp.servers && typeof mcp.servers === "object" ? mcp.servers : {};
-    for (const name of zcodePrev) delete bag[name];
-    for (const s of zcode.active) bag[s.name] = zcodeEntry(s);
-    if (Object.keys(bag).length) mcp.servers = bag;
-    else delete mcp.servers;
-    if (Object.keys(mcp).length) zdoc.mcp = mcp;
-    else delete zdoc.mcp;
-    await writeIfChangedJSON(zc.file, zdoc);
-    state.mcp.zcode = zcode.active.map((s) => s.name);
-    report.push({ agent: "zcode", written: zcode.active.map((s) => s.name), unsupported: [] });
-
-    // A build from before the target change left entries in v2/config.json,
-    // in a shape ZCode ignores. Those are Lane's own (the names above), and
-    // they are removed so the user's config does not keep them forever.
-    if (zcodePrev.length) {
-      const legacyPath = zcodeLegacyConfigPath(env);
-      const { doc: legacyDoc, existed } = await readConfig(legacyPath);
-      if (existed && legacyDoc && legacyDoc.mcp && typeof legacyDoc.mcp === "object") {
-        let changed = false;
-        for (const name of zcodePrev) {
-          if (legacyDoc.mcp[name] !== undefined) {
-            delete legacyDoc.mcp[name];
-            changed = true;
-          }
-        }
-        if (!Object.keys(legacyDoc.mcp).length) delete legacyDoc.mcp;
-        if (changed) await writeIfChangedJSON(legacyPath, legacyDoc);
+  // The sections rewrite client files as they go. If a later one throws (a
+  // config file locked by its client), the wiring state still records every
+  // section that completed — a rewritten client no longer known to
+  // wiring.json is an orphan no later disconnect can remove.
+  try {
+    // -- Claude Desktop: every installation's mode + 3p configs, stdio only --
+    const claude = forClient(servers, "claude-desktop", true);
+    const claudeState = state.mcp["claude-desktop"] || { roots: {} };
+    const claudeRoots = claudeState.roots || {};
+    const claudeWritten = [];
+    for (const set of claudeConfigs(env)) {
+      const prev = claudeRoots[set.root] || [];
+      const { doc, existed } = await readConfig(set.file);
+      if (!doc) {
+        report.push({ agent: "claude-desktop", error: `配置无法解析，已跳过：${path.basename(set.file)}` });
+        continue;
       }
+      const bag = doc.mcpServers && typeof doc.mcpServers === "object" ? doc.mcpServers : {};
+      for (const name of prev) delete bag[name];
+      for (const s of claude.active) bag[s.name] = claudeEntry(s);
+      if (Object.keys(bag).length) doc.mcpServers = bag;
+      else delete doc.mcpServers;
+      if (await writeIfChangedJSON(set.file, doc)) claudeWritten.push(path.basename(set.file));
+      claudeRoots[set.root] = claude.active.map((s) => s.name);
     }
-  } else if (zExisted) {
-    report.push({ agent: "zcode", error: "配置无法解析，已跳过" });
-  }
+    state.mcp["claude-desktop"] = { roots: claudeRoots };
+    report.push({
+      agent: "claude-desktop",
+      written: [...new Set(claude.active.map((s) => s.name))],
+      unsupported: claude.unsupported,
+      files: claudeWritten,
+    });
 
-  // -- DeepSeek Harness: remove what an older build wrote, write nothing ----
-  // The harness's MCP servers are managed through its own MCP plugin now, so
-  // Lane no longer deploys into it. Entries a previous build left in the
-  // patch layer are still Lane's, and stripping them here means the first
-  // deploy after the upgrade cleans them up instead of leaving them to point
-  // at servers the user has since changed by hand.
-  const dshFile = dshPatchPath(env);
-  const dshBefore = await readMaybe(dshFile);
-  if (dshBefore != null && hasDshEntries(dshBefore)) {
-    const stripped = stripDshEntries(dshBefore).replace(/\s+$/, "");
-    // Nothing but Lane's entries means this file was Lane's to begin with, so
-    // it goes; anything the user wrote stays behind.
-    if (!stripped) await fs.rm(dshFile, { force: true });
-    else await writeTextAtomic(dshFile, `${stripped}\n`);
+    // -- Codex: config.toml tables, stdio only -------------------------------
+    const codex = forClient(servers, "codex", true);
+    const codexPrev = state.mcp.codex || [];
+    let toml = (await readMaybe(codexConfigPath(env))) ?? "";
+    const tomlBefore = toml;
+    for (const name of codexPrev) toml = stripCodexEntry(toml, name);
+    const codexBlocks = codex.active.map((s) => codexEntryText(s));
+    if (codexBlocks.length) {
+      toml = toml.trimEnd() ? `${toml.replace(/\s+$/, "")}\n\n${codexBlocks.join("\n\n")}\n` : `${codexBlocks.join("\n\n")}\n`;
+    }
+    if (toml !== tomlBefore) await writeTextAtomic(codexConfigPath(env), toml);
+    state.mcp.codex = codex.active.map((s) => s.name);
+    report.push({ agent: "codex", written: codex.active.map((s) => s.name), unsupported: codex.unsupported });
+
+    // -- ZCode: mcp.servers.<name> in the CLI config, both transports ---------
+    const zcode = forClient(servers, "zcode", false);
+    // Captured before the state is overwritten: these are the names a previous
+    // deploy left behind, in the CLI config and in the legacy v2 location.
+    const zcodePrev = state.mcp.zcode || [];
+    const zc = zcodeConfigs(env)[0];
+    const { doc: zdoc, existed: zExisted } = await readConfig(zc.file);
+    if (zdoc) {
+      // The CLI config carries the user's settings; only Lane's own names under
+      // mcp.servers are touched, everything else passes through untouched.
+      const mcp = zdoc.mcp && typeof zdoc.mcp === "object" ? zdoc.mcp : {};
+      const bag = mcp.servers && typeof mcp.servers === "object" ? mcp.servers : {};
+      for (const name of zcodePrev) delete bag[name];
+      for (const s of zcode.active) bag[s.name] = zcodeEntry(s);
+      if (Object.keys(bag).length) mcp.servers = bag;
+      else delete mcp.servers;
+      if (Object.keys(mcp).length) zdoc.mcp = mcp;
+      else delete zdoc.mcp;
+      await writeIfChangedJSON(zc.file, zdoc);
+      state.mcp.zcode = zcode.active.map((s) => s.name);
+      report.push({ agent: "zcode", written: zcode.active.map((s) => s.name), unsupported: [] });
+
+      // A build from before the target change left entries in v2/config.json,
+      // in a shape ZCode ignores. Those are Lane's own (the names above), and
+      // they are removed so the user's config does not keep them forever.
+      if (zcodePrev.length) {
+        const legacyPath = zcodeLegacyConfigPath(env);
+        const { doc: legacyDoc, existed } = await readConfig(legacyPath);
+        if (existed && legacyDoc && legacyDoc.mcp && typeof legacyDoc.mcp === "object") {
+          let changed = false;
+          for (const name of zcodePrev) {
+            if (legacyDoc.mcp[name] !== undefined) {
+              delete legacyDoc.mcp[name];
+              changed = true;
+            }
+          }
+          if (!Object.keys(legacyDoc.mcp).length) delete legacyDoc.mcp;
+          if (changed) await writeIfChangedJSON(legacyPath, legacyDoc);
+        }
+      }
+    } else if (zExisted) {
+      report.push({ agent: "zcode", error: "配置无法解析，已跳过" });
+    }
+
+    // -- DeepSeek Harness: remove what an older build wrote, write nothing ----
+    // The harness's MCP servers are managed through its own MCP plugin now, so
+    // Lane no longer deploys into it. Entries a previous build left in the
+    // patch layer are still Lane's, and stripping them here means the first
+    // deploy after the upgrade cleans them up instead of leaving them to point
+    // at servers the user has since changed by hand.
+    const dshFile = dshPatchPath(env);
+    const dshBefore = await readMaybe(dshFile);
+    if (dshBefore != null && hasDshEntries(dshBefore)) {
+      const stripped = stripDshEntries(dshBefore).replace(/\s+$/, "");
+      // Nothing but Lane's entries means this file was Lane's to begin with, so
+      // it goes; anything the user wrote stays behind.
+      if (!stripped) await fs.rm(dshFile, { force: true });
+      else await writeTextAtomic(dshFile, `${stripped}\n`);
+    }
+    delete state.mcp.dsh;
+  } catch (error) {
+    await writeState(state, env).catch(() => {});
+    throw error;
   }
-  delete state.mcp.dsh;
 
   await writeState(state, env);
   return report;
@@ -346,15 +372,19 @@ export async function deploy(servers, env = process.env) {
 
 /** Removes every MCP entry Lane wrote, across all clients. */
 export async function undeployAll(env = process.env) {
-  const state = await readState(env);
-  if (!state.mcp) return 0;
-  const names = new Set();
-  for (const entry of Object.values(state.mcp)) {
-    if (Array.isArray(entry)) entry.forEach((name) => names.add(name));
-    else if (entry.roots) Object.values(entry.roots).forEach((list) => list.forEach((name) => names.add(name)));
-  }
-  await deploy([], env);
-  delete state.mcp;
-  await writeState(state, env);
-  return names.size;
+  // Same queue as a deploy: this rewrites the same files and state, and the
+  // read above must not interleave with another deploy's sections.
+  return enqueueDeploy(async () => {
+    const state = await readState(env);
+    if (!state.mcp) return 0;
+    const names = new Set();
+    for (const entry of Object.values(state.mcp)) {
+      if (Array.isArray(entry)) entry.forEach((name) => names.add(name));
+      else if (entry.roots) Object.values(entry.roots).forEach((list) => list.forEach((name) => names.add(name)));
+    }
+    await deployNow([], env);
+    delete state.mcp;
+    await writeState(state, env);
+    return names.size;
+  });
 }

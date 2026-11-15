@@ -481,14 +481,29 @@ export async function applyUpdate(key, env = process.env) {
 /** Numeric-aware compare of two plugin versions; <0 when a is older. */
 function compareVersions(a, b) {
   const parts = (v) => String(v || "").split(/[.+-]/).map((p) => (/^\d+$/.test(p) ? Number(p) : p));
-  const x = parts(a);
-  const y = parts(b);
+  // A prerelease sorts below its own release. The trailing "-beta" (or
+  // "-beta.2") segment used to compare greater than a missing one, so
+  // rollback judged an installed release older than its own prerelease
+  // backup and deleted the backup instead of restoring it. The core is
+  // compared without the tag; the tag only breaks a core tie, always
+  // downward.
+  const splitTag = (v) => {
+    const at = v.findIndex((p) => typeof p !== "number");
+    return at < 0 ? [v, ""] : [v.slice(0, at), v.slice(at).map(String).join(".")];
+  };
+  const [x, tagA] = splitTag(parts(a));
+  const [y, tagB] = splitTag(parts(b));
   for (let i = 0; i < Math.max(x.length, y.length); i += 1) {
     const p = x[i];
     const q = y[i];
     if (p === q) continue;
     if (typeof p === "number" && typeof q === "number") return p - q;
     return String(p ?? "") < String(q ?? "") ? -1 : 1;
+  }
+  if (tagA !== tagB) {
+    if (!tagA) return 1;
+    if (!tagB) return -1;
+    return tagA < tagB ? -1 : 1;
   }
   return 0;
 }

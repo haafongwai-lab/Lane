@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import path from "node:path";
+import { killTree } from "./mcp-session.js";
 
 const WINDOWS_SHELL_SHIMS = new Set(["npx", "npm", "pnpm", "yarn", "bun"]);
 
@@ -8,7 +9,7 @@ function isWindowsShim(command) {
 }
 
 function shellSafeArgs(args) {
-  return (args || []).every((arg) => !/[&|<>^%!\r\n]/.test(String(arg)));
+  return (args || []).every((arg) => !/[&|<>^%!\r\n"]/.test(String(arg)));
 }
 
 /**
@@ -42,11 +43,17 @@ export function testMcpServer(server, { timeoutMs = 30_000, spawnImpl = spawn, f
     const args = server.transport === "stdio" ? server.args || [] : [];
     let timer = null;
     let child = null;
+    let spawnedWithShell = false;
     let settled = false;
 
     const finish = (result) => {
       if (timer) clearTimeout(timer);
-      try { child?.kill(); } catch {}
+      // The shell attempt is the production path for npx-family servers, and
+      // a plain kill there leaves the real server running under the dead
+      // cmd.exe — kill the whole tree instead. A direct child dies with
+      // kill() alone.
+      if (spawnedWithShell) killTree(child);
+      else { try { child?.kill(); } catch {} }
       resolve(result);
     };
 
@@ -61,8 +68,11 @@ export function testMcpServer(server, { timeoutMs = 30_000, spawnImpl = spawn, f
     }, timeoutMs);
 
     const wire = (childProcess) => {
-      let buffer = "";
-      let stderrTail = "";
+      // Raw bytes, not a running string: pipes arrive in 64KB chunks and
+      // decoding each on its own splits multi-byte UTF-8 at the boundaries.
+      // Lines are decoded whole; the stderr tail is diagnostic.
+      let buffer = Buffer.alloc(0);
+      let stderrBuf = Buffer.alloc(0);
       childProcess.on("error", (error) => {
         // Windows only, and only for the known package-manager shims: a
         // `.cmd` file needs cmd.exe, but a plain missing command must stay a
@@ -78,11 +88,13 @@ export function testMcpServer(server, { timeoutMs = 30_000, spawnImpl = spawn, f
         settle({ ok: false, error: `无法启动：${error.message}`, phases: phases.slice() });
       });
       childProcess.stderr.on("data", (chunk) => {
-        stderrTail = `${stderrTail}${chunk}`.slice(-400);
+        stderrBuf = stderrBuf.length > 2048
+          ? Buffer.concat([stderrBuf, chunk]).subarray(-2048)
+          : Buffer.concat([stderrBuf, chunk]);
       });
       childProcess.on("exit", (code) => {
         if (settled) return;
-        const last = stderrTail.trim().split("\n").pop() || "";
+        const last = stderrBuf.toString("utf8").trim().split("\n").pop() || "";
         settle({
           ok: false,
           error: `进程已退出（code ${code}）${last ? `：${last}` : ""}`,
@@ -90,11 +102,11 @@ export function testMcpServer(server, { timeoutMs = 30_000, spawnImpl = spawn, f
         });
       });
       childProcess.stdout.on("data", (chunk) => {
-        buffer += chunk.toString("utf8");
+        buffer = Buffer.concat([buffer, chunk]);
         let index;
-        while ((index = buffer.indexOf("\n")) >= 0) {
-          const line = buffer.slice(0, index).trim();
-          buffer = buffer.slice(index + 1);
+        while ((index = buffer.indexOf(0x0a)) >= 0) {
+          const line = buffer.subarray(0, index).toString("utf8").trim();
+          buffer = buffer.subarray(index + 1);
           if (!line) continue;
           let message;
           try {
@@ -131,11 +143,20 @@ export function testMcpServer(server, { timeoutMs = 30_000, spawnImpl = spawn, f
 
     const attempt = (useShell) => {
       try {
-        child = spawnImpl(server.command, args, { stdio: ["pipe", "pipe", "pipe"], shell: useShell });
+        // With `shell: true` Node only concatenates command and args, so a
+        // space-bearing argument ("C:\My Tools") silently became two. The
+        // shell path is only reached for the known shims with shell-safe
+        // args, so quoting the space-bearing ones here is enough; quotes
+        // themselves are refused by shellSafeArgs.
+        const commandLine = useShell
+          ? [server.command, ...args.map((arg) => (/\s/.test(String(arg)) ? `"${arg}"` : String(arg)))].join(" ")
+          : server.command;
+        child = spawnImpl(commandLine, useShell ? [] : args, { stdio: ["pipe", "pipe", "pipe"], shell: useShell });
       } catch (error) {
         settle({ ok: false, error: `无法启动：${error.message}`, phases: phases.slice() });
         return;
       }
+      spawnedWithShell = useShell;
       wire(child);
     };
 
@@ -161,20 +182,28 @@ async function testHttpMcpServer(server, { timeoutMs, fetchImpl }) {
     ...(server.headers || {})
   };
 
-  const call = (message, sessionId) => {
+  const call = async (message, sessionId) => {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     const headers = { ...base };
     if (sessionId) headers["mcp-session-id"] = sessionId;
-    return Promise.resolve(fetchImpl(server.url, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(message),
-      signal: controller.signal,
-      // Do not let a remote MCP endpoint turn a test into a hop to an
-      // unrelated internal URL; the configured endpoint is the only target.
-      redirect: "manual"
-    })).finally(() => clearTimeout(timer));
+    try {
+      const response = await fetchImpl(server.url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(message),
+        signal: controller.signal,
+        // Do not let a remote MCP endpoint turn a test into a hop to an
+        // unrelated internal URL; the configured endpoint is the only target.
+        redirect: "manual"
+      });
+      // The timer stays armed across the body read: an endpoint that sends
+      // its headers and then stalls — spec-permitted keep-alive pings defeat
+      // undici's bodyTimeout — must not park the test promise forever.
+      return { response, message: await readMessage(response) };
+    } finally {
+      clearTimeout(timer);
+    }
   };
 
   const readMessage = async (response) => {
@@ -201,7 +230,7 @@ async function testHttpMcpServer(server, { timeoutMs, fetchImpl }) {
   };
 
   try {
-    const init = await call({
+    const { response: init, message: hello } = await call({
       jsonrpc: "2.0",
       id: 1,
       method: "initialize",
@@ -211,7 +240,6 @@ async function testHttpMcpServer(server, { timeoutMs, fetchImpl }) {
         clientInfo: { name: "lane", version: "1.0.0" }
       }
     }, "");
-    const hello = await readMessage(init);
     if (hello?.error) throw new Error(`握手被拒绝：${hello.error.message || hello.error.code}`);
     phases.push(`握手成功：${hello?.result?.serverInfo?.name || "?"} ${hello?.result?.serverInfo?.version || ""}`.trim());
 
@@ -220,8 +248,7 @@ async function testHttpMcpServer(server, { timeoutMs, fetchImpl }) {
     // normal, and a transport error here must not hide the tool list.
     await call({ jsonrpc: "2.0", method: "notifications/initialized" }, sessionId).catch(() => {});
 
-    const listed = await call({ jsonrpc: "2.0", id: 2, method: "tools/list" }, sessionId);
-    const reply = await readMessage(listed);
+    const { message: reply } = await call({ jsonrpc: "2.0", id: 2, method: "tools/list" }, sessionId);
     if (reply?.error) throw new Error(`工具列表请求被拒绝：${reply.error.message || reply.error.code}`);
     const tools = (reply?.result?.tools || []).map((tool) => tool.name);
     return { ok: true, serverInfo: reply?.result || {}, tools, phases };

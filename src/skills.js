@@ -347,7 +347,22 @@ export async function installTo(name, agent, env = process.env) {
     }
     await ensureDir(target);
     // ntfs junctions require an absolute target, which path.resolve gives.
-    await fs.symlink(source, link, "junction");
+    // The lstat above cannot make the create race-free: a parallel install of
+    // the same skill saw the same empty slot, and the loser's symlink threw
+    // raw EEXIST even though the install had in fact succeeded. Re-checking
+    // under the error turns that into the same "ours" answer a second click
+    // gets on the lstat path.
+    try {
+      await fs.symlink(source, link, "junction");
+    } catch (error) {
+      if (error?.code !== "EEXIST") throw error;
+      if (await pointsAt(link, source)) {
+        results.push({ target, linked: true, existed: true, ours: true });
+        continue;
+      }
+      results.push({ target, linked: false, existed: true });
+      continue;
+    }
     results.push({ target, linked: true });
   }
   // The renderer needs to know whether anything was actually installed:

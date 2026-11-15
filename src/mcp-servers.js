@@ -81,6 +81,42 @@ export async function readServers(env = process.env) {
   }
 }
 
+/**
+ * The registry for writes. A file that exists but does not parse is refused,
+ * never read as empty: the four mutations below would otherwise persist []
+ * over it, and the user's whole registry — the thing every deploy writes
+ * into the clients — would be gone after one hand edit with a stray comma.
+ * Reads keep tolerating the file (the page must still open).
+ */
+async function readServersForWrite(env) {
+  let text;
+  try {
+    text = await fs.readFile(file(env), "utf8");
+  } catch (error) {
+    if (error?.code === "ENOENT") return [];
+    throw error;
+  }
+  let rows;
+  try {
+    rows = JSON.parse(text);
+  } catch {
+    throw Object.assign(
+      new Error("mcp.json 无法解析：请先修正或移除该文件，再修改 MCP 服务"),
+      { status: 500 }
+    );
+  }
+  if (!Array.isArray(rows)) {
+    throw Object.assign(
+      new Error("mcp.json 需要是一个数组：请先修正该文件，再修改 MCP 服务"),
+      { status: 500 }
+    );
+  }
+  return rows.map((row) => ({
+    ...row,
+    agents: (Array.isArray(row?.agents) ? row.agents : []).filter((agent) => AGENTS.includes(agent))
+  }));
+}
+
 async function writeServers(rows, env) {
   const target = file(env);
   await fs.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
@@ -91,7 +127,7 @@ async function writeServers(rows, env) {
 export async function upsertServer(raw, env = process.env) {
   const { server, error } = normalizeServer(raw);
   if (error) throw Object.assign(new Error(error), { status: 400 });
-  const rows = await readServers(env);
+  const rows = await readServersForWrite(env);
   const at = rows.findIndex((row) => row.name === server.name);
   if (at >= 0) rows[at] = { ...rows[at], ...server };
   else rows.push(server);
@@ -100,14 +136,14 @@ export async function upsertServer(raw, env = process.env) {
 }
 
 export async function removeServer(name, env = process.env) {
-  const rows = await readServers(env);
+  const rows = await readServersForWrite(env);
   const next = rows.filter((row) => row.name !== name);
   await writeServers(next, env);
   return rows.length - next.length;
 }
 
 export async function setServerEnabled(name, off, env = process.env) {
-  const rows = await readServers(env);
+  const rows = await readServersForWrite(env);
   const row = rows.find((entry) => entry.name === name);
   if (!row) throw Object.assign(new Error("没有这个 MCP 服务"), { status: 404 });
   row.off = Boolean(off);
@@ -116,7 +152,7 @@ export async function setServerEnabled(name, off, env = process.env) {
 }
 
 export async function setServerAgents(name, agents, env = process.env) {
-  const rows = await readServers(env);
+  const rows = await readServersForWrite(env);
   const row = rows.find((entry) => entry.name === name);
   if (!row) throw Object.assign(new Error("没有这个 MCP 服务"), { status: 404 });
   const list = (Array.isArray(agents) ? agents : []).filter((a) => AGENTS.includes(a));
