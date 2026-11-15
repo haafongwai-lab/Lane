@@ -5,6 +5,16 @@ from. They are kept only as provenance evidence (what was published, under
 which license, at which version); Lane does not use them at build or run time,
 and `build.files` excludes this directory from the packaged app.
 
+## `opencode-workbuddy-auth-0.2.34.tgz`
+
+- Package: `@magpie-community/opencode-workbuddy-auth@0.2.34`
+- Downloaded from: `https://registry.npmjs.org/@magpie-community/opencode-workbuddy-auth/-/opencode-workbuddy-auth-0.2.34.tgz`
+- Size: 97,817 bytes
+- npm integrity:
+  `sha512-QgvuN+RtERT51UL7GgHo45YuCjVxMrscyk022zwOJEKh3uvg87Hzr6EeDh+k6AOkxNASBTsQqNdYgCUKIyVVWA==`
+- Verified on download: SHA-512 of this file equals the integrity above.
+- License: MIT (upstream `LICENSE` copied to `../workbuddy-auth/LICENSE`)
+
 ## `opencode-workbuddy-auth-0.2.27.tgz`
 
 - Package: `@magpie-community/opencode-workbuddy-auth@0.2.27`
@@ -28,5 +38,5 @@ and `build.files` excludes this directory from the packaged app.
 Verify any time with:
 
 ```sh
-node -e "const c=require('crypto'),f=require('fs');for(const p of ['vendor/originals/opencode-workbuddy-auth-0.2.27.tgz','vendor/originals/opencode-trae-auth-0.2.33.tgz'])console.log(p,'sha512-'+c.createHash('sha512').update(f.readFileSync(p)).digest('base64'))"
+node -e "const c=require('crypto'),f=require('fs');for(const p of ['vendor/originals/opencode-workbuddy-auth-0.2.34.tgz','vendor/originals/opencode-workbuddy-auth-0.2.27.tgz','vendor/originals/opencode-trae-auth-0.2.33.tgz','vendor/originals/opencode-qoder-auth-0.2.65.tgz'])console.log(p,'sha512-'+c.createHash('sha512').update(f.readFileSync(p)).digest('base64'))"
 ```

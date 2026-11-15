@@ -10,10 +10,10 @@
 // those of its current desktop app (see SITES' app, cli and appName).
 
 import { createHash, randomBytes } from "node:crypto"
-import { closeSync, openSync, readFileSync, readSync, statSync } from "node:fs"
+import { closeSync, createReadStream, openSync, readFileSync, readdirSync, readSync, statSync } from "node:fs"
 import { homedir } from "node:os"
-import { isAbsolute, join } from "node:path"
-import { gzipSync } from "node:zlib"
+import { dirname, isAbsolute, join } from "node:path"
+import { createGunzip, gzipSync } from "node:zlib"
 
 const POLL_MS = 1000
 const SIGN_IN_MS = 5 * 60 * 1000
@@ -227,6 +227,48 @@ function domainOf(site, a) {
   return a.domain || new URL(api(site)).host
 }
 
+// CLOUD_HOSTED are the hosts of WorkBuddy's cloud-hosted enterprises, as
+// WorkBuddy's own product.json lists them (cloudHostedDomain, read from
+// WorkBuddy 5.5.6 and WorkBuddy AI): <enterprise>.sso.copilot.tencent.com,
+// <enterprise>.copilot.qq.com, <enterprise>.sso.codebuddy.cn. Such an
+// account's sign-in names that host as its domain, and WorkBuddy's client
+// serves it there: the cloud-hosted product has no endpoint of its own, and
+// the client sets the enterprise's endpoint in its place
+// (applyEnterpriseEndpoint). Tencent's own iOA host
+// (tencent.sso.copilot.tencent.com) matches the pattern but is served at
+// copilot.tencent.com (product.ioa.json), as the client checks iOA first.
+const CLOUD_HOSTED = [/^[a-z0-9-]+\.sso\.copilot\.tencent\.com$/, /^[a-z0-9-]+\.copilot\.qq\.com$/, /^[a-z0-9-]+\.sso\.codebuddy\.cn$/]
+const IOA = new Set(["tencent.sso.copilot.tencent.com", "tencent.sso.codebuddy.cn"])
+
+// endpointOf is where a's requests go: its enterprise's own host for a
+// cloud-hosted enterprise's account, else the site's endpoint. Before
+// 0.2.32 every account was sent to the site's endpoint, which a
+// cloud-hosted enterprise's token isn't valid at.
+function endpointOf(site, a) {
+  const d = typeof a?.domain === "string" ? a.domain.trim().toLowerCase() : ""
+  if (!d || IOA.has(d) || a?.source === "key") return site.endpoint
+  return CLOUD_HOSTED.some((r) => r.test(d)) ? "https://" + d : site.endpoint
+}
+
+// at is site with a's endpoint (endpointOf): the same site when that is
+// the site's own.
+const atHosts = new Map()
+function at(site, a) {
+  const end = endpointOf(site, a)
+  if (end === site.endpoint) return site
+  const key = site.id + "\n" + end
+  let s = atHosts.get(key)
+  if (!s) atHosts.set(key, (s = { ...site, endpoint: end }))
+  return s
+}
+
+// moved is url sent to a's endpoint instead of the site's, when they differ.
+function moved(site, a, url) {
+  const end = endpointOf(site, a)
+  if (end === site.endpoint || !url.startsWith(site.endpoint + "/")) return url
+  return end + url.slice(site.endpoint.length)
+}
+
 // merge takes a token WorkBuddy gave (sign-in or refresh) into the
 // stored sign-in, times given as at-ms or in-seconds.
 function merge(a, got) {
@@ -266,7 +308,7 @@ function renew(site, a, save) {
   let r = renewing.get(key)
   if (!r) {
     r = (async () => {
-      const got = await call(site, "POST", "/v2/plugin/auth/token/refresh", {
+      const got = await call(at(site, a), "POST", "/v2/plugin/auth/token/refresh", {
         "X-Refresh-Token": a.refresh,
         "X-Auth-Refresh-Source": "plugin",
         "X-Domain": domainOf(site, a),
@@ -464,7 +506,7 @@ async function enterpriseOf(site, a, who) {
   if (own && name(who)) return { id: own, name: name(who) }
   let list
   try {
-    list = await call(site, "GET", "/v2/plugin/accounts", {
+    list = await call(at(site, a), "GET", "/v2/plugin/accounts", {
       Authorization: "Bearer " + a.access,
       "X-Domain": domainOf(site, a),
     })
@@ -1201,6 +1243,10 @@ function fitSchema(s, depth = 0) {
       changed = true
     }
   }
+  if (s.pattern === "^[^\\uD800-\\uDFFF]*$") {
+    delete s.pattern
+    changed = true
+  }
   if (Array.isArray(s.items)) {
     const list = s.items.filter((v) => v && typeof v === "object")
     s.items = list.length === 0 ? {} : list.length === 1 ? list[0] : { anyOf: list }
@@ -1502,6 +1548,90 @@ function fitted(body) {
   } catch {
     return { body, names: new Map() }
   }
+}
+
+// GROWTH_SEND is the growth event WorkBuddy's client puts in a chat's own
+// body for the user's send (Events.ChatRequestSend).
+const GROWTH_SEND = "chat_request_send"
+
+// withGrowth gives a WorkBuddy AI chat the extra_vars its own client sends
+// (magpie-community/plugins#691): `growthEvent`, a JSON string holding an
+// array of growth events, and `initiator: "user"`. WorkBuddy AI 5.6.2's CLI
+// (codebuddy-lite-wb.mjs, reportChatRequestSendTelemetry) builds the
+// chat_request_send event as {eventCode, id: the conversation's id, extra:
+// {inputLength, requestModelId, requestModelName, mode, command, expertId}}
+// and, when its growth flag is on, sends it in the chat body
+// (appendGrowthEvent into providerData.extra_vars) instead of reporting it
+// on /v2/report; a 5.9.4 capture (#691) carries it there, with initiator
+// "user". Nothing proves WorkBuddy reads it for the daily credit; it is the
+// only per-chat activity mark the client sends with the chat itself.
+//
+// Built from the chat alone: inputLength is the length of the user's last
+// own message (its text, as the CLI's getInputLength counts it), the model
+// is the chat's, its name the site's table's (else the id), mode "craft"
+// (the X-Agent-Intent it is sent with) and no command. conv is the chat's
+// X-Conversation-ID; with none, nothing is added. An event the caller put
+// there is kept; was is the conversation id an earlier call gave the event
+// for, whose event this one replaces (the chat sent as another account).
+// true when the chat changed.
+function withGrowth(site, chat, conv, was = "") {
+  if (!site.ai || !conv || !chat || typeof chat !== "object" || !Array.isArray(chat.messages)) return false
+  const vars = chat.extra_vars !== null && typeof chat.extra_vars === "object" && !Array.isArray(chat.extra_vars) ? chat.extra_vars : {}
+  let events = []
+  if (typeof vars.growthEvent === "string" && vars.growthEvent.trim()) {
+    try {
+      const v = JSON.parse(vars.growthEvent)
+      events = Array.isArray(v) ? v : [v]
+    } catch {}
+  }
+  if (was) events = events.filter((e) => !(e?.eventCode === GROWTH_SEND && e?.id === was))
+  const model = typeof chat.model === "string" ? chat.model : ""
+  const event = {
+    eventCode: GROWTH_SEND,
+    id: conv,
+    extra: {
+      inputLength: inputLengthOf(chat.messages),
+      requestModelId: model,
+      requestModelName: site.models.find((m) => m[0] === model)?.[1] ?? model,
+      mode: "craft",
+      command: "",
+    },
+  }
+  if (!events.some((e) => e?.eventCode === GROWTH_SEND && e?.id === conv)) events.push(event)
+  chat.extra_vars = { ...vars, growthEvent: JSON.stringify(events), initiator: vars.initiator ?? "user" }
+  return true
+}
+
+// regrown is a chat body given for conversation was given its growth event
+// for conv instead (withGrowth); null when it can't be read or isn't one.
+function regrown(site, b, was, conv) {
+  const chat = chatOf(typeof b === "string" ? b : bodyString(b))
+  return chat && withGrowth(site, chat, conv, was) ? JSON.stringify(chat) : null
+}
+
+// withVars is a chat body, as text, with extra_vars set as its last field
+// and every byte it had kept: the vars go in before the object's closing
+// brace. For a chat that names no extra_vars of its own (withGrowth).
+function withVars(body, vars) {
+  if (typeof body !== "string") return body
+  const i = body.lastIndexOf("}")
+  if (i < 0) return body
+  const open = /\{\s*$/.test(body.slice(0, i))
+  return body.slice(0, i) + (open ? "" : ",") + '"extra_vars":' + JSON.stringify(vars) + "}" + body.slice(i + 1)
+}
+
+// inputLengthOf is the length of the chat's last user message that is the
+// user's own (not a tool's result): its text, as WorkBuddy's CLI counts a
+// user input (TelemetryUtils.getInputLength); 0 when there is none.
+function inputLengthOf(msgs) {
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    if (msgs[i]?.role !== "user" || answeredBefore(msgs, i)) continue
+    const c = msgs[i].content
+    if (typeof c === "string") return c.length
+    if (!Array.isArray(c)) return 0
+    return c.reduce((n, p) => n + ((p?.type ?? "text") === "text" && typeof p?.text === "string" ? p.text.length : 0), 0)
+  }
+  return 0
 }
 
 // gzipped is a chat's body compressed, as WorkBuddy's own client sends its
@@ -1877,6 +2007,144 @@ function desktopSignIn(site) {
   }
 }
 
+// ---- accounts from a file (magpie's auth.import) ------------------------------
+
+// IMPORT_FROM says which files magpie's "Import accounts from a file…"
+// takes for site (marchen_cc on X: there was no way to bring a WorkBuddy
+// sign-in in from its JSON). Importing renews the sign-in, as signing in
+// does, so the app the file came from is signed out of that account.
+function importFrom(site) {
+  const file = site.authID + ".info"
+  return {
+    en: `Choose ${site.name} desktop's sign-in file (${file}, in CodeBuddyExtension/Data/Public/auth), or a copy of a sign-in (JSON with its access and refresh tokens). Each account's sign-in is renewed with ${site.name} before it is added, so the app or tool the file came from is signed out of it and has to sign in again.`,
+    froms: {
+      zh: `选择 ${site.name} 桌面版的登录文件（${file}，在 CodeBuddyExtension/Data/Public/auth 下），或一份登录凭证（含 access 和 refresh token 的 JSON）。每个账号都会先向 ${site.name} 续期登录再添加，所以文件来源的应用或工具会退出该账号，需要重新登录。`,
+      "zh-TW": `選擇 ${site.name} 桌面版的登入檔（${file}，在 CodeBuddyExtension/Data/Public/auth 下），或一份登入憑證（含 access 和 refresh token 的 JSON）。每個帳號都會先向 ${site.name} 續期登入再加入，所以檔案來源的應用或工具會登出該帳號，需要重新登入。`,
+      ja: `${site.name} デスクトップのサインインファイル（${file}、CodeBuddyExtension/Data/Public/auth 内）か、サインイン情報のコピー（access と refresh トークンを含む JSON）を選んでください。各アカウントは追加の前に ${site.name} でサインインを更新するため、ファイルの元のアプリやツールはそのアカウントからサインアウトされ、再サインインが必要になります。`,
+      de: `Wähle die Anmeldedatei von ${site.name} Desktop (${file}, in CodeBuddyExtension/Data/Public/auth) oder eine Kopie einer Anmeldung (JSON mit Access- und Refresh-Token). Die Anmeldung jedes Kontos wird vor dem Hinzufügen bei ${site.name} erneuert, daher wird die App oder das Tool, aus dem die Datei stammt, von diesem Konto abgemeldet und muss sich neu anmelden.`,
+    },
+  }
+}
+
+const str = (v) => (typeof v === "string" ? v.trim() : "")
+const sealed = (v) => !!(v && typeof v === "object" && v.$wbEncrypted)
+// plain is an account a file names with only its plain words: WorkBuddy 5.6
+// and later seal the nickname too ({ $wbEncrypted }), which isn't a name
+const plain = (who) => who && { ...who, nickname: str(who.nickname), phoneNumber: str(who.phoneNumber), uid: str(who.uid) }
+const atMs = (at, inSec, now) => (Number(at) > 0 ? Number(at) : Number(inSec) > 0 ? now + Number(inSec) * 1000 : 0)
+
+// signInsIn are the sign-ins a file's text holds, as found: WorkBuddy
+// desktop's .info ({ auth, account }), a plugin's or OpenCode's auth.json
+// entry ({ access, refresh, expires, uid, domain, enterpriseId, … }, by
+// itself, in a map or a list), or tokens named as OAuth names them
+// (accessToken/refreshToken, access_token/refresh_token). Each is
+// { a, who, sealed? }: a the sign-in, who the account the file names (or
+// null). Nothing is asked of WorkBuddy here.
+function signInsIn(text) {
+  let v
+  try {
+    v = JSON.parse(text)
+  } catch {
+    return [{ error: "not JSON" }]
+  }
+  const out = []
+  const now = Date.now()
+  const seen = new Set()
+  const walk = (o, depth) => {
+    if (!o || typeof o !== "object" || depth > 4 || seen.has(o)) return
+    seen.add(o)
+    if (Array.isArray(o)) return o.forEach((x) => walk(x, depth + 1))
+    // the desktop app's file: its tokens under auth, the account beside
+    if (o.auth && typeof o.auth === "object" && ("accessToken" in o.auth || "refreshToken" in o.auth)) {
+      const t = o.auth
+      if (sealed(t.accessToken) || sealed(t.refreshToken)) return out.push({ sealed: true })
+      const acct = o.account && typeof o.account === "object" ? o.account : null
+      return out.push({
+        a: {
+          access: str(t.accessToken), refresh: str(t.refreshToken),
+          expires: atMs(t.expiresAt, t.expiresIn, now), refreshExpiresAt: atMs(t.refreshExpiresAt, t.refreshExpiresIn, now),
+          domain: str(t.domain), tokenType: str(t.tokenType),
+          ...(str(acct?.enterpriseId) ? { enterpriseId: str(acct.enterpriseId) } : {}),
+        },
+        who: str(acct?.uid) ? plain(acct) : null,
+      })
+    }
+    const access = o.access ?? o.accessToken ?? o.access_token
+    const refresh = o.refresh ?? o.refreshToken ?? o.refresh_token
+    if (sealed(access) || sealed(refresh)) return out.push({ sealed: true })
+    if (str(access) || str(refresh)) {
+      const uid = str(o.uid)
+      return out.push({
+        a: {
+          access: str(access), refresh: str(refresh),
+          expires: atMs(o.expires ?? o.expiresAt, o.expiresIn ?? o.expires_in, now),
+          refreshExpiresAt: atMs(o.refreshExpiresAt, o.refreshExpiresIn ?? o.refresh_expires_in, now),
+          domain: str(o.domain), tokenType: str(o.tokenType ?? o.token_type),
+          ...(str(o.enterpriseId) ? { enterpriseId: str(o.enterpriseId) } : {}),
+        },
+        who: uid ? { uid, nickname: str(o.nickname) || str(o.accountId) } : null,
+      })
+    }
+    for (const x of Object.values(o)) walk(x, depth + 1)
+  }
+  walk(v, 0)
+  return out.length ? out : [{ error: "no WorkBuddy sign-in in it" }]
+}
+
+// otherSite says the site a sign-in's domain belongs to when it isn't
+// site: a China build's sign-in brought into WorkBuddy AI, or the other way.
+function otherSite(site, a) {
+  const d = str(a.domain).toLowerCase()
+  if (!d) return ""
+  const cn = /(^|\.)(codebuddy\.cn|tencent\.com|qq\.com)$/.test(d)
+  const ai = /(^|\.)workbuddy\.ai$/.test(d)
+  if (site.ai && cn) return SITES.workbuddy.name
+  if (!site.ai && ai) return SITES["workbuddy-ai"].name
+  return ""
+}
+
+// importSignIns checks each sign-in texts hold with WorkBuddy, as signing
+// in does, and gives each as a sign-in result: renewed with its refresh
+// token (an access token alone is kept while it lasts), and the account
+// looked up — the one the file names, else the one WorkBuddy's account
+// list has it signed in to.
+async function importSignIns(site, texts) {
+  const results = []
+  for (const text of texts) {
+    for (const got of signInsIn(text)) {
+      if (got.error) { results.push({ type: "failed", error: got.error }); continue }
+      if (got.sealed) {
+        results.push({ type: "failed", error: `${site.name} desktop keeps this sign-in encrypted (WorkBuddy 5.6 and later), which magpie can't read; sign in with "${site.name} account (browser)" instead` })
+        continue
+      }
+      let a = got.a
+      const name0 = got.who ? accountName(got.who, null) : ""
+      try {
+        const other = otherSite(site, a)
+        if (other) throw new Error(`this is a ${other} sign-in; import it under ${other}`)
+        if (refreshable(a)) a = await renew(site, a)
+        else if (!a.access || stale(a)) throw new Error(`the sign-in has ended; sign in to ${site.name} again where it came from`)
+        let who = got.who
+        if (!who?.uid) {
+          const list = await call(at(site, a), "GET", "/v2/plugin/accounts", { Authorization: "Bearer " + a.access, "X-Domain": domainOf(site, a), ...enterpriseHeaders(a) })
+          const all = (list?.accounts ?? []).filter((x) => x?.uid)
+          const ent = a.enterpriseId
+          const pick = ent ? all.filter((x) => str(x.enterpriseId) === ent) : all.filter((x) => x.lastLogin)
+          who = plain(pick.length === 1 ? pick[0] : all.length === 1 ? all[0] : null)
+          if (!who) throw new Error(`${site.name} didn't say whose sign-in this is`)
+        }
+        a.uid = who.uid
+        const ent = await enterpriseOf(site, a, who)
+        if (ent.id) a.enterpriseId = ent.id
+        results.push(success(site, a, accountName(who, ent)))
+      } catch (e) {
+        results.push({ type: "failed", error: e?.message ?? String(e), ...(name0 ? { accountId: name0 } : {}) })
+      }
+    }
+  }
+  return results
+}
+
 // desktopHeld is what a desktop sign-in was renewed to here, by site and
 // account: kept in memory only, never written where the app keeps it.
 const desktopHeld = new Map()
@@ -1920,7 +2188,7 @@ const statusText = (n) => STATUS_TEXT[n] || `HTTP ${n}`
 
 // meterAsked is the billing API's reply to path, asked with a's sign-in.
 function meterAsked(site, a, path, body = {}, signal = AbortSignal.timeout(20000)) {
-  return fetch(site.endpoint + path, {
+  return fetch(endpointOf(site, a) + path, {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json", "User-Agent": "WorkBuddy/" + site.app,
       Authorization: "Bearer " + a.access, "X-User-Id": a.uid ?? "", "X-Domain": domainOf(site, a), "X-Product": "SaaS",
@@ -2388,6 +2656,19 @@ function windowReset(text) {
   return Date.UTC(+at[1], +at[2] - 1, +at[3], +at[4], +at[5], +at[6]) - off * 60000
 }
 
+// resetOf is the vendor reset a row names, whether its words spell it out or
+// a routing trace handed it as the instant itself.
+function resetOf(row) {
+  const said = windowReset(row?.err)
+  if (Number.isFinite(said)) return said
+  const until = Number(row?.restUntil)
+  return Number.isFinite(until) ? until : NaN
+}
+
+function windowModel(model, win) {
+  return typeof model === "string" && (model.startsWith(win.model) || win.aliases.some((alias) => model.startsWith(alias)))
+}
+
 // freeWindowOf is the window account is in now, from rows (magpie's usage
 // records), or null when it has lapsed — the next request opens a new one.
 // now is passed in so the reading is testable; win is the build's window
@@ -2404,7 +2685,7 @@ function freeWindowOf(rows, account, now = Date.now(), win = FREE_WINDOW_AI) {
       r?.provider === win.provider &&
       r.providerAccount === account &&
       typeof r.model === "string" &&
-      r.model.startsWith(win.model) &&
+      windowModel(r.model, win) &&
       r.t,
   )
   if (!mine.length) return null
@@ -2423,7 +2704,7 @@ function freeWindowOf(rows, account, now = Date.now(), win = FREE_WINDOW_AI) {
   const edges = []
   for (const r of mine) {
     if (Number(r.status) !== 429) continue
-    const t = windowReset(r.err)
+    const t = resetOf(r)
     if (Number.isFinite(t)) edges.push(t)
   }
   edges.sort((a, b) => a - b)
@@ -2500,7 +2781,7 @@ function freeWindowOf(rows, account, now = Date.now(), win = FREE_WINDOW_AI) {
   let live = null
   for (const r of mine) {
     if (Number(r.status) !== 429) continue
-    const t = windowReset(r.err)
+    const t = resetOf(r)
     if (!Number.isFinite(t) || t <= now || t <= start) continue
     if (live === null || t > live) live = t
   }
@@ -2536,6 +2817,13 @@ function tokensShort(n) {
 // own now.
 let ledgerParsed = null
 
+// routingParsed is the WorkBuddy refusals read from a routing file, keyed by
+// that file, provider and model. The
+// usage ledger beside it changes on every request; the routing files need not
+// be read — least of all the gzip days — merely because usage did.
+const routingParsed = new Map()
+const routingReads = { count: 0 }
+
 // ledgerBad is the number of whole lines the ledger last had that could
 // not be decoded, and the file it was read from, so that a ledger read
 // once and read again is complained about once, not on every panel open.
@@ -2558,6 +2846,220 @@ function freeWindowLedger(cwd = process.cwd(), env = process.env, home = homedir
   return dirs.map((d) => join(d, "usage.jsonl"))
 }
 
+// freeWindowRouting is the trace files a window can need, from the same root
+// as the ledger. Magpie writes one plain file a day and gzips the days before,
+// so only the local dates a 24h window and its lead can reach are named:
+// three, from the day two days back through today. A busy day goes on past
+// 256 MB in numbered files (2026-11-13.1.jsonl, magpie 5d93f6b3), each
+// gzipped in turn, and every one of them is that day's too (#1077).
+function freeWindowRouting(base, now = Date.now()) {
+  const days = new Set()
+  for (let at = new Date(now); days.size < 3; at.setDate(at.getDate() - 1)) {
+    days.add(`${at.getFullYear()}-${String(at.getMonth() + 1).padStart(2, "0")}-${String(at.getDate()).padStart(2, "0")}`)
+  }
+  let names
+  try {
+    names = readdirSync(join(base, "routing"))
+  } catch {
+    return []
+  }
+  const found = []
+  for (const day of days) {
+    const of = []
+    for (const name of names) {
+      const m = /^(?:\.(\d+))?\.jsonl(\.gz)?$/.exec(name.startsWith(day) ? name.slice(day.length) : "")
+      if (m) of.push({ name, n: Number(m[1] ?? 0), gz: m[2] ? 1 : 0 })
+    }
+    of.sort((a, b) => a.n - b.n || a.gz - b.gz)
+    for (const { name } of of) found.push(join(base, "routing", name))
+  }
+  return found
+}
+
+// restIdentity reads the gateway rest key's exact shape,
+// workbuddy@<account>/<model>: the provider must be this build's whole name,
+// the model starts at the last slash, and the account is everything before it,
+// so an account may itself contain @ or /.
+function restIdentity(rest, win) {
+  if (typeof rest?.key !== "string") return null
+  if (!rest.key.startsWith(win.provider + "@")) return null
+  const tail = rest.key.slice(win.provider.length + 1)
+  const modelAt = tail.lastIndexOf("/")
+  if (modelAt <= 0 || modelAt === tail.length - 1) return null
+  const model = tail.slice(modelAt + 1)
+  return windowModel(model, win) ? { account: tail.slice(0, modelAt), model } : null
+}
+
+// routingRefusals turns a routing trace's failed WorkBuddy attempts into the
+// same shape as a usage row, so freeWindowOf can read the vendor reset an
+// ordinary usage read never saw. An attempt is named either by order[]'s who
+// or, when the gateway rest carries a reset, by rest.key's account and model;
+// keyed accounts are compared case-insensitively, and an order's spelling is
+// kept. Where both name different accounts the attempt is left out rather
+// than guessed onto one of them.
+function routingRefusals(win, text) {
+  const rows = []
+  for (const line of text.split("\n")) routingRefusal(win, line, rows)
+  return rows
+}
+
+// routingRefusal adds one trace line's refusals to rows. Only a line that
+// names a 429 and this build is decoded.
+function routingRefusal(win, line, rows) {
+  if (!/"status"\s*:\s*429/.test(line)) return
+  if (!line.includes(win.provider)) return
+  let event
+  try {
+    event = JSON.parse(line)
+  } catch {
+    return
+  }
+  const orders = Array.isArray(event?.order) ? event.order : []
+  const named = new Map()
+  const ambiguous = new Set()
+  for (const order of orders) {
+    if (order?.provider !== undefined && order.provider !== win.provider) continue
+    if (typeof order.id !== "string" || typeof order.who !== "string") continue
+    if (ambiguous.has(order.id)) continue
+    const was = named.get(order.id)
+    if (was === undefined) named.set(order.id, order.who)
+    else if (was.toLowerCase() !== order.who.toLowerCase()) {
+      named.delete(order.id)
+      ambiguous.add(order.id)
+    }
+  }
+  for (const attempt of Array.isArray(event?.tries) ? event.tries : []) {
+    if (Number(attempt?.status) !== 429) continue
+    if (attempt.provider !== undefined && attempt.provider !== win.provider) continue
+    if (!windowModel(attempt.model, win)) continue
+    const error = typeof attempt.error === "string" ? attempt.error : typeof attempt.error?.message === "string" ? attempt.error.message : ""
+    const keyed = restIdentity(attempt.rest, win)
+    let reset = windowReset(error)
+    let restUntil = NaN
+    if (!Number.isFinite(reset)) {
+      restUntil = keyed && attempt.rest.by === "resets" ? Date.parse(typeof attempt.rest.until === "string" ? attempt.rest.until : "") : NaN
+      if (Number.isFinite(restUntil)) reset = restUntil
+    }
+    if (!Number.isFinite(reset)) continue
+    const ordered = named.get(String(attempt.id ?? ""))
+    if (ordered !== undefined && keyed && ordered.toLowerCase() !== keyed.account.toLowerCase()) continue
+    const account = ordered ?? keyed?.account
+    if (typeof account !== "string" || !account) continue
+    const keyedOnly = ordered === undefined
+    rows.push({
+      provider: win.provider,
+      providerAccount: account,
+      model: attempt.model,
+      t: attempt.start ?? event?.time,
+      status: 429,
+      err: error,
+      ...(keyedOnly ? { keyedOnly: true } : {}),
+      ...(Number.isFinite(windowReset(error)) ? {} : { restUntil }),
+    })
+  }
+}
+
+// ROUTING_LINE_MAX is the longest trace line read; a longer one is passed
+// over. A refusal's line is a few KiB, and the longest line of a 520 MB day
+// was 88 KiB (#1077).
+const ROUTING_LINE_MAX = 4 << 20
+
+// routingLines calls each with every whole line of a routing trace, from
+// byte `from` of a plain file on, unzipped as it is read when compressed.
+// Only a chunk and one line are ever held, never the file: a busy day's .gz
+// unzipped to 520 MB, and reading it whole took the plugin host past 1 GB
+// on a 2 GB machine, where the kernel killed it and every request in flight
+// with it (#1077). It resolves to the offset just past a plain file's last
+// newline, where a later read goes on: a last line with none yet may be
+// half written. A .gz's last line is passed whole, as magpie's own reader
+// takes it. A read that fails part way resolves to how far it got, the
+// lines before kept.
+async function routingLines(path, compressed, from, each) {
+  let offset = from
+  let line = [] // the pieces of the line being read, while it fits
+  let lineBytes = 0
+  const add = (piece) => {
+    if (lineBytes + piece.length <= ROUTING_LINE_MAX) line.push(piece)
+    else line = null
+    lineBytes += piece.length
+  }
+  const done = () => {
+    if (line && lineBytes) each(Buffer.concat(line, lineBytes).toString("utf8"))
+    offset += lineBytes
+    line = []
+    lineBytes = 0
+  }
+  const file = createReadStream(path, compressed ? undefined : { start: from })
+  const stream = compressed ? file.pipe(createGunzip()) : file
+  if (compressed) file.on("error", (e) => stream.destroy(e))
+  try {
+    for await (const chunk of stream) {
+      let start = 0
+      for (let nl = chunk.indexOf(10); nl !== -1; nl = chunk.indexOf(10, start)) {
+        add(chunk.subarray(start, nl))
+        done()
+        offset++
+        start = nl + 1
+      }
+      if (start < chunk.length) add(chunk.subarray(start))
+    }
+    if (compressed) done()
+  } catch {
+    file.destroy()
+    stream.destroy()
+  }
+  return offset
+}
+
+// routingReading is the reads under way, so that two usage reads at once
+// read a trace once.
+const routingReading = new Map()
+
+async function readRoutingRefusals(path, compressed, win) {
+  let st
+  try {
+    st = statSync(path)
+  } catch {
+    return []
+  }
+  const key = `${path}|${win.provider}|${win.model}`
+  const held = routingParsed.get(key)
+  const fingerprint = `${st.mtimeMs}:${st.size}`
+  if (held?.fingerprint === fingerprint) return held.rows
+  const going = routingReading.get(key)
+  if (going) return going
+  const read = (async () => {
+    routingReads.count++
+    // magpie only appends to a day's plain file, so one that has grown is
+    // read on from where the last read stopped; one that shrank or kept its
+    // size was written anew, and is read whole
+    const grown = !compressed && held && held.ino === st.ino && st.size > held.size
+    const rows = grown ? [...held.rows] : []
+    const offset = await routingLines(path, compressed, grown ? held.offset : 0, (line) => routingRefusal(win, line, rows))
+    routingParsed.set(key, { key, path, fingerprint, size: st.size, ino: st.ino, offset, rows })
+    return rows
+  })()
+  routingReading.set(key, read)
+  try {
+    return await read
+  } finally {
+    routingReading.delete(key)
+  }
+}
+
+async function routingRefusalRows(path, compressed, now, account, win = FREE_WINDOW_AI, text) {
+  const parsed = text === undefined ? await readRoutingRefusals(path, compressed, win) : routingRefusals(win, text)
+  const rows = []
+  const oldest = now - 2 * FREE_WINDOW_SPAN
+  for (const attempt of parsed) {
+    const t = Date.parse(attempt.t)
+    if (!Number.isFinite(t) || t < oldest || t > now) continue
+    if (attempt.providerAccount.toLowerCase() !== account.toLowerCase()) continue
+    rows.push({ ...attempt, providerAccount: attempt.keyedOnly ? account : attempt.providerAccount })
+  }
+  return rows
+}
+
 // freeWindowRows reads magpie's usage ledger for account, oldest row first.
 // null when no ledger can be read: the window is then left unknown rather
 // than guessed.
@@ -2572,7 +3074,7 @@ function freeWindowLedger(cwd = process.cwd(), env = process.env, home = homedir
 // ledger mid-write, the one row holding the free window's start was
 // dropped without a word, and the panel showed no window at all until the
 // next read happened to succeed.
-function freeWindowRows(account, now = Date.now(), cwd = process.cwd(), env = process.env, home = homedir(), win = FREE_WINDOW_AI) {
+async function freeWindowRows(account, now = Date.now(), cwd = process.cwd(), env = process.env, home = homedir(), win = FREE_WINDOW_AI) {
   if (!account) return null
   let found = null
   for (const path of freeWindowLedger(cwd, env, home)) {
@@ -2594,22 +3096,31 @@ function freeWindowRows(account, now = Date.now(), cwd = process.cwd(), env = pr
   // answer for each other (the same phone number can be signed in to both),
   // and two windows of one build count different models
   const key = file + "|" + win.provider + "|" + win.model + "|" + account
-  if (ledgerParsed?.key === key) return ledgerParsed.rows
   let got
-  try {
-    got = readLedgerTail(path, st, now, undefined, account, win)
-  } catch {
-    return null
+  if (ledgerParsed?.key === key) {
+    got = ledgerParsed
+  } else {
+    try {
+      got = readLedgerTail(path, st, now, undefined, account, win)
+    } catch {
+      return null
+    }
+    if (got.bad && ledgerBad.key !== file) {
+      ledgerBad = { key: file, count: got.bad }
+      console.error(
+        `workbuddy: ${got.bad} whole line${got.bad === 1 ? "" : "s"} of ${path} could not be decoded ` +
+          `(not the last line, so not a write in progress); the free-token window may read short`,
+      )
+    }
+    ledgerParsed = { key, rows: got.rows }
   }
-  if (got.bad && ledgerBad.key !== file) {
-    ledgerBad = { key: file, count: got.bad }
-    console.error(
-      `workbuddy: ${got.bad} whole line${got.bad === 1 ? "" : "s"} of ${path} could not be decoded ` +
-        `(not the last line, so not a write in progress); the free-token window may read short`,
-    )
-  }
-  ledgerParsed = { key, rows: got.rows }
-  return got.rows
+  const routes = freeWindowRouting(dirname(path), now)
+  const current = new Set(routes)
+  for (const [key, held] of routingParsed) if (!current.has(held.path)) routingParsed.delete(key)
+  const refused = []
+  for (const route of routes) refused.push(...(await routingRefusalRows(route, route.endsWith(".gz"), now, account, win)))
+  const rows = [...got.rows, ...refused].sort((a, b) => Date.parse(a.t) - Date.parse(b.t))
+  return rows
 }
 
 // LEDGER_T is where a row's time sits: "t" is among the first keys
@@ -2665,7 +3176,7 @@ function ofAccount(row, account, win = FREE_WINDOW_AI) {
     row?.provider === win.provider &&
     row.providerAccount === account &&
     typeof row.model === "string" &&
-    row.model.startsWith(win.model)
+    windowModel(row.model, win)
   )
 }
 
@@ -2813,7 +3324,7 @@ function pinned(rows, account) {
   // the same job and keeps the latest.
   let denied = null
   for (let i = rows.length - 1; i >= 0; i--) {
-    const reset = Number(rows[i]?.status) === 429 ? windowReset(rows[i].err) : NaN
+    const reset = Number(rows[i]?.status) === 429 ? resetOf(rows[i]) : NaN
     if (Number.isFinite(reset)) denied = reset
   }
   if (denied !== null) return denied - FREE_WINDOW_LEAD
@@ -2869,7 +3380,7 @@ function pinning() {
     const status = Number(row?.status)
     if (status === 429) {
       if (denied === null) {
-        const reset = windowReset(row.err)
+        const reset = resetOf(row)
         if (Number.isFinite(reset)) denied = reset
       }
       return 0
@@ -3420,32 +3931,52 @@ async function liveModels(site, a) {
   headers.set("User-Agent", cliAgent(site))
   headers.set("X-Requested-With", "XMLHttpRequest")
   headers.set("Accept", "application/json")
-  const res = await fetch(site.endpoint + "/v3/config", { headers, signal: AbortSignal.timeout(15000) })
+  const res = await fetch(endpointOf(site, a) + "/v3/config", { headers, signal: AbortSignal.timeout(15000) })
   const env = await res.json().catch(() => ({}))
   if (!res.ok) throw new Error(`${site.name}'s config: HTTP ${res.status}`)
   if (env.code) throw new Error(`${site.name}'s config: ${env.msg} (${env.code})`)
   const cfg = env.data ?? {}
+  const models = Array.isArray(cfg.models) ? cfg.models : []
   const out = []
+  const seen = new Set()
+  const add = (id, d) => {
+    seen.add(id)
+    const m = { id, name: d?.name || id }
+    if (d) {
+      m.context = d.maxInputTokens
+      m.output = d.maxOutputTokens
+      m.images = d.supportsImages === true && !textOnly(site, id)
+      Object.assign(m, priceOf(d, cfg.modelPromotions))
+      const es = effortsOf(d, site, id)
+      if (es.length) {
+        const canOff = d.reasoning?.canDisableThinking
+        const off = (!d.onlyReasoning && (canOff == null || canOff)) || OFF_TAKEN.has(id)
+        m.efforts = [...(off ? ["none"] : []), ...es]
+        const def = defaultEffortOf(d, es)
+        if (def) m.effort = def
+      }
+    }
+    out.push(m)
+  }
+  let cli = false
   for (const agent of cfg.agents ?? []) {
     if (agent.name !== "cli") continue
-    for (const id of agent.models ?? []) {
-      const d = (cfg.models ?? []).find((x) => x.id === id)
-      const m = { id, name: d?.name || id }
-      if (d) {
-        m.context = d.maxInputTokens
-        m.output = d.maxOutputTokens
-        m.images = d.supportsImages === true && !textOnly(site, id)
-        Object.assign(m, priceOf(d, cfg.modelPromotions))
-        const es = effortsOf(d, site, id)
-        if (es.length) {
-          const canOff = d.reasoning?.canDisableThinking
-          const off = (!d.onlyReasoning && (canOff == null || canOff)) || OFF_TAKEN.has(id)
-          m.efforts = [...(off ? ["none"] : []), ...es]
-          const def = defaultEffortOf(d, es)
-          if (def) m.effort = def
-        }
-      }
-      out.push(m)
+    cli = true
+    for (const id of agent.models ?? []) add(id, models.find((x) => x.id === id))
+  }
+  // An enterprise's own models ("custom:<name>|<name>", modelType
+  // "enterprise") come in the config's models, not in the cli agent's
+  // list: WorkBuddy's CLI (as bundled in WorkBuddy 5.5.6, read from its
+  // AgentManager.computeModels) appends every model whose id starts with
+  // "custom:" to the agent's list itself, after the ones the agent names,
+  // in the config's order (plugins#1015). The id is sent as it is, "|" and
+  // all: WorkBuddy serves a chat to it. The CLI
+  // appends models tagged "custom" or "chat" too; those in a desktop's
+  // config are its own local models, with their own url and apiKey, and
+  // aren't WorkBuddy's to serve, so they stay out.
+  if (cli) {
+    for (const d of models) {
+      if (typeof d?.id === "string" && d.id.startsWith("custom:") && !seen.has(d.id)) add(d.id, d)
     }
   }
   // tell apart models the config names alike: deepseek-v4.1-flash and
@@ -3733,6 +4264,7 @@ function makePlugin(site) {
       // which doesn't call this. Desktop's sign-in has no expiry stored
       // and is renewed as before.
       refreshLead: LEAD_MS,
+      rotating: true,
       refresh: (auth) => refreshed(site, auth),
       // the account's daily check-in: magpie can run it once a day per
       // account, when its WorkBuddy check-in switch is on; the button in
@@ -3846,13 +4378,28 @@ function makePlugin(site) {
             chatHeaders(site, headers)
             let who = scopeOf(a)
             let ids = attendChat(headers, chat, session, who)
+            // the growth event WorkBuddy AI's client sends with a chat (#691),
+            // for the conversation id the chat goes with
+            let grownFor = ""
+            // a chat nothing else changes has the vars set into its own
+            // bytes (withVars), so it isn't written out again whole for
+            // them (plugins#461); one that named extra_vars is written out
+            const hadVars = !!chat && typeof chat === "object" && Object.hasOwn(chat, "extra_vars")
+            if (completion && withGrowth(site, chat, headers.get("X-Conversation-ID") ?? "")) {
+              if (hadVars) changed = true
+              grownFor = headers.get("X-Conversation-ID")
+            }
             const post = (b) => {
+              // sent as another account (reattend), the chat's conversation
+              // id is that account's, and so is its growth event's
+              const conv = headers.get("X-Conversation-ID") ?? ""
+              if (grownFor && conv && conv !== grownFor) b = regrown(site, b, grownFor, conv) ?? b
               // a chat goes gzipped, as WorkBuddy's client sends it
               // (gzipped); its size on the wire is what unanswered weighs
               const z = gzipped(completion, b)
               if (z) headers.set("Content-Encoding", "gzip")
               else headers.delete("Content-Encoding")
-              return fetch(req ? req.url : input, { ...init, method: init?.method ?? req?.method, headers, body: z ?? b }).catch((e) => unanswered(site, a, z ?? b, e, init?.signal))
+              return fetch(moved(site, a, String(req ? req.url : input)), { ...init, method: init?.method ?? req?.method, headers, body: z ?? b }).catch((e) => unanswered(site, a, z ?? b, e, init?.signal))
             }
             // a 401 is answered once, on whichever try meets it: by a
             // sign-in with another access token (reissued), the request
@@ -3916,6 +4463,7 @@ function makePlugin(site) {
             const shaped = (b) => (!native && endsAfterTools.has(model) ? replyAfterTools(b) ?? b : b)
             if (!native && endsAfterTools.has(model) && replyAfterToolsOn(chat)) changed = true
             if (changed) body = JSON.stringify(chat)
+            else if (grownFor) body = withVars(body, chat.extra_vars)
             chat = null
             let res = await send(body)
             // a signature WorkBuddy's own signing didn't make — a session
@@ -4074,7 +4622,7 @@ function makePlugin(site) {
             const account = a.accountId || a.user || a.uid || ""
             const wins = site.ai ? [FREE_WINDOW_AI] : CN_ESTIMATED_WINDOWS
             for (const win of wins) {
-              const rows = freeWindowRows(account, Date.now(), process.cwd(), process.env, homedir(), win)
+              const rows = await freeWindowRows(account, Date.now(), process.cwd(), process.env, homedir(), win)
               const w = rows && freeWindowOf(rows, account, Date.now(), win)
               if (w) out.windows.push(w)
             }
@@ -4084,6 +4632,10 @@ function makePlugin(site) {
           return { error: e?.message ?? String(e), signIn: "kept" }
         }
       },
+      // magpie's "Import accounts from a file…" (OpenCode ignores these)
+      importFrom: importFrom(site).en,
+      importFroms: importFrom(site).froms,
+      import: (texts) => importSignIns(site, Array.isArray(texts) ? texts : [texts]),
       methods: [
         {
           type: "oauth",
@@ -4221,4 +4773,4 @@ export const WorkBuddyAuthPlugin = makePlugin(SITES.workbuddy)
 export const WorkBuddyAIAuthPlugin = makePlugin(SITES["workbuddy-ai"])
 
 // for tests
-export const _internal = { HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, SITES, renewing, renewed, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, tokensShort, freeWindowRows, freeWindowLedger, readLedgerTail, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_ESTIMATED_WINDOWS, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM }
+export const _internal = { endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, SITES, renewing, renewed, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_ESTIMATED_WINDOWS, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX }
