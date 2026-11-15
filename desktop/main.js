@@ -1509,15 +1509,14 @@ app.whenReady().then(async () => {
           // shows the diagram pipeline, not just the source card.
           await new Promise((resolve) => setTimeout(resolve, view === "chat" ? 900 : 250));
           if (view === "chat") {
-            await window.webContents.executeJavaScript(
-              `window.__errs = []; window.addEventListener("error", (e) => window.__errs.push(String(e.message || e.error)));`
-            );
+            // A mermaid toggle (when the store carries one) gets clicked so the
+            // capture shows the diagram pipeline, not just the source card.
             await window.webContents.executeJavaScript(
               `document.querySelector('[data-mermaid-toggle]')?.click()`
             );
-            // The 8MB bundle parses for a while; poll for the diagram (or the
-            // error text the card reports) instead of a fixed wait.
-            const state = await window.webContents.executeJavaScript(
+            // The bundle parses for a while; poll until the diagram (or the
+            // error the card reports) is on screen before the capture.
+            await window.webContents.executeJavaScript(
               `new Promise((resolve) => {
                 const t0 = Date.now();
                 const poll = () => {
@@ -1527,20 +1526,8 @@ app.whenReady().then(async () => {
                   else setTimeout(poll, 150);
                 };
                 poll();
-              }).then((done) => ({
-                done,
-                hasLib: Boolean(window.mermaid),
-                hasNm: Boolean(window.__esbuild_esm_mermaid_nm),
-                perfTotal: performance.getEntriesByType("resource").length,
-                src: document.querySelector('script[src*="mermaid"]')?.src || "",
-                headKids: document.head.children.length,
-                errs: (window.__errs || []).slice(0, 4),
-                script: Boolean(document.querySelector('script[src*="mermaid"]')),
-                hostText: (document.querySelector('.chat-mermaid-host')?.textContent || '').slice(0, 140)
-              }))`
+              })`
             );
-            console.log("[smoke] mermaid state:", JSON.stringify(state));
-            await new Promise((resolve) => setTimeout(resolve, 300));
           }
           // The usage view's charts need a beat more, and its 15-day range
           // exercises the widest bar layout the page ever renders.

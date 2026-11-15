@@ -525,8 +525,16 @@ function chatResetEmpty(message = "") {
   chatClearLog();
   log.append(chatEmptyNode(message));
 }
+// The scroll container is #main — the app shell scrolls its main column, and
+// the window itself does not overflow (a session transcript is what makes it
+// do so, which is why the window-based helpers below used to silently no-op).
+function chatScroller() {
+  return document.getElementById("main") || document.scrollingElement;
+}
+
 function chatAtBottom() {
-  return window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 160;
+  const sc = chatScroller();
+  return sc.clientHeight + sc.scrollTop >= sc.scrollHeight - 160;
 }
 
 function chatBubble(role, text = "", { record = null } = {}) {
@@ -589,15 +597,17 @@ function chatBubble(role, text = "", { record = null } = {}) {
 function chatUpdateToBottom() {
   const button = $("#chat-to-bottom");
   if (!button) return;
-  const atBottom = chatAtBottom();
-  button.hidden = atBottom;
+  button.hidden = chatAtBottom();
 }
 
-window.addEventListener("scroll", chatUpdateToBottom, { passive: true });
+chatScroller().addEventListener("scroll", chatUpdateToBottom, { passive: true });
 
 // Follow the answer only while the reader is at the bottom.
 export function chatScroll(force = false) {
-  if (force || chatAtBottom()) window.scrollTo(0, document.documentElement.scrollHeight);
+  if (force || chatAtBottom()) {
+    const sc = chatScroller();
+    sc.scrollTo(0, sc.scrollHeight);
+  }
 }
 
 // A tool call is a transient status, not a transcript entry: the user asked
@@ -1301,7 +1311,8 @@ async function regenerateReply(question) {
 }
 
 $("#chat-to-bottom")?.addEventListener("click", () => {
-  window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "smooth" });
+  const sc = chatScroller();
+  sc.scrollTo({ top: sc.scrollHeight, behavior: "smooth" });
   chatUpdateToBottom();
 });
 

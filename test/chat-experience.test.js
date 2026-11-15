@@ -83,8 +83,10 @@ test("回到底部 follows DSH: 34px round, above the composer, shown when away"
   assert.match(rule, /position: fixed/);
   // Shown only once the reader has left the end.
   assert.match(APP, /function chatUpdateToBottom\(\)/);
-  assert.match(APP, /button\.hidden = atBottom/);
-  assert.match(APP, /window\.addEventListener\("scroll", chatUpdateToBottom/);
+  assert.match(APP, /button\.hidden = chatAtBottom\(\)/);
+  // The scroll container is #main (the shell scrolls its column), so the
+  // visibility check listens there, not on the window.
+  assert.match(APP, /chatScroller\(\)\.addEventListener\("scroll", chatUpdateToBottom/);
   // Smooth, like DSH's.
   assert.match(APP, /behavior: "smooth"/);
 });
