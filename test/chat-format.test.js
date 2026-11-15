@@ -164,3 +164,11 @@ test("the last paint of a turn typesets its own math", () => {
   assert.ok(paint.indexOf("upgradeMath();") > paint.indexOf("live.replaceChildren"),
     "every paint ends with a typeset pass over what it inserted");
 });
+
+test("CJK art blocks switch to the dual-width font", () => {
+  const MD = read("desktop/app/markdown.js");
+  // Art detection: CJK plus a box-drawing/arrow character turns on the
+  // SimSun stack, whose ASCII is exactly half its CJK advance.
+  assert.match(MD, /card\.classList\.add\("art"\)/);
+  assert.match(CSS, /"SimSun", "NSimSun", monospace/);
+});

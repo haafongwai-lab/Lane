@@ -257,6 +257,14 @@ export function chatCodeCard(lang, source) {
   code.append(chatHighlight(source, lang));
   pre.append(code);
   card.append(head, pre);
+  // ASCII art authored around dual-width CJK (a box drawing with Chinese
+  // labels) only aligns in a font whose ASCII is exactly half its CJK
+  // advance — SimSun, which zh Windows ships. The pretty Cascadia stack
+  // renders CJK at ~1.7 ASCII widths and the art drifts per line.
+  if (/[㐀-鿿぀-ヿ가-힯]/.test(source)
+    && /[─-╿←-⇿■-◿]/.test(source)) {
+    card.classList.add("art");
+  }
   if (String(lang || "").toLowerCase() === "mermaid") {
     // A mermaid block ships its own 图表/源码 toggle: the diagram renders on
     // demand (the bundle is heavy and most messages have none), a syntax

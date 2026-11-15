@@ -2952,6 +2952,12 @@ body.view-chat .chat-shell { min-height: calc(100vh - 16px); }
   margin: 0; padding: 10px 16px 16px; background: transparent;
   overflow-x: auto; font: 11px/19px var(--font-mono);
 }
+.chat-code.art pre {
+  /* Dual-width: SimSun's ASCII is exactly half its CJK advance — the metric
+     the model's art assumes. 12px keeps the CJK labels readable. */
+  font: 12px/19px "SimSun", "NSimSun", monospace;
+}
+.chat-code.art pre code { font: inherit; }
 .chat-code pre code {
   font: inherit; color: var(--chat-ink); background: transparent;
   padding: 0; border: 0; border-radius: 0; white-space: pre;
