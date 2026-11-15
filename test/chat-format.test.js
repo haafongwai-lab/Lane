@@ -108,3 +108,22 @@ test("the DSH palette has its own dark-theme values", () => {
   assert.match(CSS, /:root\[data-theme="dark"\] \.chat-msg\.assistant \.chat-text \{/);
   assert.match(CSS, /--md-code-bg: #1b1d21/);
 });
+
+test("math segments become KaTeX placeholders, and code is never typeset", () => {
+  const MD = read("desktop/app/markdown.js");
+  // The renderer ships both shapes: $...$ inline and $$...$$ block.
+  assert.match(MD, /export function chatMathInline/);
+  assert.match(MD, /export function chatMathBlock/);
+  // KaTeX is vendored and loaded lazily; its output is the one trusted HTML,
+  // and it comes from the library, never from the model.
+  assert.match(MD, /vendor\/katex\/katex\.mjs/);
+  assert.match(MD, /host\.innerHTML = katex\.renderToString/);
+  // In chatInline the code token is tested before the math token, so $ inside
+  // `...` stays literal text.
+  const inline = MD.slice(MD.indexOf("export function chatInline"), MD.indexOf("export function chatList"));
+  assert.ok(inline.indexOf("if (m[1])") < inline.indexOf("chatMathHost"),
+    "the code token wins over the math token");
+  // The block pass runs before paragraphs, so a multi-line $$ block is whole.
+  assert.match(MD, /root\.append\(chatMathBlock\(/);
+  void read;
+});

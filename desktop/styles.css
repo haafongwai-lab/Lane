@@ -2761,6 +2761,58 @@ body.view-chat .chat-shell { min-height: calc(100vh - 16px); }
   from { opacity: 0; transform: scale(.97) translateY(-3px); }
   to { opacity: 1; transform: none; }
 }
+
+/* ---- session bar: the conversation dropdown, its grouped list, inline
+   rename, and the footer's archive buttons. Visuals follow the 工具 menu. */
+.chat-sessions { position: relative; display: flex; align-items: center; gap: 6px; }
+.chat-session-trigger {
+  display: inline-flex; align-items: center; justify-content: flex-start; gap: 6px;
+  height: 28px; min-width: 0; max-width: 260px; padding: 0 9px;
+  border: 0; border-radius: 8px;
+  background: transparent; color: var(--dsh-ink-2);
+  font: 500 12.5px/20px var(--font-sans);
+  cursor: pointer; transition: background .12s, color .12s;
+}
+.chat-session-trigger:hover, .chat-session-trigger[aria-expanded='true'] {
+  background: var(--dsh-row-hover); color: var(--dsh-ink);
+}
+.chat-session-trigger[aria-expanded='true'] { background: var(--dsh-row-active); }
+#chat-session-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-new { height: 28px; padding: 0 9px; }
+.chat-sessions-menu {
+  position: absolute; top: calc(100% + 6px); left: 0; z-index: 60;
+  width: 312px; padding: 6px;
+  border: 0; border-radius: var(--dsh-menu-radius);
+  background: var(--dsh-menu-surface);
+  -webkit-backdrop-filter: var(--dsh-menu-frost);
+  backdrop-filter: var(--dsh-menu-frost);
+  box-shadow: var(--dsh-menu-shadow);
+  color: var(--dsh-ink-2);
+  overflow: hidden auto; max-height: min(460px, 70vh);
+  transform-origin: top left;
+  animation: chat-menu-in .13s cubic-bezier(.2, .8, .3, 1);
+}
+.chat-session-row { display: flex; align-items: center; gap: 4px; border-radius: 8px; padding: 0 4px; }
+.chat-session-row:hover { background: var(--dsh-row-hover); }
+.chat-session-row.selected .chat-session-open { color: var(--green); font-weight: 600; }
+.chat-session-open {
+  flex: 1 1 auto; min-width: 0; padding: 6px 4px;
+  border: 0; background: transparent; color: var(--dsh-ink-2);
+  font: 500 12.5px/20px var(--font-sans); text-align: left;
+  cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.chat-session-tools { display: none; flex: 0 0 auto; gap: 2px; }
+.chat-session-row:hover .chat-session-tools { display: inline-flex; }
+.chat-session-edit {
+  flex: 1 1 auto; min-width: 0; padding: 4px 6px;
+  border: 1px solid var(--green); border-radius: 6px;
+  background: var(--dsh-menu-surface); color: var(--dsh-ink);
+  font: 500 12.5px/20px var(--font-sans);
+}
+.chat-sessions-footer {
+  display: flex; gap: 10px; margin-top: 4px; padding: 8px 6px 4px;
+  border-top: 1px solid var(--line-soft);
+}
 /* Group header: a sticky strip in its own tint, exactly as DSH does it
    (--dsw-alias-menu-group-header-fill #f8f9faf0). */
 .chat-menu-group { padding: 0; }
@@ -3084,6 +3136,26 @@ body.view-chat .chat-shell { min-height: calc(100vh - 16px); }
   align-self: flex-start;
   transition: opacity .12s;
 }
+
+.chat-msg.user .chat-actions { justify-content: flex-end; }
+/* ‹ i / n › under a message with sibling versions. */
+.chat-branch { display: inline-flex; align-items: center; gap: 4px; margin-top: 4px; font: 11px/1.4 var(--font-mono); color: var(--faint); }
+.chat-branch .chat-action { padding: 1px 6px; }
+.chat-branch-label { min-width: 36px; text-align: center; }
+.chat-math { font-size: 1.02em; }
+.chat-math.block { margin: 10px 0; overflow-x: auto; }
+.chat-math:not(.block) { display: inline-block; }
+
+/* Editing a sent question in place. */
+.chat-edit { width: 100%; }
+.chat-edit textarea {
+  width: 100%; resize: vertical;
+  padding: 8px 10px; border: 1px solid var(--green); border-radius: 10px;
+  background: var(--dsh-menu-surface); color: var(--dsh-ink);
+  font: 400 13px/1.6 var(--font-sans);
+}
+.chat-edit textarea:focus { outline: none; box-shadow: 0 0 0 3px rgba(45, 111, 74, .1); }
+.chat-edit-row { display: flex; gap: 8px; margin-top: 6px; }
 .chat-msg.assistant:hover .chat-actions, .chat-actions:focus-within { opacity: 1; }
 .chat-action {
   padding: 2px 8px; border: 1px solid var(--chat-card-border); border-radius: 6px;

@@ -74,13 +74,12 @@ test("tools are offered to the model and a tool result is fed back", () => {
 
 test("the context is trimmed by turns and again by tokens", () => {
   assert.match(APP, /const CHAT_CONTEXT_TOKEN_CEILING = 131072/);
-  assert.match(APP, /function chatTrimHistory\(\{ notify = false \} = \{\}\)/);
-  assert.match(APP, /chatHistory = chatHistory\.slice\(-limit\)/);
-  // Trimming is announced, never silent.
-  assert.match(APP, /if \(notify\) toast\(`已丢弃最早的/);
-  assert.match(APP, /function chatBuildMessages\(content\)/);
+  assert.match(APP, /function chatTrimmed\(rows, extra = ""\)/);
+  assert.match(APP, /hist = hist\.slice\(-limit\)/);
+  // Windowing is silent: the tree keeps every message on screen.
+  assert.match(APP, /function chatBuildMessages\(path, content\)/);
   // Drop the oldest pairs until the carried text fits the ceiling.
-  assert.match(APP, /while \(hist\.length >= 2 && chars\(hist\) \+ chatContentTokens\(content\) > CHAT_CONTEXT_TOKEN_CEILING\)/);
+  assert.match(APP, /while \(hist\.length >= 2 && chars\(hist\) \+ chatContentTokens\(extra\) > CHAT_CONTEXT_TOKEN_CEILING\)/);
   assert.match(APP, /hist = hist\.slice\(2\)/);
 });
 

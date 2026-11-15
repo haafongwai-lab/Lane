@@ -86,9 +86,12 @@ test("the model list is the enabled allowlist, not every upstream model", () => 
 });
 
 test("a failed turn is not carried into the next question", () => {
-  const at = APP.indexOf("async function sendChat");
-  const body = APP.slice(at, APP.indexOf("$(\"#chat-send\")", at));
+  const at = APP.indexOf("async function runStreamingTurn");
+  const body = APP.slice(at, APP.indexOf("function dropTurn", at));
   assert.match(body, /if \(result\?\.ok\)/);
-  assert.match(body, /chatHistory\.push/, "context grows only on success");
+  assert.match(body, /dropTurn\(record\)/, "the failed turn leaves the tree again");
   assert.match(body, /answer\.classList\.add\("error"\)/, "a failure is shown, not silently retried");
+  const drop = APP.slice(APP.indexOf("function dropTurn"), APP.indexOf("function autoTitleMaybe"));
+  assert.match(drop, /msg !== record && msg !== question/,
+    "the question and its empty answer are both gone from the context");
 });

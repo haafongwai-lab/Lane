@@ -31,7 +31,10 @@ export const DEFAULTS = {
   historyTurns: 40       // message pairs kept as context
 };
 
-export const EFFORTS = ["", "none", "low", "medium", "high"];
+// Every level the chat panel's effort slider can offer (chat.js's
+// CHAT_EFFORT_LABELS), plus "" for 自动. A level missing here was silently
+// reset to 自动 on save — the slider offered it, the store refused it.
+export const EFFORTS = ["", "none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 function clamp(value, min, max, fallback) {
   const n = Number(value);

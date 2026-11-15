@@ -58,9 +58,10 @@ test("thinking stays readable in a collapsible block", () => {
 test("an answer can be copied whole or asked again", () => {
   assert.match(APP, /copy\.dataset\.chatAction = "copy"/);
   assert.match(APP, /retry\.dataset\.chatAction = "retry"/);
-  assert.match(APP, /navigator\.clipboard\.writeText\(body\.textContent/);
-  // Retry drops the turn it replaces, so it does not read as a follow-up.
-  assert.match(APP, /chatHistory = chatHistory\.slice\(0, -2\)/);
+  // The copy takes the raw stored answer, not the rendered text.
+  assert.match(APP, /navigator\.clipboard\.writeText\(body\?\.dataset\.chatRaw/);
+  // Retry regenerates as a sibling branch: the old answer stays switchable.
+  assert.match(APP, /async function regenerateReply\(question\)/);
   assert.match(CSS, /\.chat-msg\.assistant:hover \.chat-actions/);
 });
 

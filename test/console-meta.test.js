@@ -50,11 +50,11 @@ test("an MCP test lists the tool names, not only a count", () => {
   assert.match(TOOLS, /可用工具（\$\{result\.tools\.length\}）/);
 });
 
-test("the history panel is gone: this is a one-shot conversation", () => {
-  assert.equal(/chat-history/.test(HTML), false, "no history markup");
-  assert.equal(/chat-history/.test(APP), false, "no history logic");
-  assert.equal(/consoleSessions/.test(APP), false, "no session bridge");
-  assert.equal(/chat-history/.test(CSS), false, "no history styles");
+test("conversations are session trees, persisted through the store bridge", () => {
+  assert.match(HTML, /chat-sessions-menu/);
+  assert.match(APP, /createSession, normalizeSession, getVisiblePath, appendBranch,/);
+  assert.match(APP, /window\.lane\.chatStore\(\{ op: "save", session \}\)/);
+  assert.match(CSS, /\.chat-session-row \{/);
 });
 
 

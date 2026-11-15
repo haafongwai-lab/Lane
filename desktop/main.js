@@ -9,11 +9,12 @@ import { ProviderRouter } from "../src/provider-router.js";
 import { dataDir } from "../src/config.js";
 import { claimOwnership, releaseOwnership } from "../src/owner.js";
 import { readSettings, writeSettings, writeSetting } from "../src/settings.js";
-import { readState, restrictToOwner } from "../src/agents/store.js";
+import { readState, restrictToOwner, writeTextAtomic } from "../src/agents/store.js";
 import { openableUrl } from "./openable.js";
 import { openMcpSession } from "../src/mcp-session.js";
 import { readServers } from "../src/mcp-servers.js";
 import { readConsolePrefs, writeConsolePrefs } from "../src/console-prefs.js";
+import { loadStore, upsertSession, removeSession, renameSession, replaceStore, setActiveSession } from "../src/chat-store.js";
 import { createLocalTools } from "../src/console-tools.js";
 import { CONTROL_TOKEN_HEADER, ensureControlToken } from "../src/control-token.js";
 import { redactForLog } from "../src/redact.js";
@@ -737,17 +738,6 @@ handleIpc("lane:console-chat", async (event, { id, model, messages, maxTokens } 
   consoleBusy = true;
   const controller = new AbortController();
   consoleControllers.set(requestId, controller);
-  // The wall-clock budget is enforced inside a round too, not only between
-  // them: an upstream that stalls mid-stream otherwise parked the panel past
-  // the advertised limit with nothing to stop it. Aborting ends whatever
-  // fetch or stream read is in flight; the loop's own between-round checks
-  // handle the quiet case.
-  let timedOut = false;
-  const budgetTimer = setTimeout(() => {
-    timedOut = true;
-    controller.abort();
-  }, durationBudget);
-  budgetTimer.unref?.();
   const emit = (payload) => {
     if (!sender.isDestroyed()) sender.send("lane:console-delta", { id: requestId, ...payload });
   };
@@ -755,6 +745,18 @@ handleIpc("lane:console-chat", async (event, { id, model, messages, maxTokens } 
   const rounds = prefs?.maxRounds || 6;
   const tokenBudget = prefs?.maxTokens || 131_072;
   const durationBudget = prefs?.maxDurationMs || 180_000;
+  // The wall-clock budget is enforced inside a round too, not only between
+  // them: an upstream that stalls mid-stream otherwise parked the panel past
+  // the advertised limit with nothing to stop it. Aborting ends whatever
+  // fetch or stream read is in flight; the loop's own between-round checks
+  // handle the quiet case. The timer starts here — after the budgets are
+  // known — and covers the wrap-up round as well.
+  let timedOut = false;
+  const budgetTimer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, durationBudget);
+  budgetTimer.unref?.();
   // A chat answer must not be cut short. 32768 output tokens leaves room for a
   // long answer while staying well under the models' context windows. A model
   // with a lower own ceiling refuses this before generating anything; the
@@ -950,6 +952,99 @@ handleIpc("lane:console-cancel", async (_event, { id } = {}) => {
   const controller = consoleControllers.get(String(id || ""));
   if (controller) controller.abort();
   return { ok: true };
+});
+
+// ---- the chat panel's sessions --------------------------------------------
+// The renderer owns the conversation shape (desktop/app/chat-branches.js);
+// this side is durability and the archive dialogs: a JSON store in the data
+// directory written at a turn's end — never mid-stream — plus one small
+// completion for the automatic title.
+handleIpc("lane:chat-store", async (_event, payload = {}) => {
+  const op = String(payload.op || "");
+  if (op === "load") return loadStore();
+  if (op === "save" && payload.session) return upsertSession(payload.session);
+  if (op === "remove" && payload.id) return removeSession(String(payload.id));
+  if (op === "rename" && payload.id) return renameSession(String(payload.id), String(payload.title || ""));
+  if (op === "select" && payload.id) return setActiveSession(String(payload.id));
+  if (op === "replace" && Array.isArray(payload.sessions)) {
+    return replaceStore(payload.sessions, String(payload.activeId || ""));
+  }
+  throw new Error(`unknown chat-store op: ${op}`);
+});
+
+// An automatic title: one small non-streaming completion on the session's own
+// model, billed to the route account like any client's request. A few tokens,
+// once per conversation.
+handleIpc("lane:chat-title", async (_event, { model, messages } = {}) => {
+  await startGateway();
+  const excerpt = (msg) => {
+    const content = msg?.content;
+    const text = typeof content === "string" ? content : "";
+    return text.slice(0, 600);
+  };
+  const question = excerpt(messages?.find((msg) => msg?.role === "user"));
+  const reply = excerpt(messages?.find((msg) => msg?.role === "assistant"));
+  const prompt = [
+    "为下面的对话起一个不超过 12 个字的标题，概括主题。只输出标题本身，不要引号、句号或任何解释。",
+    question ? `问：${question}` : "",
+    reply ? `答：${reply}` : ""
+  ].filter(Boolean).join("\n");
+  const response = await fetch(`${GATEWAY}/v1/chat/completions`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-lane-client": "lane" },
+    body: JSON.stringify({
+      model: model || undefined,
+      messages: [{ role: "user", content: prompt }],
+      max_tokens: 32,
+      stream: false
+    }),
+    signal: AbortSignal.timeout(30_000)
+  });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const body = await response.json();
+  const title = String(body?.choices?.[0]?.message?.content || "")
+    .trim()
+    .replace(/^["'「『]+|["'」』.。]+$/g, "")
+    .split("\n")[0]
+    .slice(0, 40);
+  return { title };
+});
+
+handleIpc("lane:chat-export", async () => {
+  const store = await loadStore();
+  const stamp = new Date().toISOString().slice(0, 10);
+  const result = await dialog.showSaveDialog(window, {
+    title: "导出问答历史",
+    defaultPath: `lane-chat-${stamp}.json`,
+    filters: [{ name: "JSON", extensions: ["json"] }]
+  });
+  if (result.canceled || !result.filePath) return { saved: false };
+  await writeTextAtomic(
+    result.filePath,
+    JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), sessions: store.sessions }, null, 2)
+  );
+  return { saved: true, count: store.sessions.length };
+});
+
+// The dialog reads and shape-checks the archive here; the confirm() and the
+// replacement live in the renderer, which asks the store to swap everything
+// only after the user has agreed.
+handleIpc("lane:chat-import", async () => {
+  const result = await dialog.showOpenDialog(window, {
+    title: "导入问答历史",
+    properties: ["openFile"],
+    filters: [{ name: "JSON", extensions: ["json"] }]
+  });
+  if (result.canceled || !result.filePaths.length) return { read: false };
+  let parsed;
+  try {
+    parsed = JSON.parse(await fs.readFile(result.filePaths[0], "utf8"));
+  } catch {
+    return { read: false, error: "文件不是合法的 JSON" };
+  }
+  const sessions = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.sessions) ? parsed.sessions : null);
+  if (!sessions) return { read: false, error: "文件里没有会话数据" };
+  return { read: true, sessions, activeId: String(parsed.activeId || "") };
 });
 
 handleIpc("lane:clear-history", async (_event, { ids } = {}) => {
@@ -1404,7 +1499,7 @@ app.whenReady().then(async () => {
           }
         };
         await capture("desktop-preview.png");
-        for (const view of ["agents", "accounts", "models", "settings", "activity"]) {
+        for (const view of ["chat", "agents", "accounts", "models", "settings", "activity"]) {
           await window.webContents.executeJavaScript(
             `document.querySelector('.nav[data-view="${view}"]')?.click()`
           );

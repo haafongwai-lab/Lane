@@ -36,6 +36,11 @@ contextBridge.exposeInMainWorld("lane", {
   consoleChat: (request) => ipcRenderer.invoke("lane:console-chat", request),
   consoleCancel: (id) => ipcRenderer.invoke("lane:console-cancel", { id }),
   consolePrefs: (patch) => ipcRenderer.invoke("lane:console-prefs", patch === undefined ? {} : { patch }),
+  // The chat panel's session store and archive: one payload carrying the op.
+  chatStore: (payload) => ipcRenderer.invoke("lane:chat-store", payload),
+  chatTitle: (payload) => ipcRenderer.invoke("lane:chat-title", payload),
+  chatExport: () => ipcRenderer.invoke("lane:chat-export"),
+  chatImport: () => ipcRenderer.invoke("lane:chat-import"),
   // The frameless titlebar's three buttons.
   windowAction: (action) => ipcRenderer.invoke("lane:window-action", action),
   windowState: () => ipcRenderer.invoke("lane:window-state"),

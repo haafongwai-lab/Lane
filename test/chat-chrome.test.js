@@ -57,8 +57,8 @@ test("工具 and 清空 are DSH ghost buttons", () => {
   assert.match(group[0], /border-radius: 8px/);
   assert.match(group[0], /font: 500 12\.5px/);
   // The old per-button overrides are gone, or they would undo the shared rule.
-  // 历史 is gone entirely: this is a one-shot conversation.
-  assert.equal(/chat-history/.test(CSS), false);
+  // 历史 became sessions: the dropdown and its rows carry their own styles.
+  assert.match(CSS, /\.chat-sessions-menu \{/);
 });
 
 test("the attach control is a plus, aligned with the model name", () => {

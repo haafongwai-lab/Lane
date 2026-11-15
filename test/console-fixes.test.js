@@ -37,17 +37,16 @@ test("A1: the effort stops follow the selected model's own levels", () => {
   assert.match(APP, /renderChatEffort\(\);\s*\n\s*\$\("#chat-input"\)\?\.focus\(\);/);
 });
 
-test("A2: trimming the context is announced", () => {
-  assert.match(APP, /function chatTrimHistory\(\{ notify = false \} = \{\}\)/);
-  assert.match(APP, /if \(notify\) toast\(`已丢弃最早的/);
-  // Both the success and the stopped path pass notify.
-  assert.equal((APP.match(/chatTrimHistory\(\{ notify: true \}\)/g) || []).length >= 2, true);
+test("A2: the context is windowed silently - the tree keeps every word", () => {
+  assert.match(APP, /function chatTrimmed\(rows, extra = ""\)/);
+  assert.match(APP, /hist = hist\.slice\(-limit\)/);
+  // The transcript tree is never trimmed, so nothing visible is lost.
+  assert.doesNotMatch(APP, /chatHistory = chatHistory\.slice\(-limit\)/);
 });
 
 test("A3: a stopped answer keeps what it already said", () => {
   assert.match(APP, /const partial = streamed \|\| reasoned;/);
-  assert.match(APP, /if \(partial\) \{/);
-  assert.match(APP, /chatHistory\.push\(\{ role: "user", content: text \}, \{ role: "assistant", content: partial \}\)/);
+  assert.match(APP, /record\.content = partial;/);
 });
 
 test("both limits are 128k", () => {

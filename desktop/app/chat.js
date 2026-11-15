@@ -3,6 +3,10 @@ import { esc } from "../format.js";
 import { compact, toast } from "./shared.js";
 import { state } from "./state.js";
 import { renderMarkdown } from "./markdown.js";
+import {
+  createSession, normalizeSession, getVisiblePath, appendBranch,
+  selectVersion, buildVersions, getMessage, touchSession
+} from "./chat-branches.js";
 
 // ---- 问答 -----------------------------------------------------------------
 //
@@ -25,7 +29,14 @@ const CHAT_MAX_TOKENS = 131072;
 const CHAT_CONTEXT_TOKEN_CEILING = 131072;
 const CHAT_DEFAULT_HISTORY_TURNS = 40;
 
-let chatHistory = [];
+// Conversations live as session trees (desktop/app/chat-branches.js) and are
+// persisted per turn's end through lane:chat-store; the transcript renders
+// the active session's visible path. `session` is null until the first turn
+// of a fresh panel — a session record is minted on first send, the way the
+// reference demo does.
+let chatSessions = [];
+let activeSessionId = "";
+let session = null;
 let chatBusy = false;
 let chatLastSentAt = 0;
 let chatCurrentId = "";
@@ -36,6 +47,223 @@ let chatMcpServers = [];
 let chatMcpKey = "";
 
 const CHAT_CHECK_SVG = '<svg viewBox="0 0 14 14" width="14" height="14" fill="none" aria-hidden="true"><path d="M3 7.5l2.5 2.5L11 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
+// ---- sessions --------------------------------------------------------------
+// Loaded once per panel open; the store file is the durable copy and these
+// records are the working set. `session` stays null until a turn is sent —
+// an empty panel is not a session record yet.
+let sessionsLoaded = false;
+
+export async function loadChatSessions() {
+  if (sessionsLoaded) return;
+  sessionsLoaded = true;
+  let store = null;
+  try { store = await window.lane.chatStore({ op: "load" }); } catch {}
+  chatSessions = (store?.sessions || []).map(normalizeSession);
+  activeSessionId = String(store?.activeId || "");
+  if (!chatSessions.some((s) => s.id === activeSessionId)) {
+    activeSessionId = chatSessions[0]?.id || "";
+  }
+  session = chatSessions.find((s) => s.id === activeSessionId) || null;
+  renderTranscript();
+  renderSessionBar();
+}
+
+function ensureSession() {
+  if (session) return session;
+  session = createSession({});
+  chatSessions.unshift(session);
+  activeSessionId = session.id;
+  return session;
+}
+
+function persistSession() {
+  if (!session) return;
+  window.lane.chatStore({ op: "save", session }).catch(() => {});
+}
+
+function switchSession(id) {
+  if (chatBusy || !id || id === activeSessionId) return;
+  const target = chatSessions.find((s) => s.id === id);
+  if (!target) return;
+  activeSessionId = id;
+  session = target;
+  window.lane.chatStore({ op: "select", id }).catch(() => {});
+  renderTranscript();
+  renderSessionBar();
+}
+
+function newChatSession() {
+  if (chatBusy) return;
+  // A current session that never got a turn is simply abandoned; a real one
+  // stays in the list and a fresh empty transcript opens.
+  activeSessionId = "";
+  session = null;
+  renderTranscript();
+  renderSessionBar();
+  $("#chat-input")?.focus();
+}
+
+async function deleteSessionById(id) {
+  if (!confirm("删除这个会话？全部消息将一并删除。")) return;
+  const result = await window.lane.chatStore({ op: "remove", id }).catch(() => null);
+  chatSessions = chatSessions.filter((s) => s.id !== id);
+  if (activeSessionId === id) {
+    activeSessionId = result?.activeId || chatSessions[0]?.id || "";
+    session = chatSessions.find((s) => s.id === activeSessionId) || null;
+    renderTranscript();
+  }
+  renderSessionBar();
+  toast("会话已删除");
+}
+
+async function renameSessionById(id, title) {
+  const record = chatSessions.find((s) => s.id === id);
+  if (!record) return;
+  const clean = String(title || "").trim().slice(0, 80);
+  if (!clean) return;
+  const renamed = await window.lane.chatStore({ op: "rename", id, title: clean }).catch(() => null);
+  if (!renamed) { toast("重命名失败", true); return; }
+  record.title = renamed.title;
+  record.titleManual = true;
+  renderSessionBar();
+}
+
+function sessionTitle(s) {
+  return s.title || `新对话 · ${new Date(s.createdAt).toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" })}`;
+}
+
+// Today / yesterday / this week / earlier, newest first — the demo's grouping,
+// reduced to the four buckets a short list needs.
+function sessionGroups(list, now = Date.now()) {
+  const dayStart = new Date(now);
+  dayStart.setHours(0, 0, 0, 0);
+  const day = 86_400_000;
+  const buckets = [["今天", []], ["昨天", []], ["7 天内", []], ["更早", []]];
+  for (const s of [...list].sort((a, b) => b.updatedAt - a.updatedAt)) {
+    if (s.updatedAt >= dayStart.getTime()) buckets[0][1].push(s);
+    else if (s.updatedAt >= dayStart.getTime() - day) buckets[1][1].push(s);
+    else if (s.updatedAt >= dayStart.getTime() - 7 * day) buckets[2][1].push(s);
+    else buckets[3][1].push(s);
+  }
+  return buckets.filter(([, items]) => items.length);
+}
+
+function renderSessionBar() {
+  const label = $("#chat-session-label");
+  if (label) label.textContent = session ? sessionTitle(session) : "新对话";
+  const button = $("#chat-sessions-button");
+  if (button) button.disabled = chatBusy;
+  const newButton = $("#chat-new");
+  if (newButton) newButton.disabled = chatBusy;
+  const menu = $("#chat-sessions-menu");
+  if (menu && !menu.hidden) renderSessionMenu();
+}
+
+function renderSessionMenu() {
+  const host = $("#chat-sessions-groups");
+  if (!host) return;
+  const groups = sessionGroups(chatSessions);
+  host.innerHTML = groups.length
+    ? groups.map(([label, items]) => `
+      <div class="chat-menu-group">
+        <div class="chat-menu-group-title">${esc(label)}</div>
+        ${items.map((s) => {
+          const on = s.id === activeSessionId;
+          const title = esc(sessionTitle(s));
+          const locked = chatBusy ? " disabled" : "";
+          return `<div class="chat-session-row${on ? " selected" : ""}">
+            <button type="button" class="chat-session-open" data-session="${esc(s.id)}" data-tip="${title}"${locked}>${title}</button>
+            <span class="chat-session-tools">
+              <button type="button" class="chat-action" data-session-rename="${esc(s.id)}"${locked}>重命名</button>
+              <button type="button" class="chat-action" data-session-remove="${esc(s.id)}"${locked}>删除</button>
+            </span>
+          </div>`;
+        }).join("")}
+      </div>`).join("")
+    : '<div class="chat-menu-group"><div class="chat-model-none">还没有历史会话</div></div>';
+}
+
+function chatMenuSessions(open) {
+  const menu = $("#chat-sessions-menu");
+  const button = $("#chat-sessions-button");
+  if (!menu || !button) return;
+  menu.hidden = !open;
+  button.setAttribute("aria-expanded", String(Boolean(open)));
+  if (open) renderSessionMenu();
+}
+
+function startSessionRename(id, anchor) {
+  const row = anchor.closest(".chat-session-row");
+  if (!row || row.querySelector(".chat-session-edit")) return;
+  const record = chatSessions.find((s) => s.id === id);
+  if (!record) return;
+  const open = row.querySelector(".chat-session-open");
+  const editor = document.createElement("input");
+  editor.type = "text";
+  editor.className = "chat-session-edit";
+  editor.value = record.title || "";
+  editor.maxLength = 80;
+  open.replaceWith(editor);
+  editor.focus();
+  editor.select();
+  let done = false;
+  const commit = () => {
+    if (done) return;
+    done = true;
+    renameSessionById(id, editor.value).then(() => renderSessionMenu());
+  };
+  const cancel = () => {
+    if (done) return;
+    done = true;
+    renderSessionMenu();
+  };
+  editor.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.isComposing) { event.preventDefault(); commit(); }
+    else if (event.key === "Escape") { event.preventDefault(); cancel(); }
+  });
+  editor.addEventListener("blur", commit);
+  editor.addEventListener("click", (event) => event.stopPropagation());
+}
+
+$("#chat-sessions-button")?.addEventListener("click", (event) => {
+  event.stopPropagation();
+  chatMenuSessions($("#chat-sessions-menu")?.hidden);
+});
+$("#chat-new")?.addEventListener("click", newChatSession);
+document.addEventListener("click", (event) => {
+  const open = event.target.closest("[data-session]");
+  if (open) { switchSession(open.dataset.session); chatMenuSessions(false); return; }
+  const rename = event.target.closest("[data-session-rename]");
+  if (rename) { startSessionRename(rename.dataset.sessionRename, rename); return; }
+  const remove = event.target.closest("[data-session-remove]");
+  if (remove) { deleteSessionById(remove.dataset.sessionRemove); return; }
+  if (!event.target.closest("#chat-sessions")) chatMenuSessions(false);
+});
+$("#chat-export")?.addEventListener("click", async () => {
+  const result = await window.lane.chatExport().catch(() => null);
+  if (result?.saved) toast(`已导出 ${result.count} 个会话`);
+});
+$("#chat-import")?.addEventListener("click", async () => {
+  const result = await window.lane.chatImport().catch(() => null);
+  if (!result) { toast("导入失败", true); return; }
+  if (!result.read) {
+    if (result.error) toast(result.error, true);
+    return;
+  }
+  if (!confirm(`导入 ${result.sessions.length} 个会话？当前的全部会话记录将被替换。`)) return;
+  const store = await window.lane.chatStore({
+    op: "replace", sessions: result.sessions, activeId: String(result.activeId || "")
+  }).catch(() => null);
+  if (!store) { toast("导入失败", true); return; }
+  chatSessions = (store.sessions || []).map(normalizeSession);
+  activeSessionId = String(store.activeId || "");
+  if (!chatSessions.some((s) => s.id === activeSessionId)) activeSessionId = chatSessions[0]?.id || "";
+  session = chatSessions.find((s) => s.id === activeSessionId) || null;
+  renderTranscript();
+  renderSessionBar();
+  toast(`已导入 ${chatSessions.length} 个会话`);
+});
 
 function chatModelList() {
   return (state.snapshot?.models || []).filter((model) => model && model.id);
@@ -74,7 +302,7 @@ export function renderChatModels() {
   if (send) send.disabled = !models.length || chatBusy;
   if (!models.length) {
     const log = $("#chat-log");
-    if (log && !chatHistory.length) {
+    if (log && (!session || !getVisiblePath(session).length)) {
       chatResetEmpty("先到「模型」页启用一个模型。");
     }
   }
@@ -94,6 +322,7 @@ export async function loadChatPrefs() {
   try { chatMcpServers = (await window.lane.mcpList())?.servers || []; } catch { chatMcpServers = []; }
   renderChatMcp();
   renderChatEffort();
+  loadChatSessions();
 }
 
 function renderChatMcp() {
@@ -297,7 +526,7 @@ function chatAtBottom() {
   return window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 160;
 }
 
-function chatBubble(role, text = "") {
+function chatBubble(role, text = "", { record = null } = {}) {
   const log = $("#chat-log");
   if (!log) return null;
   const empty = log.querySelector(".chat-empty");
@@ -305,15 +534,18 @@ function chatBubble(role, text = "") {
   const follow = chatAtBottom();
   const node = document.createElement("div");
   node.className = `chat-msg ${role}`;
+  if (record?.id) node.dataset.msgId = record.id;
   const body = document.createElement("div");
   body.className = "chat-text";
   body.textContent = text;
   node.append(body);
-  // An assistant turn carries two quiet actions: copy the whole answer, and
-  // ask again. They appear on hover so a long transcript stays readable.
+  // An assistant turn carries three quiet actions: copy the whole answer, ask
+  // again as a new branch, and continue this one. A user turn can be edited —
+  // the edit becomes a new branch and is answered again. They appear on hover
+  // so a long transcript stays readable.
+  const actions = document.createElement("div");
+  actions.className = "chat-actions";
   if (role === "assistant") {
-    const actions = document.createElement("div");
-    actions.className = "chat-actions";
     const copy = document.createElement("button");
     copy.type = "button";
     copy.className = "chat-action";
@@ -332,8 +564,15 @@ function chatBubble(role, text = "") {
     more.dataset.chatAction = "continue";
     more.textContent = "继续";
     actions.append(copy, retry, more);
-    node.append(actions);
+  } else {
+    const edit = document.createElement("button");
+    edit.type = "button";
+    edit.className = "chat-action";
+    edit.dataset.chatAction = "edit";
+    edit.textContent = "编辑";
+    actions.append(edit);
   }
+  node.append(actions);
   log.append(node);
   if (follow) chatScroll(true);
   chatUpdateToBottom();
@@ -460,16 +699,24 @@ export function chatSetBusy(busy) {
   renderChatMcp();
 }
 
-// Trimming is never silent: an answer that suddenly cannot resolve "it" or
-// "the one above" is confusing unless the user knows the early turns went.
-function chatTrimHistory({ notify = false } = {}) {
+// Windowing applies only to what a request carries, never to the tree: the
+// oldest pairs drop first, then whole pairs until the carried context fits.
+// Nothing on screen is lost, so this is silent — the old toast guarded a
+// visible history that the tree now keeps intact.
+function chatTrimmed(rows, extra = "") {
   const turns = Math.max(1, Number(chatPrefs?.historyTurns || CHAT_DEFAULT_HISTORY_TURNS));
   const limit = turns * 2;
-  if (chatHistory.length <= limit) return 0;
-  const dropped = Math.ceil((chatHistory.length - limit) / 2);
-  chatHistory = chatHistory.slice(-limit);
-  if (notify) toast(`已丢弃最早的 ${dropped} 轮对话，只保留最近 ${turns} 轮`);
-  return dropped;
+  let hist = rows;
+  if (hist.length > limit) hist = hist.slice(-limit);
+  const chars = (list) => list.reduce((sum, row) => sum + chatContentTokens(row.content), 0);
+  while (hist.length >= 2 && chars(hist) + chatContentTokens(extra) > CHAT_CONTEXT_TOKEN_CEILING) {
+    hist = hist.slice(2);
+  }
+  return hist;
+}
+
+function toHistoryMessage(record) {
+  return { role: record.role, content: record.content };
 }
 
 // A message's content is a string for a plain question and a parts array when
@@ -481,15 +728,10 @@ function chatContentTokens(content) {
   return content.reduce((sum, part) => sum + (part?.type === "text" ? chatRoughTokens(part.text) : 0), 0);
 }
 
-function chatBuildMessages(content) {
-  chatTrimHistory();
-  let hist = chatHistory.slice();
-  // Token guard on top of the turn guard: drop the oldest pairs until the
-  // carried context fits, so a few huge turns cannot fill the window either.
-  const chars = (rows) => rows.reduce((sum, row) => sum + chatContentTokens(row.content), 0);
-  while (hist.length >= 2 && chars(hist) + chatContentTokens(content) > CHAT_CONTEXT_TOKEN_CEILING) {
-    hist = hist.slice(2);
-  }
+function chatBuildMessages(path, content) {
+  // The visible path is both the transcript and the request context: drop the
+  // oldest pairs (windowing), then the new question rides at the end.
+  const hist = chatTrimmed(path.map(toHistoryMessage), content);
   return [...hist, { role: "user", content }];
 }
 
@@ -648,19 +890,32 @@ async function sendChat() {
   input.value = "";
   input.style.height = "";
 
-  // The bubble shows what was attached, so the transcript records it.
-  const attached = chatAttachmentNames();
-  chatBubble("user", attached ? `${text || "（见附件）"}\n\n附件：${attached}` : text);
-  const answer = chatBubble("assistant", "");
-  if (answer) answer.classList.add("streaming");
-  // The content is a string for a plain question and a parts array when files
-  // ride along; both are ordinary message content to the gateway.
+  // The turn joins the session tree: the question hangs off the last visible
+  // node, its answer under it. The bubble shows what was attached, so the
+  // transcript records it.
+  const s = ensureSession();
+  const path = getVisiblePath(s);
+  const lastNode = path[path.length - 1] || null;
   const content = chatAttachContent(text);
-  const messages = chatBuildMessages(content);
+  const messages = chatBuildMessages(path, content);
+  const attached = chatAttachmentNames();
+  const display = attached ? `${text || "（见附件）"}\n\n附件：${attached}` : text;
+  const [userRecord] = appendBranch(s, lastNode?.id ?? null, [{ role: "user", content: display }]);
+  const [answerRecord] = appendBranch(s, userRecord.id, [{ role: "assistant", content: "" }]);
+  chatBubble("user", display, { record: userRecord });
+  const answer = chatBubble("assistant", "", { record: answerRecord });
+  if (answer) answer.classList.add("streaming");
   // Attachments belong to this turn only.
-  const sentNames = attached;
   chatAttachments = [];
   renderChatAttachments();
+  await runStreamingTurn({ model, messages, answer, record: answerRecord });
+}
+
+// The streaming machinery one answer goes through: deltas in, two-layer
+// paint, budgets enforced in the main process, the tree record and the store
+// updated once at the end. A send, a regenerate and an edited question all
+// land here — `record` is the assistant node they fill.
+async function runStreamingTurn({ model, messages, answer, record }) {
   const id = `c${Date.now()}${Math.floor(Math.random() * 1000)}`;
   chatCurrentId = id;
   chatSetBusy(true);
@@ -714,18 +969,19 @@ async function sendChat() {
         else if (result.stopped === "tokens") chatNote(answer, `已达本次提问的 token 预算${wrapped}`);
         else if (result.stopped === "time") chatNote(answer, `已达本次提问的耗时上限${wrapped}`);
         chatMetaLine(answer, result.meta);
+        answer.dataset.chatRaw = final;
       }
-      // Only a successful turn becomes context; keep the final text only.
-      chatHistory.push({ role: "user", content: sentNames ? `${text || "（见附件）"}\n\n附件：${sentNames}` : text }, { role: "assistant", content: final });
-      chatTrimHistory({ notify: true });
-      // The raw answer rides on the bubble: a "重新回答" has to match the turn
-      // it replaces against what was STORED, not against the rendered DOM
-      // text — markdown rendering changes the string, so the old comparison
-      // almost never matched and every retry stacked a duplicate turn.
-      if (answer) answer.dataset.chatRaw = final;
+      if (record) {
+        record.content = final;
+        if (reasoned) record.reasoning = reasoned;
+        touchSession(session);
+        persistSession();
+      }
+      autoTitleMaybe(model);
     } else if (!result?.cancelled) {
       if (answer) { answer.textContent = result?.error || "请求失败"; answer.classList.add("error"); answer.classList.remove("streaming"); }
       toast(result?.error || "请求失败", true);
+      dropTurn(record);
     } else {
       // A stopped turn keeps whatever it managed to say: the user pressed
       // stop, not delete, and asking "continue" next needs that text as
@@ -735,15 +991,21 @@ async function sendChat() {
         answer.classList.remove("streaming", "reasoning");
         if (!partial) answer.textContent = "已停止";
       }
-      if (partial) {
-        chatHistory.push({ role: "user", content: text }, { role: "assistant", content: partial });
-        chatTrimHistory({ notify: true });
-        if (answer) answer.dataset.chatRaw = partial;
+      if (record) {
+        if (partial) {
+          record.content = partial;
+          if (reasoned) record.reasoning = reasoned;
+          if (answer) answer.dataset.chatRaw = partial;
+        } else {
+          dropTurn(record);
+        }
+        persistSession();
       }
     }
   } catch (error) {
     if (answer) { answer.textContent = error.message || "请求失败"; answer.classList.add("error"); answer.classList.remove("streaming"); }
     toast(error.message || "请求失败", true);
+    dropTurn(record);
   } finally {
     off?.();
     chatCurrentId = "";
@@ -763,6 +1025,41 @@ async function sendChat() {
       else sendChat();
     }
   }
+}
+
+// A turn that produced nothing usable leaves the tree again — an empty
+// assistant record would ride into the next request's context. The failed
+// question's own record goes with it: the pinned contract is that a failed
+// turn is not carried into context, and the error bubble on screen (plus the
+// toast) is what the user keeps.
+function dropTurn(record) {
+  if (!session || !record) return;
+  const question = getMessage(session, record.parentId);
+  session.messages = session.messages.filter((msg) => msg !== record && msg !== question);
+  if (session.rootMessageId === record.id || session.rootMessageId === question?.id) {
+    session.rootMessageId = session.messages.find((msg) => msg.parentId === null)?.id ?? null;
+  }
+  touchSession(session);
+}
+
+// An automatic title, once per conversation: the first completed pair is the
+// brief. A manual rename sets titleManual and silences this for good, and a
+// title that lands after a switch is dropped — it belongs to that session.
+function autoTitleMaybe(model) {
+  const s = session;
+  if (!s || s.title || s.titleManual) return;
+  const path = getVisiblePath(s);
+  if (path.length !== 2) return;
+  const messages = path.slice(0, 2).map(toHistoryMessage);
+  const sessionId = s.id;
+  window.lane.chatTitle({ model, messages }).then((result) => {
+    if (!result?.title) return;
+    if (!session || session.id !== sessionId) return;
+    if (session.title || session.titleManual) return;
+    session.title = result.title;
+    persistSession();
+    renderSessionBar();
+  }).catch(() => {});
 }
 
 // What the turn cost, under the answer: the model, the tokens this question
@@ -792,15 +1089,77 @@ function chatNote(anchor, text) {
   anchor.parentElement?.appendChild(note);
 }
 
-// Copy and retry, delegated: the transcript is rebuilt as answers stream.
+// Rebuild the transcript from the active session's visible path — a session
+// switch, a branch switch, a load or a clear all land here. Streaming mutates
+// nodes in place and never takes this road.
+function renderTranscript() {
+  const log = $("#chat-log");
+  if (!log) return;
+  chatClearLog();
+  const path = session ? getVisiblePath(session) : [];
+  if (!path.length) {
+    log.append(chatEmptyNode());
+    renderChatModels();
+    chatUpdateToBottom();
+    return;
+  }
+  const versions = buildVersions(session);
+  for (const msg of path) renderMessageNode(msg, versions);
+  renderChatModels();
+  chatUpdateToBottom();
+}
+
+function renderMessageNode(msg, versions) {
+  const body = chatBubble(msg.role, msg.role === "user" ? String(msg.content || "") : "", { record: msg });
+  if (!body) return;
+  if (msg.role === "assistant") {
+    if (msg.reasoning) chatReasoningPaint(body, msg.reasoning);
+    chatPaint(body, String(msg.content || ""), true);
+    body.dataset.chatRaw = String(msg.content || "");
+  }
+  const switcher = branchSwitcher(versions, msg.id);
+  if (switcher) body.parentElement.append(switcher);
+}
+
+// ‹ i / n › under a message that carries sibling versions. The arrows walk
+// the recorded ids; the walk lands on the branch's own continuation because
+// every message remembers its own selected child.
+function branchSwitcher(versions, msgId) {
+  const entry = versions?.get(msgId);
+  if (!entry) return null;
+  const row = document.createElement("div");
+  row.className = "chat-branch";
+  row.dataset.branchFor = msgId;
+  const prev = document.createElement("button");
+  prev.type = "button";
+  prev.className = "chat-action";
+  prev.textContent = "‹";
+  prev.dataset.branchStep = "-1";
+  prev.disabled = entry.index === 0;
+  prev.setAttribute("aria-label", "上一版本");
+  const label = document.createElement("span");
+  label.className = "chat-branch-label";
+  label.textContent = `${entry.index + 1} / ${entry.ids.length}`;
+  const next = document.createElement("button");
+  next.type = "button";
+  next.className = "chat-action";
+  next.textContent = "›";
+  next.dataset.branchStep = "1";
+  next.disabled = entry.index === entry.ids.length - 1;
+  next.setAttribute("aria-label", "下一版本");
+  row.append(prev, label, next);
+  return row;
+}
+
+// Copy / retry / continue / edit, delegated: the transcript is rebuilt as
+// answers stream and on every branch switch.
 document.addEventListener("click", (event) => {
   const action = event.target.closest("[data-chat-action]");
   if (!action) return;
-  const message = action.closest(".chat-msg.assistant");
+  const message = action.closest(".chat-msg");
   const body = message?.querySelector(".chat-text");
-  if (!body) return;
-  if (action.dataset.chatAction === "copy") {
-    navigator.clipboard.writeText(body.textContent || "").then(() => {
+  if (action.dataset.chatAction === "copy" && message?.classList.contains("assistant")) {
+    navigator.clipboard.writeText(body?.dataset.chatRaw ?? body?.textContent ?? "").then(() => {
       action.textContent = "已复制";
       setTimeout(() => { action.textContent = "复制"; }, 1600);
     }).catch(() => toast("复制失败", true));
@@ -818,26 +1177,120 @@ document.addEventListener("click", (event) => {
     return;
   }
   if (action.dataset.chatAction === "retry") {
-    // Ask the same question again: the turn's own prompt is the user message
-    // right before it.
-    const previous = message.previousElementSibling;
-    const prompt = previous?.classList.contains("chat-msg")
-      ? (previous.querySelector(".chat-text")?.textContent || "").trim()
-      : "";
-    if (!prompt) { toast("找不到这条回答对应的问题", true); return; }
-    // Drop the turn being replaced so the retry does not read as a follow-up.
-    // The match is against the raw answer stamped on this bubble when the
-    // turn completed — comparing rendered text never matched.
-    if (chatHistory.length >= 2 && body.dataset.chatRaw !== undefined
-      && chatHistory[chatHistory.length - 1].content === body.dataset.chatRaw) {
-      chatHistory = chatHistory.slice(0, -2);
-    }
-    const input = $("#chat-input");
-    if (input) { input.value = prompt; input.dispatchEvent(new Event("input")); }
-    sendChat();
+    if (chatBusy || !session) return;
+    const answerRecord = message?.dataset.msgId ? getMessage(session, message.dataset.msgId) : null;
+    const question = answerRecord ? getMessage(session, answerRecord.parentId) : null;
+    if (!question) { toast("找不到这条回答对应的问题", true); return; }
+    void body;
+    regenerateReply(question);
+    return;
+  }
+  if (action.dataset.chatAction === "edit") {
+    if (chatBusy || !session) return;
+    const record = message?.dataset.msgId ? getMessage(session, message.dataset.msgId) : null;
+    if (!record || record.role !== "user") return;
+    startEditMessage(message, record);
     return;
   }
 });
+
+// A branch switch flips the parent's recorded selection and rebuilds — the
+// visible path is the transcript and the request context, in one move.
+document.addEventListener("click", (event) => {
+  const step = event.target.closest("[data-branch-step]");
+  if (!step) return;
+  if (chatBusy || !session) return;
+  const id = step.closest("[data-branch-for]")?.dataset.branchFor;
+  if (!id) return;
+  const entry = buildVersions(session).get(id);
+  if (!entry) return;
+  const target = entry.ids[entry.index + Number(step.dataset.branchStep)];
+  if (!target) return;
+  selectVersion(session, target);
+  persistSession();
+  renderTranscript();
+});
+
+// Editing a sent question: the new text becomes a sibling question under the
+// same parent and is answered again; the original turn stays switchable.
+// An attached turn's edits resend text only — the attachment bytes belonged
+// to the original turn and are gone.
+function startEditMessage(message, record) {
+  const body = message.querySelector(".chat-text");
+  if (!body || message.querySelector(".chat-edit")) return;
+  const original = String(record.content || "");
+  const editor = document.createElement("div");
+  editor.className = "chat-edit";
+  const area = document.createElement("textarea");
+  area.value = original;
+  area.rows = Math.min(10, Math.max(2, original.split("\n").length));
+  const row = document.createElement("div");
+  row.className = "chat-edit-row";
+  const save = document.createElement("button");
+  save.type = "button";
+  save.className = "chat-action";
+  save.textContent = "保存并重新回答";
+  const cancel = document.createElement("button");
+  cancel.type = "button";
+  cancel.className = "chat-action";
+  cancel.textContent = "取消";
+  row.append(save, cancel);
+  editor.append(area, row);
+  body.replaceWith(editor);
+  area.focus();
+  area.setSelectionRange(area.value.length, area.value.length);
+  let done = false;
+  const close = () => {
+    if (done) return;
+    done = true;
+    editor.replaceWith(body);
+  };
+  cancel.addEventListener("click", close);
+  save.addEventListener("click", () => {
+    const text = area.value.trim();
+    if (!text || text === original) { close(); return; }
+    done = true;
+    finishEdit(record, text);
+  });
+  area.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); save.click(); }
+    else if (event.key === "Escape") { event.preventDefault(); close(); }
+  });
+}
+
+async function finishEdit(record, text) {
+  const model = chatSelectedModel;
+  if (!model) { toast("先在「模型」页启用一个模型", true); renderTranscript(); return; }
+  const path = getVisiblePath(session);
+  const idx = path.findIndex((msg) => msg.id === record.id);
+  if (idx < 0) { renderTranscript(); return; }
+  const parent = idx > 0 ? path[idx - 1].id : null;
+  const messages = chatBuildMessages(path.slice(0, idx), text);
+  const [questionRecord] = appendBranch(session, parent, [{ role: "user", content: text }]);
+  const [answerRecord] = appendBranch(session, questionRecord.id, [{ role: "assistant", content: "" }]);
+  renderTranscript();
+  const answer = $(`#chat-log [data-msg-id="${answerRecord.id}"] .chat-text`);
+  if (answer) answer.classList.add("streaming");
+  await runStreamingTurn({ model, messages, answer, record: answerRecord });
+}
+
+// Ask the same question again: the new answer becomes a sibling of the old
+// one — the old branch stays switchable — and the visible path moves to it.
+// An attached turn's retry resends text only; the attachment bytes belonged
+// to the original turn and are gone.
+async function regenerateReply(question) {
+  const model = chatSelectedModel;
+  if (!model) { toast("先在「模型」页启用一个模型", true); return; }
+  const path = getVisiblePath(session);
+  const qIdx = path.findIndex((msg) => msg.id === question.id);
+  if (qIdx < 0) { toast("找不到这条回答对应的问题", true); return; }
+  const messages = chatBuildMessages(path.slice(0, qIdx), question.content);
+  const [answerRecord] = appendBranch(session, question.id, [{ role: "assistant", content: "" }]);
+  renderTranscript();
+  const answer = $(`#chat-log [data-msg-id="${answerRecord.id}"] .chat-text`);
+  if (answer) answer.classList.add("streaming");
+  await runStreamingTurn({ model, messages, answer, record: answerRecord });
+}
 
 $("#chat-to-bottom")?.addEventListener("click", () => {
   window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "smooth" });
@@ -912,7 +1365,12 @@ $("#chat-stop")?.addEventListener("click", () => {
   if (chatCurrentId) window.lane.consoleCancel(chatCurrentId);
 });
 $("#chat-clear")?.addEventListener("click", () => {
-  chatHistory = [];
+  if (session && getVisiblePath(session).length) {
+    if (!confirm("清空当前会话的全部消息？会话本身保留在列表里。")) return;
+    session.messages = [];
+    session.rootMessageId = null;
+    persistSession();
+  }
   chatClearLog();
   const log = $("#chat-log");
   if (log) log.append(chatEmptyNode());

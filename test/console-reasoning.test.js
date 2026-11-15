@@ -29,7 +29,9 @@ const CSS = read("desktop/styles.css");
 
 test("the reasoning level is a stored preference with a safe default", () => {
   assert.equal(DEFAULTS.effort, "", "automatic by default: send nothing");
-  assert.deepEqual(EFFORTS, ["", "none", "low", "medium", "high"]);
+  assert.deepEqual(EFFORTS, ["", "none", "minimal", "low", "medium", "high", "xhigh", "max"],
+    "every level the slider can offer must persist");
+  assert.equal(normalizePrefs({ effort: "xhigh" }).effort, "xhigh", "a slider level survives the store");
   assert.equal(normalizePrefs({ effort: "none" }).effort, "none");
   assert.equal(normalizePrefs({ effort: "bogus" }).effort, "", "an unknown level falls back to automatic");
 });

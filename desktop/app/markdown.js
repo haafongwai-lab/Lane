@@ -3,7 +3,66 @@
  * text run becomes a node directly. The shapes and spacing follow DSH's
  * markdown surface: real h1-h6 sizes, 16px block gaps, a header'd code card,
  * tables, and task lists. A model writing markup only ever produces text.
+ *
+ * Math is the one exception, by library rather than by model: $...$ and
+ * $$...$$ segments become placeholders that KaTeX (vendored, its own output)
+ * typesets. TeX inside `code` spans and fenced blocks is never touched.
  */
+
+// KaTeX is loaded once, on first math anywhere, and every placeholder left on
+// the page is then typeset. Until it lands (or if it fails) the raw TeX shows,
+// so a slow first load degrades to text, never to nothing.
+let katex = null;
+let katexStarted = false;
+
+function katexReady() {
+  if (katexStarted) return;
+  katexStarted = true;
+  import("../../../vendor/katex/katex.mjs")
+    .then((mod) => {
+      katex = mod.default ?? mod;
+      upgradeMath();
+    })
+    .catch(() => { katexStarted = false; });
+}
+
+function upgradeMath() {
+  if (!katex) return;
+  for (const host of document.querySelectorAll(".chat-math[data-math]")) {
+    const tex = host.dataset.math;
+    try {
+      host.innerHTML = katex.renderToString(tex, {
+        throwOnError: false,
+        displayMode: host.dataset.mathMode === "block"
+      });
+    } catch {
+      // renderToString with throwOnError:false still throws on truly broken
+      // input in some paths; the raw TeX stays, which is honest.
+    }
+    host.removeAttribute("data-math");
+  }
+}
+
+function chatMathHost(tex, block) {
+  const host = document.createElement(block ? "div" : "span");
+  host.className = block ? "chat-math block" : "chat-math";
+  host.dataset.math = tex;
+  host.dataset.mathMode = block ? "block" : "inline";
+  host.textContent = tex;
+  katexReady();
+  upgradeMath();
+  return host;
+}
+
+// Inline math: the opening $ must be followed by a non-space, and the closing
+// one must not follow a space — "$5 和 $10" is prose about prices, not TeX.
+export function chatMathInline(tex) {
+  return chatMathHost(tex, false);
+}
+
+export function chatMathBlock(tex) {
+  return chatMathHost(tex, true);
+}
 
 // A small, safe Markdown renderer: no HTML from the model is trusted; every
 // text run becomes a node directly. The shapes and spacing follow DSH's
@@ -11,7 +70,7 @@
 // tables, and task lists. A model writing markup only ever produces text.
 export function chatInline(text) {
   const frag = document.createDocumentFragment();
-  const pattern = /(`[^`]+`)|(\*\*[^*]+\*\*)|(\*[^*]+\*)|(~~[^~]+~~)|(\[[^\]]+\]\((https?:\/\/[^\s)]+)\))/g;
+  const pattern = /(`[^`]+`)|(\$\$[^$][^$\n]*\$\$)|(\$[^\s$](?:[^$\n]*[^\s$])?\$)|(\*\*[^*]+\*\*)|(\*[^*]+\*)|(~~[^~]+~~)|(\[[^\]]+\]\((https?:\/\/[^\s)]+)\))/g;
   let last = 0;
   let m;
   const push = (str) => { if (str) frag.append(document.createTextNode(str)); };
@@ -22,23 +81,27 @@ export function chatInline(text) {
       c.textContent = m[1].slice(1, -1);
       frag.append(c);
     } else if (m[2]) {
-      const b = document.createElement("strong");
-      b.append(chatInline(m[2].slice(2, -2)));
-      frag.append(b);
+      frag.append(chatMathHost(m[2].slice(2, -2), true));
     } else if (m[3]) {
-      const it = document.createElement("em");
-      it.append(chatInline(m[3].slice(1, -1)));
-      frag.append(it);
+      frag.append(chatMathHost(m[3].slice(1, -1), false));
     } else if (m[4]) {
-      const s = document.createElement("s");
-      s.append(chatInline(m[4].slice(2, -2)));
-      frag.append(s);
+      const b = document.createElement("strong");
+      b.append(chatInline(m[4].slice(2, -2)));
+      frag.append(b);
     } else if (m[5]) {
-      const at = m[5].indexOf("](");
+      const it = document.createElement("em");
+      it.append(chatInline(m[5].slice(1, -1)));
+      frag.append(it);
+    } else if (m[6]) {
+      const s = document.createElement("s");
+      s.append(chatInline(m[6].slice(2, -2)));
+      frag.append(s);
+    } else if (m[7]) {
+      const at = m[7].indexOf("](");
       const a = document.createElement("a");
       a.className = "chat-link";
-      a.dataset.url = m[5].slice(at + 2, -1);
-      a.textContent = m[5].slice(1, at);
+      a.dataset.url = m[7].slice(at + 2, -1);
+      a.textContent = m[7].slice(1, at);
       a.href = "#";
       frag.append(a);
     }
@@ -183,7 +246,7 @@ export function renderMarkdown(src) {
   const lines = String(src || "").replace(/\r\n/g, "\n").replace(/\n{3,}/g, "\n\n").split("\n");
   const isBlock = (ln) => /^\s*```/.test(ln) || /^#{1,6}\s+/.test(ln) ||
     /^\s*([-*+]|\d+[.)])\s+/.test(ln) || /^>\s?/.test(ln) ||
-    /^\s*(---|\*\*\*|___)\s*$/.test(ln) || /^\s*\|/.test(ln);
+    /^\s*(---|\*\*\*|___)\s*$/.test(ln) || /^\s*\|/.test(ln) || /^\s*\$\$/.test(ln);
   let i = 0;
   while (i < lines.length) {
     const line = lines[i];
@@ -196,6 +259,28 @@ export function renderMarkdown(src) {
       while (i < lines.length && !/^\s*```/.test(lines[i])) { buf.push(lines[i]); i += 1; }
       i += 1;
       root.append(chatCodeCard(fence[1] || "", buf.join("\n")));
+      continue;
+    }
+
+    // $$ ... $$ — display math, on one line or spanning several. TeX inside a
+    // fenced block never reaches here: the fence path consumed it already.
+    if (/^\s*\$\$/.test(line)) {
+      const first = line.replace(/^\s*\$\$/, "");
+      const close = first.indexOf("$$");
+      if (close >= 0) {
+        root.append(chatMathBlock(first.slice(0, close)));
+        i += 1;
+        continue;
+      }
+      const buf = [first];
+      i += 1;
+      while (i < lines.length) {
+        const end = lines[i].indexOf("$$");
+        if (end >= 0) { buf.push(lines[i].slice(0, end)); i += 1; break; }
+        buf.push(lines[i]);
+        i += 1;
+      }
+      root.append(chatMathBlock(buf.join("\n").trim()));
       continue;
     }
 

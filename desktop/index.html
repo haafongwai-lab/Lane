@@ -6,6 +6,7 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'">
   <title>Lane</title>
   <script src="theme.js"></script>
+  <link rel="stylesheet" href="../vendor/katex/katex.min.css">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -51,6 +52,19 @@
       <section class="view" id="view-chat">
         <div class="chat-shell">
           <div class="chat-topbar">
+            <div class="chat-sessions" id="chat-sessions">
+              <button type="button" class="chat-session-trigger" id="chat-sessions-button" aria-haspopup="true" aria-expanded="false">
+                <span id="chat-session-label">新对话</span>
+              </button>
+              <button type="button" class="ghost chat-new" id="chat-new">新对话</button>
+              <div class="chat-sessions-menu" id="chat-sessions-menu" hidden>
+                <div class="chat-sessions-groups" id="chat-sessions-groups"></div>
+                <div class="chat-sessions-footer">
+                  <button type="button" class="chat-action" id="chat-export">导出历史</button>
+                  <button type="button" class="chat-action" id="chat-import">导入历史</button>
+                </div>
+              </div>
+            </div>
             <div class="chat-mcp" id="chat-mcp">
               <button type="button" class="chat-mcp-trigger" id="chat-mcp-button" aria-haspopup="true" aria-expanded="false">
                 <span>工具</span>
