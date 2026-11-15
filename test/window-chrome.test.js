@@ -75,6 +75,17 @@ test("maximise is done by hand so it cannot overrun the desktop", () => {
   assert.equal(/window\.maximize\(\)/.test(MAIN), false, "no system maximise");
 });
 
+test("a maximised window is not resizable from its edges", () => {
+  // The hand maximise only sizes the window to the work area, so the
+  // thickFrame's invisible resize border stayed live on every edge — dragging
+  // at the top screen edge resized a "maximised" window. Resizability now
+  // tracks the maximised state, whichever route maximised it.
+  assert.match(MAIN, /function maximizeToWorkArea\(\)[\s\S]*?window\.setResizable\(false\)/);
+  assert.match(MAIN, /function restoreFromMaximize\(\)[\s\S]*?window\.setResizable\(true\)/);
+  assert.match(MAIN, /window\.on\("maximize", \(\) => \{ winMaximized = true; window\.setResizable\(false\); \}\)/);
+  assert.match(MAIN, /window\.on\("unmaximize", \(\) => \{ winMaximized = false; window\.setResizable\(true\); \}\)/);
+});
+
 test("the maximise glyph reflects the state", () => {
   assert.match(CSS, /\[data-maximized\] \.titlebar-btn \.icon-restore \{ display: block; \}/);
   assert.match(CSS, /\[data-maximized\] \.titlebar-btn \.icon-max \{ display: none; \}/);

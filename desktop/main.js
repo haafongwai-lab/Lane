@@ -417,9 +417,11 @@ function createWindow() {
   // no longer land the window eight pixels past every edge.
   if (process.platform === "win32") window.setMaximizable(false);
   // Keep the tracked state honest if the window is still maximised by some
-  // other route (a shell shortcut): the glyph follows the window.
-  window.on("maximize", () => { winMaximized = true; });
-  window.on("unmaximize", () => { winMaximized = false; });
+  // other route (a shell shortcut): the glyph follows the window, and
+  // resizability follows it too — a maximised window must not be resizable
+  // from its edges, whichever route maximised it.
+  window.on("maximize", () => { winMaximized = true; window.setResizable(false); });
+  window.on("unmaximize", () => { winMaximized = false; window.setResizable(true); });
   const sameRenderer = (value) => {
     try {
       const parsed = new URL(value);
@@ -1307,12 +1309,18 @@ function maximizeToWorkArea() {
   const display = screen.getDisplayMatching(from);
   window.setBounds(display.workArea);
   winMaximized = true;
+  // The window is only sized to the work area, not OS-maximised, so the
+  // thickFrame's invisible resize border stays live on every edge — dragging
+  // at the top screen edge resized a "maximised" window. Resizability tracks
+  // the state from here on; the restore hands it back.
+  window.setResizable(false);
   return true;
 }
 
 /** Put the window back where it was before the last maximise. */
 function restoreFromMaximize() {
   if (!window) return false;
+  window.setResizable(true);
   if (winRestoreBounds) window.setBounds(winRestoreBounds);
   winMaximized = false;
   return false;
