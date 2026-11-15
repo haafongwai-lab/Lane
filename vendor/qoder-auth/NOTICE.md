@@ -1,11 +1,11 @@
 # Vendored Qoder auth plugin
 
 index.mjs, opencode.mjs and README.md in this directory are a copy of
-`@magpie-community/opencode-qoder-auth@0.2.65`, as published on npm.
-SHA-256: `8F56CF8F3CBD702FFF7162AD54F7B61FE2A8E5EB298A392D4234398797F4CF6B`.
+`@magpie-community/opencode-qoder-auth@0.2.68`, as published on npm.
+SHA-256: `73ED46496961CD9C9D11954105D5E492C4D9F646C22C1CA5C45EFF379E76B64E`.
 
 - Upstream source: <https://github.com/magpie-community/plugins/tree/main/packages/qoder>
-- Version: `0.2.65`
+- Version: `0.2.68`
 - License: MIT. The package ships `LICENSE-CLIProxyAPI`, copied here as
   `LICENSE` (Copyright (c) 2025-2005.9 Luis Pater; 2025.9-present
   Router-For.ME).

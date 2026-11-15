@@ -7,6 +7,8 @@ api-sg-central.trae.ai
 api-us-east.trae.ai
 api.trae.cn
 api3.qoder.sh
+console.enterprise.trae.ai
+console.enterprise.trae.cn
 copilot.tencent.com
 coresg-normal.trae.ai
 coreva-normal.trae.ai

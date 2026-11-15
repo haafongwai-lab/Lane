@@ -33,24 +33,24 @@ test("an older backup is the one restored", async (t) => {
   const { root, env } = await scratch(t);
   const key = "trae-auth";
   const base = path.join(root, "plugins");
-  await seedCopy(path.join(base, key), "0.2.34");
-  await seedCopy(path.join(base, ".backup", key), "0.2.33");
+  await seedCopy(path.join(base, key), "0.2.39");
+  await seedCopy(path.join(base, ".backup", key), "0.2.38");
 
   const info = await rollbackPlugin(key, env);
   assert.equal(info.installed, true, "an external copy is live again");
-  assert.equal(info.version, "0.2.33", "the older backup was restored");
+  assert.equal(info.version, "0.2.38", "the older backup was restored");
 });
 
 test("a backup of the same version is dropped, not restored", async (t) => {
   const { root, env } = await scratch(t);
   const key = "trae-auth";
   const base = path.join(root, "plugins");
-  await seedCopy(path.join(base, key), "0.2.34");
-  await seedCopy(path.join(base, ".backup", key), "0.2.34");
+  await seedCopy(path.join(base, key), "0.2.39");
+  await seedCopy(path.join(base, ".backup", key), "0.2.39");
 
   const info = await rollbackPlugin(key, env);
   assert.equal(info.installed, false, "falls back to the built-in copy");
-  assert.equal(info.version, "0.2.33", "the shipped version, which is older than what was installed");
+  assert.equal(info.version, "0.2.38", "the shipped version, which is older than what was installed");
 
   // The unhelpful backup is gone, so a later rollback is still a real one.
   const leftover = await fs.readdir(path.join(base, ".backup")).catch(() => []);
@@ -61,8 +61,8 @@ test("a newer backup (a bad state) is also dropped", async (t) => {
   const { root, env } = await scratch(t);
   const key = "trae-auth";
   const base = path.join(root, "plugins");
-  await seedCopy(path.join(base, key), "0.2.33");
-  await seedCopy(path.join(base, ".backup", key), "0.2.34");
+  await seedCopy(path.join(base, key), "0.2.37");
+  await seedCopy(path.join(base, ".backup", key), "0.2.39");
 
   const info = await rollbackPlugin(key, env);
   assert.equal(info.installed, false, "no forward move is a rollback");

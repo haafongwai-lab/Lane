@@ -28,8 +28,8 @@ const TRAE = read(path.join(ROOT, "src/trae.js"));
 const PKG = JSON.parse(read(path.join(ROOT, "package.json")));
 const LOCK = JSON.parse(read(path.join(ROOT, "package-lock.json")));
 const INTEGRITY = "sha512-i3vnOmoxMg8Fk1LVhJ+jYLfTt83jmloTPJHkd6AzkfCVCkh/VbwM8w9yFr7IFHaSGJ2fwtcD5cAfMiPDXNmAjg==";
-const TRAE_INTEGRITY = "sha512-/qifTc/65BRpHqBNv0UwxM1AUBv01Ax9gQB5fyYd9FnSCtcTCSRzRlsCaogv/60GOXaazpEIDul1fIy31LqB/w==";
-const QODER_INTEGRITY = "sha512-US/0HFWypXGHlLbtdgLpzLsxYe6aHhIUxU7w/neB2icYPUC2+4vvbBkfRrCGqb56n1Hsq/QMjbA0CKYoOfMg5w==";
+const TRAE_INTEGRITY = "sha512-PCXkg2CljZblCoaMZfFKJoB0b2+I0+NRR3eTChzCZNvZFklOCbyAMh3hZaPJc0PauYUS9HslnB++EzImDKpe9w==";
+const QODER_INTEGRITY = "sha512-GnQQlqKQrK/ITLqpElz99UZxmoRWxdvVaavN4LxOVHs6QmsYHheBPtQYGr1oPBrT03xvgzhI6zmArpXI5CRjxQ==";
 
 /** Pull one file out of a gzip tarball without a tar dependency. */
 function untarOne(gz, wanted) {
@@ -77,7 +77,7 @@ test("the copy is traceable, and any local change is recorded", () => {
 
 test("the Trae copy is traceable, and any local change is recorded", () => {
   const copy = fs.readFileSync(path.join(TRAE_VENDOR, "index.mjs"));
-  const tgz = fs.readFileSync(path.join(ORIGINALS, "opencode-trae-auth-0.2.33.tgz"));
+  const tgz = fs.readFileSync(path.join(ORIGINALS, "opencode-trae-auth-0.2.38.tgz"));
   assert.equal(
     "sha512-" + crypto.createHash("sha512").update(tgz).digest("base64"),
     TRAE_INTEGRITY,
@@ -94,7 +94,7 @@ test("the Trae copy is traceable, and any local change is recorded", () => {
 
 test("the Qoder copy is traceable, and any local change is recorded", async () => {
   const copy = fs.readFileSync(path.join(QODER_VENDOR, "index.mjs"));
-  const tgz = fs.readFileSync(path.join(ORIGINALS, "opencode-qoder-auth-0.2.65.tgz"));
+  const tgz = fs.readFileSync(path.join(ORIGINALS, "opencode-qoder-auth-0.2.68.tgz"));
   assert.equal(
     "sha512-" + crypto.createHash("sha512").update(tgz).digest("base64"),
     QODER_INTEGRITY,
@@ -104,7 +104,7 @@ test("the Qoder copy is traceable, and any local change is recorded", async () =
   assert.ok(fromTarball, "package/index.mjs is in the Qoder tarball");
   assert.equal(sha256(copy), sha256(fromTarball), "the vendored Qoder copy is byte-identical");
   const notice = read(path.join(QODER_VENDOR, "NOTICE.md"));
-  assert.match(notice, /0\.2\.65/);
+  assert.match(notice, /0\.2\.68/);
   assert.match(notice, /Local modifications/);
   assert.match(notice, /None\./);
 });

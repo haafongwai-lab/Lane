@@ -23,6 +23,10 @@ export const KNOWN_PATHS = new Map([
   ["/api/ide/v1/batch_get_detail_param", "model catalogue (batch)"],
   ["/api/ide/v1/get_detail_param", "model catalogue"],
   ["/cloudide/api/v3/trae/oauth/ExchangeToken", "token exchange"],
+  // Enterprise (SaaS) consoles 0.2.38 reads an account's quota config from.
+  ["/trae/gtm/tob/api/v1/config/get_personal_quota", "enterprise console: personal quota"],
+  ["/trae/gtm/tob/api/v1/config/get_user_model_usage", "enterprise console: per-model usage"],
+  ["/trae/gtm/tob/api/v1/config/get_personal_core_data", "enterprise console: account core data"],
   // ---- WorkBuddy ----
   ["/v2/billing/meter/checkin-activity-status", "check-in status"],
   ["/v2/billing/meter/daily-checkin", "check-in claim"],

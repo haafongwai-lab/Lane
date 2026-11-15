@@ -29,8 +29,8 @@ notice and permission notice are shipped inside the built application because
 Lane uses a copy of `@magpie-community/opencode-trae-auth` for Trae CN and
 Trae Global sign-in, model discovery, usage and chat requests.
 
-- Version: `0.2.33`. `index.mjs` SHA-256:
-  `51869480EDF1AD07FDB021599873E6690D882FF281698D08914EE3000D19906C`
+- Version: `0.2.38`. `index.mjs` SHA-256:
+  `C1EF17D696462AB61B3D5B6330A85F103C49B31282AFA1A2EBFBA4D5FA232986`
 - License: MIT — see `vendor/trae-auth/LICENSE`
   (Copyright (c) 2026 magpie-community contributors)
 - Upstream: <https://github.com/magpie-community/plugins/tree/main/packages/trae>
@@ -44,8 +44,8 @@ Lane uses a copy of `@magpie-community/opencode-qoder-auth` for Qoder and
 Qoder CN sign-in, model discovery, usage, the daily check-in and chat
 requests.
 
-- Version: `0.2.65`. `index.mjs` SHA-256:
-  `8F56CF8F3CBD702FFF7162AD54F7B61FE2A8E5EB298A392D4234398797F4CF6B`
+- Version: `0.2.68`. `index.mjs` SHA-256:
+  `73ED46496961CD9C9D11954105D5E492C4D9F646C22C1CA5C45EFF379E76B64E`
 - License: MIT. The package ships `LICENSE-CLIProxyAPI`, kept at
   `vendor/qoder-auth/LICENSE` (Copyright (c) 2025-2005.9 Luis Pater;
   2025.9-present Router-For.ME)

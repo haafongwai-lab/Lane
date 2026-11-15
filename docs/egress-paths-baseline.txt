@@ -31,6 +31,9 @@
 /trae/api/v2/ug/checkin_credits/claim
 /trae/api/v2/ug/checkin_credits/status
 /trae/api/v3/oauth/ExchangeToken
+/trae/gtm/tob/api/v1/config/get_personal_core_data
+/trae/gtm/tob/api/v1/config/get_personal_quota
+/trae/gtm/tob/api/v1/config/get_user_model_usage
 /v2/billing/meter/checkin-activity-status
 /v2/billing/meter/daily-checkin
 /v2/plugin/accounts

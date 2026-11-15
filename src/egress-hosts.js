@@ -51,6 +51,10 @@ export const ALLOW_HOSTS = new Map([
   ["coreva-normal.trae.ai", "models (US)"],
   ["api-sg-central.trae.ai", "usage (SG)"],
   ["api-us-east.trae.ai", "usage (US)"],
+  // Enterprise (SaaS) consoles 0.2.38 reads an account's quota and usage
+  // config from: per-seat figures in yuan (CN) and dollars (SG/US).
+  ["console.enterprise.trae.cn", "enterprise console: personal quota, model usage, core data (CN)"],
+  ["console.enterprise.trae.ai", "enterprise console: personal quota, model usage, core data (SG/US)"],
   // ---- Trae sign-in callback ----
   ["127.0.0.1", "loopback callback for the browser sign-in"],
   ["localhost", "loopback callback for the browser sign-in"]

@@ -326,13 +326,13 @@ discovery, headers, and request fixes live in that one file; Lane imports it
 directly by path from `src/workbuddy.js` and `src/sanitize.js`.
 
 The Trae adapter uses a vendored copy of
-`@magpie-community/opencode-trae-auth` `0.2.33` (MIT), kept at
+`@magpie-community/opencode-trae-auth` `0.2.38` (MIT), kept at
 `vendor/trae-auth/`. Trae-specific sign-in, model discovery, usage and request
 handling live in that file; Lane imports it directly by path from
 `src/trae.js`.
 
 The Qoder adapter uses a vendored copy of
-`@magpie-community/opencode-qoder-auth` `0.2.65` (MIT), kept at
+`@magpie-community/opencode-qoder-auth` `0.2.68` (MIT), kept at
 `vendor/qoder-auth/`. Qoder-specific sign-in, model discovery, usage, the
 daily check-in and request handling live in that file; Lane imports it
 directly by path from `src/qoder.js`. Only the package's two Qoder factories
