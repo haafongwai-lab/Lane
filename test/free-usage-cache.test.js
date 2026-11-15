@@ -28,16 +28,38 @@ test("the per-account usage cache is keyed per account, not a single slot", () =
   assert.doesNotMatch(SOURCE, /let freeUsageCache = null/);
 });
 
-test("a billed account's entry is dropped; the others keep theirs", () => {
+test("a billed account's figure goes stale; the others keep theirs", () => {
   const invalidate = SOURCE.slice(
     SOURCE.indexOf("const invalidateUsage"),
-    SOURCE.indexOf("// Only the process that owns the gateway")
+    SOURCE.indexOf("const forgetUsage")
   );
-  assert.match(invalidate, /usageCache\.clear\(\)/);
-  // An id names one account: only its balance moved.
-  assert.match(invalidate, /if \(accountId\) freeUsageCache\.delete\(String\(accountId\)\)/);
-  // No id means every account changed (a check-in run over all of them).
-  assert.match(invalidate, /else freeUsageCache\.clear\(\)/);
+  // Stale, not dropped: the last known balance keeps the quota card and the
+  // account chip on screen while the revalidate runs behind the poll.
+  assert.match(invalidate, /for \(const entry of usageCache\.values\(\)\) entry\.ttl = 0/);
+  assert.match(invalidate, /freeUsageCache\.get\(String\(accountId\)\)/);
+  assert.match(invalidate, /for \(const entry of freeUsageCache\.values\(\)\) entry\.at = 0/);
+  assert.doesNotMatch(invalidate, /usageCache\.clear\(\)/,
+    "dropping the figure blanks the card behind a fresh read");
+  assert.doesNotMatch(invalidate, /freeUsageCache\.delete\(/);
+});
+
+test("the quota card's read never blocks its caller either", () => {
+  // Stale-while-revalidate, the same shape the per-account cache uses: a
+  // chat followed by a page visit used to wait seconds on a fresh billing
+  // read. The cached figure answers at once and the refresh runs behind.
+  const fn = SOURCE.slice(
+    SOURCE.indexOf("const cachedUsage"),
+    SOURCE.indexOf("const invalidateUsage")
+  );
+  assert.match(fn, /return entry\.value/);
+  assert.match(fn, /refreshUsage\(instance, id\)/);
+  assert.doesNotMatch(fn, /await instance\.usage\(/);
+  const refresh = SOURCE.slice(
+    SOURCE.indexOf("const refreshUsage"),
+    SOURCE.indexOf("const cachedUsage")
+  );
+  assert.match(refresh, /if \(hit\?\.refreshing\) return hit\.refreshing/,
+    "concurrent callers share one billing read");
 });
 
 test("the relay names the account it billed when invalidating", () => {

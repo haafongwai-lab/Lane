@@ -84,35 +84,59 @@ export function createControlCenter({
   // account's credits at once, not the previous account's until it expires.
   const USAGE_TTL_MS = 60_000;
   const USAGE_ERROR_TTL_MS = 15_000;
-  const usageCache = new Map();
-  const cachedUsage = async (instance, accountId = "") => {
-    // An explicit id reads that account; without one the route account is
-    // meant, which is what the usage page shows by default.
-    const id = accountId || await instance.activeId().catch(() => "");
-    const now = Date.now();
-    const hit = usageCache.get(id);
-    if (hit && now - hit.at < hit.ttl) return hit.value;
-    let value;
+  const usageCache = new Map(); // id -> { at, ttl, value, refreshing }
+
+  const readUsage = async (instance, id) => {
     try {
       // accountUsage() so a Trae billing-page "expired" does not light the
       // whole route account as logged out while its chat keeps working.
-      value = typeof instance.accountUsage === "function"
+      const value = typeof instance.accountUsage === "function"
         ? await instance.accountUsage(id || undefined)
         : await instance.usage(id || undefined);
+      return { at: Date.now(), ttl: USAGE_TTL_MS, value };
     } catch (error) {
-      value = { error: error?.message || "usage is unknown" };
+      return { at: Date.now(), ttl: USAGE_ERROR_TTL_MS, value: { error: error?.message || "usage is unknown" } };
     }
-    const failed = Boolean(value?.error);
-    usageCache.set(id, {
-      at: now,
-      ttl: failed ? USAGE_ERROR_TTL_MS : USAGE_TTL_MS,
-      value
-    });
-    return value;
   };
-  // A finished request spends credits upstream, so the cached figure
-  // is stale the moment it lands; dropping it here makes the next status
-  // poll read the balance as it is now, not up to a minute late.
+
+  // One read at a time per account: the status poll and the usage page can
+  // want the same figure within the same seconds, and two parallel billing
+  // reads are twice the wire time for the same answer.
+  const refreshUsage = (instance, id) => {
+    const hit = usageCache.get(id);
+    if (hit?.refreshing) return hit.refreshing;
+    const refreshing = readUsage(instance, id).then((entry) => {
+      usageCache.set(id, { ...entry, refreshing: null });
+      return entry.value;
+    });
+    usageCache.set(id, { at: hit?.at ?? 0, ttl: 0, value: hit?.value ?? null, refreshing });
+    return refreshing;
+  };
+
+  const cachedUsage = async (instance, accountId = "") => {
+    // The route account is meant without an explicit id.
+    const id = accountId || (await instance.activeId().catch(() => ""));
+    const entry = usageCache.get(id);
+    if (entry) {
+      // Stale-while-revalidate, the shape the per-account cache already
+      // uses: the quota card never blocks on a WorkBuddy round trip. A
+      // chat's invalidation used to leave the 积分花费 page waiting seconds
+      // for a fresh read; the last known figure answers at once and the
+      // refresh runs behind the caller, landing on the next poll. A slot
+      // still being read (nothing in it yet) joins that read.
+      if (entry.value == null) return entry.refreshing;
+      if (!entry.refreshing && Date.now() - entry.at >= entry.ttl) {
+        refreshUsage(instance, id);
+      }
+      return entry.value;
+    }
+    return refreshUsage(instance, id);
+  };
+  // A finished request spends credits upstream, so the figure it just moved
+  // is stale the moment it lands — stale, not dropped: the last known
+  // balance answers the 积分花费 card at once while the revalidate runs
+  // behind the poll, where a chat followed by a page visit used to wait
+  // seconds on a fresh billing read.
   // The per-account read also feeds the accounts list's credits chip and
   // the international Free plan's allowance, which lives on that account
   // even while another account is the route. It is read per its own id —
@@ -211,17 +235,22 @@ export function createControlCenter({
     }
   };
 
-  // A finished request spends credits upstream, so the caches are stale the
-  // moment it lands. The active account's quota card revalidates behind the
-  // next poll, and so does that account's row in the accounts list — but
-  // only that account: the others' balances have not moved, and dropping
-  // every entry here would put a billing read per account on the wire after
-  // each request, since the status poll now consults this cache. A request
-  // names the account it billed; the caller passes it.
+  // A finished request spends credits upstream, so the figures it just moved
+  // are stale the moment it lands. Stale, not dropped: the caches'
+  // stale-while-revalidate shape keeps the last known balance on screen
+  // while the revalidate runs behind the poll — dropping an entry here
+  // would blank the quota card and the account's chip behind a fresh read.
+  // Only the billed account's balance moved; the others' did not, so a
+  // request names the account it billed (a check-in run over every account
+  // marks all of them).
   const invalidateUsage = (accountId = "") => {
-    usageCache.clear();
-    if (accountId) freeUsageCache.delete(String(accountId));
-    else freeUsageCache.clear();
+    for (const entry of usageCache.values()) entry.ttl = 0;
+    if (accountId) {
+      const entry = freeUsageCache.get(String(accountId));
+      if (entry) entry.at = 0;
+    } else {
+      for (const entry of freeUsageCache.values()) entry.at = 0;
+    }
   };
   // Switching, switching off or removing the route invalidates every entry:
   // the figure that matters is always the current account's.
