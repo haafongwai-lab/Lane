@@ -1,3 +1,4 @@
+import path from "node:path";
 import {
   loadAccounts,
   upsertAccount,
@@ -10,11 +11,13 @@ import {
   activeAccount,
   publicAccount,
   accountIdOf,
-  normalizeSite
+  normalizeSite,
+  crossProcessLock
 } from "./accounts.js";
 import { prepareChat, restoreToolNames, resetSanitize } from "./sanitize.js";
 import { SecretVault, redactBody, redactForLog, resolveRules, restoreResponse } from "./redact.js";
 import { readSettings } from "./settings.js";
+import { dataDir } from "./config.js";
 import { ERROR_KIND, withKind } from "./error-kind.js";
 import { DEFAULT_EGRESS_MODE, installEgressGuard } from "./egress.js";
 import { pluginEntryUrl } from "./plugin-store.js";
@@ -174,7 +177,11 @@ export class WorkBuddyProvider {
    * neither an exact upstream nor inside a provider's own domain family.
    */
   async withEgress(work) {
-    const settings = await readSettings(this.env).catch(() => ({ egressMode: DEFAULT_EGRESS_MODE }));
+    // The egress mode lives in the MAIN data directory's settings. Trae and
+    // Qoder isolate this.env to their own providers/<name> directory, so
+    // reading it there always fell back to "monitor" and the user's enforce
+    // decision never covered those two upstreams.
+    const settings = await readSettings(this.baseEnv || this.env).catch(() => ({ egressMode: DEFAULT_EGRESS_MODE }));
     const mode = settings.egressMode || DEFAULT_EGRESS_MODE;
     this.egressMode = mode;
     if (mode === "off") return work();
@@ -390,11 +397,22 @@ export class WorkBuddyProvider {
     this.refreshLoads ||= new Map();
     const pending = this.refreshLoads.get(target.id);
     if (pending) return pending;
+    // Rotation is one-shot across processes too: the gateway and a `lane
+    // checkin` in a terminal renewing the same account would otherwise spend
+    // the same refresh token twice — the loser keeps a stale session until it
+    // restarts. Trae and Qoder wrap their overrides in this lock; the base
+    // refresh needs it just as much. Under the lock the store is re-read so
+    // a token another process already rotated is picked up, not re-spent.
     // The refresh talks to the token endpoint with the stored credentials, so
-    // it rides under the same outbound guard as a chat: without this the
-    // refresh was the one upstream call egress never saw.
-    const load = this.withEgress(() => this.refresh(target, refresh))
-      .finally(() => this.refreshLoads.delete(target.id));
+    // it rides under the same outbound guard as a chat.
+    const load = crossProcessLock(path.join(dataDir(this.env), "workbuddy-refresh"), () =>
+      this.withEgress(async () => {
+        this.state = await loadAccounts(this.env);
+        const latest = this.state.accounts.find((item) => item.id === target.id);
+        if (latest?.auth) target.auth = latest.auth;
+        return this.refresh(target, refresh);
+      })
+    ).finally(() => this.refreshLoads.delete(target.id));
     this.refreshLoads.set(target.id, load);
     return load;
   }

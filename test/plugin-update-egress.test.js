@@ -40,5 +40,5 @@ test("the egress guard is only installed for provider work, never around the upd
   const egress = fs.readFileSync(path.join(HERE, "..", "src", "egress.js"), "utf8");
   // installEgressGuard swaps the global; the store captures it beforehand.
   assert.match(egress, /globalThis\.fetch = guarded/);
-  assert.match(egress, /globalThis\.fetch === guarded\) globalThis\.fetch = previous/);
+  assert.match(egress, /guardCount === 0 && globalThis\.fetch === guarded/);
 });

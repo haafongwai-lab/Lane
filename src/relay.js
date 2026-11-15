@@ -175,7 +175,11 @@ export async function proxyChat(res, provider, body, options = {}) {
     await relayChat(res, upstream, body, {
       control: options.control,
       record,
-      model: options.model
+      model: options.model,
+      // The account this chat billed: without it the relay tail invalidates
+      // usage for EVERY account, and the next status poll puts a billing read
+      // per account on the wire after each request.
+      accountId: options.accountId
     });
   } catch (error) {
     options.control?.journal.finish(record?.id, {

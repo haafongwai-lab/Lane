@@ -12,6 +12,7 @@ import { redactBody, resolveRules, restoreResponse } from "./redact.js";
 import { concealDshName } from "./sanitize.js";
 import { readSettings } from "./settings.js";
 import { pluginEntryUrl } from "./plugin-store.js";
+import { ERROR_KIND, withKind } from "./error-kind.js";
 
 const SITE_EXPORTS = {
   qoder: "QoderAuthPlugin",
@@ -23,6 +24,11 @@ const SITE_EXPORTS = {
 // nothing, and two Lane processes doing it would invalidate each other.
 const REFRESH_EARLY_MS = 5 * 60 * 1000;
 const DOMAIN = { qoder: "qoder.com", "qoder-cn": "qoder.cn" };
+// Same bound as WorkBuddy's CHAT_HEADERS_TIMEOUT_MS: only the wait for the
+// response head is limited — the body streams for as long as the generation
+// runs. Without it a silent upstream parks the client request forever, and
+// the relay's retry-on-timeout can never fire because nothing rejects.
+const CHAT_HEADERS_TIMEOUT_MS = Number(process.env.LANE_UPSTREAM_TIMEOUT_MS) || 120_000;
 
 function qoderSite(site) {
   const value = String(site || "");
@@ -229,15 +235,37 @@ export class QoderProvider extends WorkBuddyProvider {
     // can read back. Same `hideDsh` setting WorkBuddy uses.
     const spoken = settings.hideDsh === false ? outgoing : concealDshName(outgoing).body;
     const endpoint = await this.baseURL(session.id);
-    const response = await this.withEgress(() => loader.fetch(`${endpoint}/chat/completions`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        accept: body.stream ? "text/event-stream" : "application/json"
-      },
-      body: JSON.stringify(spoken),
-      signal
-    }));
+    // Same guard as WorkBuddy: only the wait for the response head is
+    // bounded; the body streams for as long as the generation runs. The
+    // reason carries its kind so the relay maps it to 504 and retries once,
+    // and a client abort keeps its own classification.
+    const gate = new AbortController();
+    const timer = setTimeout(
+      () => gate.abort(withKind(
+        new Error(`Qoder did not answer within ${CHAT_HEADERS_TIMEOUT_MS / 1000}s`),
+        ERROR_KIND.upstreamTimeout
+      )),
+      CHAT_HEADERS_TIMEOUT_MS
+    );
+    const passThrough = () => gate.abort(signal.reason);
+    if (signal) {
+      if (signal.aborted) passThrough();
+      else signal.addEventListener("abort", passThrough, { once: true });
+    }
+    let response;
+    try {
+      response = await this.withEgress(() => loader.fetch(`${endpoint}/chat/completions`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: body.stream ? "text/event-stream" : "application/json"
+        },
+        body: JSON.stringify(spoken),
+        signal: gate.signal
+      }));
+    } finally {
+      clearTimeout(timer);
+    }
     return restoreResponse(response, this.secrets);
   }
 }

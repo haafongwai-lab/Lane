@@ -124,7 +124,7 @@ export function createEgressGuard({
     let url = first;
     let method = String(init?.method || (typeof input === "object" && input?.method) || "GET").toUpperCase();
     let body = init?.body !== undefined ? init.body : (typeof input === "object" && !(input instanceof URL) ? input?.body : undefined);
-    const headers = init?.headers ?? (typeof input === "object" && !(input instanceof URL) ? input?.headers : undefined);
+    let headers = init?.headers ?? (typeof input === "object" && !(input instanceof URL) ? input?.headers : undefined);
     for (let hop = 0; ; hop += 1) {
       const host = hostOf(url);
       const verdict = classifyHost(host);
@@ -168,6 +168,17 @@ export function createEgressGuard({
         return response;
       }
       if (next.protocol !== "http:" && next.protocol !== "https:") return response;
+      // Browsers and undici strip credential headers on a cross-origin hop;
+      // this hand-rolled follower must not be weaker than the fetch it
+      // replaced — an open redirect on an allowlisted host would otherwise
+      // walk a bearer token to any other host in the family.
+      if (next.origin !== new URL(url).origin) {
+        const clean = new Headers(headers || undefined);
+        clean.delete("authorization");
+        clean.delete("proxy-authorization");
+        clean.delete("cookie");
+        headers = clean;
+      }
       if (response.status === 303 || ((response.status === 301 || response.status === 302) && method === "POST")) {
         method = "GET";
         body = undefined;
@@ -186,18 +197,42 @@ export function createEgressGuard({
  * that hands them a global), so the only way to cover every call — including
  * one inside a plugin's own helper — is to replace it for the duration of the
  * provider's work. `restore` puts it back.
+ *
+ * Guard installs can overlap — a chat runs while the status poll reads usage.
+ * A per-install restore would rewind the global to whichever guard installed
+ * underneath and had already unwound, leaving that stale guard installed
+ * forever: every later request passed through it twice (doubled egress
+ * records) and a leaked "enforce" layer kept blocking after the user relaxed
+ * the mode. Guards therefore chain straight to the pre-guard fetch and a
+ * depth counter unwinds the global only when the LAST active guard finishes.
  */
+let guardCount = 0;
+let baseFetch = null;
+
 export function installEgressGuard(options = {}) {
   const previous = globalThis.fetch;
+  if (baseFetch === null) baseFetch = previous;
   // An explicit `realFetch` wins: tests inject a stub, and a caller that
   // already wrapped the global can hand its own inner fetch through instead
   // of having this module reach past it.
-  const guarded = createEgressGuard({ ...options, realFetch: options.realFetch || previous });
+  const guarded = createEgressGuard({
+    ...options,
+    realFetch: options.realFetch || (guardCount === 0 ? previous : baseFetch)
+  });
+  guardCount += 1;
   globalThis.fetch = guarded;
   return {
     guarded,
     restore() {
-      if (globalThis.fetch === guarded) globalThis.fetch = previous;
+      guardCount -= 1;
+      // An out-of-order unwind (an inner operation finishing before the one
+      // that installed on top of it) leaves the top guard installed; that one
+      // restores the global itself when it finishes, and every guard chains
+      // to the base fetch, so nothing is recorded twice or left behind.
+      if (guardCount === 0 && globalThis.fetch === guarded) {
+        globalThis.fetch = baseFetch;
+        baseFetch = null;
+      }
     }
   };
 }
