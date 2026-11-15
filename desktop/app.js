@@ -164,18 +164,13 @@ function render() {
   $("#codex-connect-state").classList.toggle("on", codexOn);
   $("#claude-connect-state").textContent = claudeOn ? "已接入" : "未接入";
   $("#claude-connect-state").classList.toggle("on", claudeOn);
-  $("#codex-connect").textContent = codexOn ? "重新接入 Codex" : "接入 Codex";
-  $("#claude-connect").textContent = claudeOn ? "重新接入 Claude" : "接入 Claude";
   $("#health-zcode").textContent = zcodeOn ? "已接入" : "未接入";
   $("#zcode-connect-state").textContent = zcodeOn ? "已接入" : "未接入";
   $("#zcode-connect-state").classList.toggle("on", zcodeOn);
-  $("#zcode-connect").textContent = zcodeOn ? "重新接入 ZCode" : "接入 ZCode";
   $("#vscode-connect-state").textContent = vscodeOn ? "已接入" : "未接入";
   $("#vscode-connect-state").classList.toggle("on", vscodeOn);
-  $("#vscode-connect").textContent = vscodeOn ? "重新接入 VS Code" : "接入 VS Code";
   $("#dsh-connect-state").textContent = dshOn ? "已接入" : "未接入";
   $("#dsh-connect-state").classList.toggle("on", dshOn);
-  $("#dsh-connect").textContent = dshOn ? "重新接入 DSH" : "接入 DSH";
   // The settings page owns the port field now; keep it from being cleared
   // while the user is typing, and only fill it once.
   const portField = $("#gateway-port");

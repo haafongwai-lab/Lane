@@ -868,9 +868,10 @@ h1 {
   white-space: nowrap;
 }
 .agent-actions { display: flex; align-items: center; gap: 7px; justify-content: flex-end; }
-/* One width for every connect button, so the actions form a straight column
-   instead of shifting with the longest client name ("接入 VS Code"). */
-.agent-actions .primary { width: 104px; justify-content: center; text-align: center; }
+/* One width for every connect button, so the actions form a straight
+   column; the label is the same "接入" on all five rows, the row's state
+   lives in the chip beside the client's name. */
+.agent-actions .primary { width: 46px; justify-content: center; text-align: center; }
 .agent-actions .ghost { width: 46px; justify-content: center; }
 .agent-actions .primary, .agent-actions .ghost { padding: 6px 0; font-size: 11px; box-shadow: none; white-space: nowrap; }
 /* Narrow windows drop the config-path column before anything overlaps: the
