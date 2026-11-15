@@ -21,13 +21,11 @@ const APP = rendererSource();
 const HTML = read("desktop/index.html");
 const CSS = read("desktop/styles.css");
 
-test("the empty state is the Lane mark, not a paragraph", () => {
-  assert.match(HTML, /class="chat-empty-wordmark"[^>]*>Lane</);
+test("the empty state is deliberately blank - no wordmark", () => {
+  assert.equal(/chat-empty-wordmark/.test(HTML), false, "no wordmark markup");
+  assert.equal(/chat-empty-wordmark/.test(CSS), false, "no wordmark styles");
+  assert.equal(/mark\.textContent = "Lane"/.test(APP), false, "the mark is gone");
   assert.match(APP, /function chatEmptyNode\(message = ""\)/);
-  assert.match(APP, /mark\.textContent = "Lane"/);
-  // The artistic word: italic serif at 64px, quiet, no image asset.
-  assert.match(CSS, /\.chat-empty-wordmark \{[\s\S]*?font-style: italic/);
-  assert.match(CSS, /\.chat-empty-wordmark \{[\s\S]*?font-size: 64px/);
   assert.equal(/chat-empty-mark/.test(HTML), false, "the icon is gone");
 });
 

@@ -504,13 +504,6 @@ async function saveChatPrefs(patch) {
 function chatEmptyNode(message = "") {
   const node = document.createElement("div");
   node.className = "chat-empty";
-  // The Lane wordmark itself, in the same italic serif the sidebar uses -
-  // an artistic word rather than an icon, and it needs no image asset.
-  const mark = document.createElement("span");
-  mark.className = "chat-empty-wordmark";
-  mark.textContent = "Lane";
-  mark.setAttribute("aria-hidden", "true");
-  node.append(mark);
   if (message) {
     const text = document.createElement("p");
     text.textContent = message;

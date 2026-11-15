@@ -2538,15 +2538,6 @@ body.view-chat .chat-shell { min-height: calc(100vh - 16px); }
 /* The empty transcript is the Lane wordmark, in the same italic serif as the
    sidebar - an artistic word, not an icon. Large and quiet, so it reads as
    this app's own mark above the composer. */
-.chat-empty-wordmark {
-  font-family: "Palatino Linotype", "Book Antiqua", Palatino, "Microsoft YaHei UI", serif;
-  font-style: italic; font-weight: 500;
-  font-size: 64px; line-height: 1; letter-spacing: -3.2px;
-  color: var(--wordmark);
-  opacity: .28;
-  user-select: none;
-}
-:root[data-theme="dark"] .chat-empty-wordmark { opacity: .34; }
 .chat-empty p { margin: 0; font-size: 12.5px; line-height: 1.7; }
 .chat-empty h2 { margin: 0 0 8px; font-size: 20px; font-weight: 600; color: var(--chat-ink); }
 .chat-empty p { margin: 0; font-size: 12.5px; line-height: 1.7; }
@@ -3271,7 +3262,7 @@ body.view-chat .chat-shell { min-height: calc(100vh - 16px); }
 .chat-attach:hover { background: var(--hover-bg); color: var(--ink); }
 .chat-file-input { display: none; }
 
-/* The pending-attachment tray, inside the composer card. */
+/* The pending-attachment tray, above the composer card. */
 .chat-attach-tray {
   display: flex; flex-wrap: wrap; gap: 6px;
   padding: 0 6px 8px;
