@@ -126,6 +126,15 @@ async function startGateway() {
     // The external gateway is gone (or moved): drop the attachment so this
     // window can claim the seat and serve again instead of following a ghost.
     attached = null;
+    // The takeover rebuilds `control` below; the follower control it replaces
+    // is stopped first — its lazily-built provider (plugin modules, usage
+    // caches) leaked behind it, and a sign-in still pending in its slot could
+    // complete after the takeover and write shared auth files behind the new
+    // owner control's back.
+    if (control && !ownsGateway) {
+      await control.stop?.().catch(() => {});
+      control = null;
+    }
     // The health probe only sees a gateway on this address; a `lane serve`
     // on another port would be invisible to it and race this window for the
     // journal. The pid seat refuses that before anything is built.
@@ -318,8 +327,10 @@ function readControlTokenSync() {
   if (controlTokenCache === undefined) {
     // The async read lands on the next tick; the first poll may go out
     // without a token and be refused, which the caller already treats as
-    // "gateway not ready".
-    ensureControlToken().then((token) => { controlTokenCache = token; }).catch(() => { controlTokenCache = null; });
+    // "gateway not ready". A failed read stays undefined so the next tick
+    // tries again — caching null here made one failed read permanent, and
+    // every forwarded write kept 403ing until the app restarted.
+    ensureControlToken().then((token) => { controlTokenCache = token; }).catch(() => { controlTokenCache = undefined; });
     controlTokenCache = null;
   }
   return controlTokenCache;
@@ -436,7 +447,11 @@ function createWindow() {
       .executeJavaScript(`document.documentElement.dataset.platform = ${JSON.stringify(process.platform)}`)
       .catch(() => {});
   });
-  window.loadFile(path.join(DESKTOP_DIR, "index.html"));
+  // A load aborted by quitting (the window closing during startup) rejects;
+  // unhandled, that surfaced as an error dialog riding on the exit.
+  window.loadFile(path.join(DESKTOP_DIR, "index.html")).catch((error) => {
+    console.error(`lane: renderer failed to load: ${error?.message || error}`);
+  });
   window.on("close", (event) => {
     if (!quitting) {
       // Hiding is only safe when a tray can bring the window back. A failed
@@ -533,10 +548,13 @@ handleIpc("lane:status", async () => {
       ...await control.status(),
       ownsGateway: true,
       version: app.getVersion(),
-      executable: app.isPackaged ? process.execPath : ""
+      executable: app.isPackaged ? process.execPath : "",
+      // A failed start retries on every poll; the page shows what went wrong
+      // instead of an eternal 启动中 that masks failure as progress.
+      startError: ""
     };
   }
-  return { ...await fetchExternalStatus(), version: app.getVersion() };
+  return { ...await fetchExternalStatus(), version: app.getVersion(), startError: lastStartError };
 });
 handleIpc("lane:usage", async (_event, { range, accountId } = {}) => {
   await startGateway();
@@ -556,15 +574,18 @@ handleIpc("lane:plugin-check", async () => {
 });
 handleIpc("lane:plugin-stage", async (_event, { key } = {}) => {
   await startGateway();
-  return control.pluginStage(String(key || ""));
+  // A shared-state write like every other: a follower forwards to the owner
+  // over the control plane, or the shared plugin directories are rewritten
+  // behind the owner while its provider keeps serving the old module.
+  return controlWrite("/lane/plugins/stage", { key: String(key || "") }, () => control.pluginStage(String(key || "")));
 });
 handleIpc("lane:plugin-apply", async (_event, { key } = {}) => {
   await startGateway();
-  return control.pluginApply(String(key || ""));
+  return controlWrite("/lane/plugins/apply", { key: String(key || "") }, () => control.pluginApply(String(key || "")));
 });
 handleIpc("lane:plugin-rollback", async (_event, { key } = {}) => {
   await startGateway();
-  return control.pluginRollback(String(key || ""));
+  return controlWrite("/lane/plugins/rollback", { key: String(key || "") }, () => control.pluginRollback(String(key || "")));
 });
 
 // ---- Lane's own 问答 panel ------------------------------------------------
@@ -714,6 +735,17 @@ handleIpc("lane:console-chat", async (event, { id, model, messages, maxTokens } 
   consoleBusy = true;
   const controller = new AbortController();
   consoleControllers.set(requestId, controller);
+  // The wall-clock budget is enforced inside a round too, not only between
+  // them: an upstream that stalls mid-stream otherwise parked the panel past
+  // the advertised limit with nothing to stop it. Aborting ends whatever
+  // fetch or stream read is in flight; the loop's own between-round checks
+  // handle the quiet case.
+  let timedOut = false;
+  const budgetTimer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, durationBudget);
+  budgetTimer.unref?.();
   const emit = (payload) => {
     if (!sender.isDestroyed()) sender.send("lane:console-delta", { id: requestId, ...payload });
   };
@@ -889,6 +921,10 @@ handleIpc("lane:console-chat", async (event, { id, model, messages, maxTokens } 
           const final = await pumpConsoleStream(response.body, emit, controller.signal);
           if (final.text) text = final.text;
           if (final.finish) lastFinish = final.finish;
+        } else {
+          // The body is drained even on a failed wrap-up: an unread one ties
+          // the connection up for the process lifetime.
+          await response.text().catch(() => {});
         }
       } catch {
         // The wrap-up is a courtesy: if it fails, the text so far still stands.
@@ -896,9 +932,12 @@ handleIpc("lane:console-chat", async (event, { id, model, messages, maxTokens } 
     }
     return { ok: true, text, stopped: stop, rounds, truncated: lastFinish === "length", meta: { model, tokens: totalTokens, prompt: prevInput, elapsedMs: Date.now() - started } };
   } catch (error) {
-    if (controller.signal.aborted) return { ok: false, cancelled: true, error: "已停止" };
+    if (controller.signal.aborted) {
+      return { ok: false, cancelled: true, error: timedOut ? `已达 ${Math.round(durationBudget / 1000)}s 时长上限` : "已停止" };
+    }
     return { ok: false, error: error?.message || String(error) };
   } finally {
+    clearTimeout(budgetTimer);
     for (const session of toolSet.sessions) { try { session.close(); } catch {} }
     consoleControllers.delete(requestId);
     consoleBusy = false;
@@ -1034,11 +1073,13 @@ handleIpc("lane:account", async (_event, { action, id, enabled, routable }) => {
 });
 handleIpc("lane:checkin", async (_event, { id }) => {
   await startGateway();
-  return control.checkin(id || "");
+  // Check-ins live on the owner's journal; a follower forwards like it does
+  // for every other write.
+  return controlWrite("/lane/checkin", { id: id || "" }, () => control.checkin(id || ""));
 });
 handleIpc("lane:checkin-settings", async (_event, patch) => {
   await startGateway();
-  return control.checkinSettings(patch || {});
+  return controlWrite("/lane/checkin/settings", patch || {}, () => control.checkinSettings(patch || {}));
 });
 handleIpc("lane:gateway-settings", async () => {
   await startGateway();
@@ -1095,13 +1136,19 @@ handleIpc("lane:save-gateway-settings", async (_event, patch) => {
   if (port === PORT && portSource !== "env") return { changed: false, port: PORT, host: HOST };
   // Probe before saving: a port something else already listens on would
   // only fail at the next start, which reads as a broken gateway instead
-  // of a bad setting.
-  const busy = await new Promise((resolve) => {
-    const probe = net.createServer();
-    probe.once("error", () => resolve(true));
-    probe.once("listening", () => probe.close(() => resolve(false)));
-    probe.listen(port, HOST);
-  });
+  // of a bad setting. Our own listener is not "something else": the port
+  // being saved is, under an env override or a follower, the one this
+  // window (or the owner it follows) is serving right now, and probing it
+  // turned every save into a false "occupied by another program".
+  const probed = port === PORT && (ownsGateway || attached)
+    ? Promise.resolve(false)
+    : new Promise((resolve) => {
+      const probe = net.createServer();
+      probe.once("error", () => resolve(true));
+      probe.once("listening", () => probe.close(() => resolve(false)));
+      probe.listen(port, HOST);
+    });
+  const busy = await probed;
   if (busy) throw new Error(`端口 ${port} 已被其他程序占用`);
   await writeSettings({ port });
   // The agent wirings carry the old address; rewrite the ones that are on
@@ -1297,7 +1344,10 @@ app.whenReady().then(async () => {
   // The OS switching light/dark while the page follows "system" changes the
   // native chrome too; keep the window's own base colour in step.
   nativeTheme.on("updated", () => {
-    if (!window) return;
+    // The window is never re-created, so it is destroyed while the process
+    // winds down (session end, a display change racing the exit); touching
+    // it then threw "Object has been destroyed" from inside the quit.
+    if (!window || window.isDestroyed()) return;
     // The titlebar is page CSS and follows the theme attribute; only the
     // window's own backdrop needs telling, so the resize flash matches.
     window.setBackgroundColor(chromeColors().color);
@@ -1365,8 +1415,15 @@ app.whenReady().then(async () => {
           await capture(`desktop-${view}.png`);
         }
         const status = await control.status();
+        // The gateway's health says nothing about the page: a renderer whose
+        // module graph failed to load used to run green here (the boot-cover
+        // bug shipped that way). A rendered view is part of the verdict.
+        const ui = await window.webContents.executeJavaScript(
+          "Boolean(document.querySelector('.view.active') && document.querySelector('.nav'))"
+        ).catch(() => false);
         console.log(JSON.stringify({
-          ok: Boolean(status),
+          ok: Boolean(status) && ui,
+          ui,
           title: window.getTitle(),
           signedIn: status.signedIn,
           models: status.models.length

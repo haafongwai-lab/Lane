@@ -504,10 +504,16 @@ export function createControlCenter({
     },
 
     async pluginStage(key) {
+      // The plugin directories and the wiring state are shared with the
+      // owner: a reader stages through the owner, which also reloads its own
+      // providers — a local apply would leave the owner serving the old
+      // module while both UIs claimed the update had landed.
+      if (journal.shared) throw new Error("只读窗口不能更新插件");
       return stageUpdate(key, env);
     },
 
     async pluginApply(key) {
+      if (journal.shared) throw new Error("只读窗口不能更新插件");
       const info = await applyUpdate(key, env);
       // The providers keep plugin factories and sessions in memory; without
       // this the old module would keep serving until the next restart.
@@ -517,6 +523,7 @@ export function createControlCenter({
     },
 
     async pluginRollback(key) {
+      if (journal.shared) throw new Error("只读窗口不能更新插件");
       const info = await rollbackPlugin(key, env);
       const instance = await getProvider();
       instance.reloadPlugins?.();
@@ -659,6 +666,10 @@ export function createControlCenter({
     },
 
     async checkin(id = "") {
+      // A forced check-in writes the shared journal and re-runs the owner's
+      // scheduler's work: a reader forwards this to the owner like every
+      // other write instead of double-running it.
+      if (journal.shared) throw new Error("只读窗口不能代签到");
       const instance = await getProvider();
       const run = await runCheckins({
         provider: instance,
@@ -674,6 +685,9 @@ export function createControlCenter({
     },
 
     async checkinSettings(patch) {
+      // Settings are one file shared with the owner's window; a reader edits
+      // them through the owner, never in place.
+      if (journal.shared) throw new Error("只读窗口不能修改签到设置");
       const settings = await updateSettings(patch, env);
       return { settings };
     },
