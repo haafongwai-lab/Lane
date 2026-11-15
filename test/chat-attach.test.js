@@ -66,3 +66,11 @@ test("context budgeting understands a parts array", () => {
   assert.match(APP, /function chatContentTokens\(content\)/);
   assert.match(APP, /part\?\.type === "text" \? chatRoughTokens\(part\.text\) : 0/);
 });
+
+test("the CSP lets the tray thumbnail's data: URL through", () => {
+  // The chip previews the attached image from its data URL; a CSP without
+  // img-src fell back to default-src 'self' and broke every thumbnail while
+  // the image itself still reached the model.
+  assert.match(read("desktop/index.html"), /img-src 'self' data:/);
+  assert.match(read("desktop/index.html"), /script-src 'self'/, "the script policy stays closed");
+});
