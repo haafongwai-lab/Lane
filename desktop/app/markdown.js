@@ -32,12 +32,16 @@ function upgradeMath() {
     const tex = host.dataset.math;
     try {
       host.innerHTML = katex.renderToString(tex, {
+        // throwOnError:false renders a ParseError as red TeX inside the
+        // output — a broken formula stays visible with its broken part
+        // marked, instead of vanishing into prose.
         throwOnError: false,
         displayMode: host.dataset.mathMode === "block"
       });
     } catch {
-      // renderToString with throwOnError:false still throws on truly broken
-      // input in some paths; the raw TeX stays, which is honest.
+      // The truly broken paths land here: the raw TeX stays, styled as a
+      // code-like chip so the reader does not mistake it for the answer.
+      host.classList.add("math-error");
     }
     host.removeAttribute("data-math");
   }
@@ -70,7 +74,9 @@ export function chatMathBlock(tex) {
 // tables, and task lists. A model writing markup only ever produces text.
 export function chatInline(text) {
   const frag = document.createDocumentFragment();
-  const pattern = /(`[^`]+`)|(\$\$[^$][^$\n]*\$\$)|(\$[^\s$](?:[^$\n]*[^\s$])?\$)|(\*\*[^*]+\*\*)|(\*[^*]+\*)|(~~[^~]+~~)|(\[[^\]]+\]\((https?:\/\/[^\s)]+)\))/g;
+  // The \( ... \) convention sits right behind the code token — models emit
+  // it at least as often as $...$, and both must beat the emphasis tokens.
+  const pattern = /(`[^`]+`)|(\\\([\s\S]{1,400}?\\\))|(\$\$[^$][^$\n]*\$\$)|(\$[^\s$](?:[^$\n]*[^\s$])?\$)|(\*\*[^*]+\*\*)|(\*[^*]+\*)|(~~[^~]+~~)|(\[[^\]]+\]\((https?:\/\/[^\s)]+)\))/g;
   let last = 0;
   let m;
   const push = (str) => { if (str) frag.append(document.createTextNode(str)); };
@@ -81,27 +87,29 @@ export function chatInline(text) {
       c.textContent = m[1].slice(1, -1);
       frag.append(c);
     } else if (m[2]) {
-      frag.append(chatMathHost(m[2].slice(2, -2), true));
+      frag.append(chatMathHost(m[2].slice(2, -2), false));
     } else if (m[3]) {
-      frag.append(chatMathHost(m[3].slice(1, -1), false));
+      frag.append(chatMathHost(m[3].slice(2, -2), true));
     } else if (m[4]) {
-      const b = document.createElement("strong");
-      b.append(chatInline(m[4].slice(2, -2)));
-      frag.append(b);
+      frag.append(chatMathHost(m[4].slice(1, -1), false));
     } else if (m[5]) {
-      const it = document.createElement("em");
-      it.append(chatInline(m[5].slice(1, -1)));
-      frag.append(it);
+      const b = document.createElement("strong");
+      b.append(chatInline(m[5].slice(2, -2)));
+      frag.append(b);
     } else if (m[6]) {
-      const s = document.createElement("s");
-      s.append(chatInline(m[6].slice(2, -2)));
-      frag.append(s);
+      const it = document.createElement("em");
+      it.append(chatInline(m[6].slice(1, -1)));
+      frag.append(it);
     } else if (m[7]) {
-      const at = m[7].indexOf("](");
+      const s = document.createElement("s");
+      s.append(chatInline(m[7].slice(2, -2)));
+      frag.append(s);
+    } else if (m[8]) {
+      const at = m[8].indexOf("](");
       const a = document.createElement("a");
       a.className = "chat-link";
-      a.dataset.url = m[7].slice(at + 2, -1);
-      a.textContent = m[7].slice(1, at);
+      a.dataset.url = m[8].slice(at + 2, -1);
+      a.textContent = m[8].slice(1, at);
       a.href = "#";
       frag.append(a);
     }
@@ -332,7 +340,8 @@ export function renderMarkdown(src) {
   const lines = String(src || "").replace(/\r\n/g, "\n").replace(/\n{3,}/g, "\n\n").split("\n");
   const isBlock = (ln) => /^\s*```/.test(ln) || /^#{1,6}\s+/.test(ln) ||
     /^\s*([-*+]|\d+[.)])\s+/.test(ln) || /^>\s?/.test(ln) ||
-    /^\s*(---|\*\*\*|___)\s*$/.test(ln) || /^\s*\|/.test(ln) || /^\s*\$\$/.test(ln);
+    /^\s*(---|\*\*\*|___)\s*$/.test(ln) || /^\s*\|/.test(ln) || /^\s*\$\$/.test(ln) ||
+    /^\s*\\\[/.test(ln) || /^\s*\\begin\{/.test(ln);
   let i = 0;
   while (i < lines.length) {
     const line = lines[i];
@@ -345,6 +354,48 @@ export function renderMarkdown(src) {
       while (i < lines.length && !/^\s*```/.test(lines[i])) { buf.push(lines[i]); i += 1; }
       i += 1;
       root.append(chatCodeCard(fence[1] || "", buf.join("\n")));
+      continue;
+    }
+
+    // \[ ... \] — display math in the LaTeX convention, one line or across.
+    // Line-level: models emit it bare at the start of an answer's formulas.
+    if (/^\s*\\\[/.test(line)) {
+      const first = line.replace(/^\s*\\\[/, "");
+      const close = first.indexOf("\\]");
+      if (close >= 0) {
+        root.append(chatMathBlock(first.slice(0, close)));
+        i += 1;
+        continue;
+      }
+      const buf = [first];
+      i += 1;
+      while (i < lines.length) {
+        const end = lines[i].indexOf("\\]");
+        if (end >= 0) { buf.push(lines[i].slice(0, end)); i += 1; break; }
+        buf.push(lines[i]);
+        i += 1;
+      }
+      root.append(chatMathBlock(buf.join("\n").trim()));
+      continue;
+    }
+
+    // \begin{cases}/aligned/… — models also emit display environments bare.
+    // The block runs until the matching \end of the opening environment; a
+    // one-line \begin{…}…\end{…} closes on the line it starts on.
+    const beginEnv = /^\s*\\begin\{([^}]+)\}/.exec(line);
+    if (beginEnv) {
+      const env = beginEnv[1];
+      const endMarker = `\\end{${env}}`;
+      if (line.includes(endMarker)) {
+        root.append(chatMathBlock(line.trim()));
+        i += 1;
+        continue;
+      }
+      const buf = [line];
+      i += 1;
+      while (i < lines.length && !lines[i].includes(endMarker)) { buf.push(lines[i]); i += 1; }
+      if (i < lines.length) { buf.push(lines[i]); i += 1; }
+      root.append(chatMathBlock(buf.join("\n").trim()));
       continue;
     }
 

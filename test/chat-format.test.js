@@ -142,3 +142,16 @@ test("mermaid blocks carry a 图表 toggle rendered strictly, on demand", () => 
   // Mermaid's own SVG comes in through DOMParser, not innerHTML.
   assert.match(MD, /DOMParser\(\)\.parseFromString\(svg, "image\/svg\+xml"\)/);
 });
+
+test("the LaTeX conventions \\(..\\) and \\[..\\] are math too", () => {
+  const MD = read("desktop/app/markdown.js");
+  // \( \) inline sits right behind the code token in chatInline.
+  assert.match(MD, /convention sits right behind the code token/);
+  assert.match(MD, /chatMathHost\(m\[2\]\.slice\(2, -2\), false\)/);
+  // \[ \] opens a display block at line level, one line or across.
+  assert.match(MD, /display math in the LaTeX convention, one line or across/);
+  // Bare display environments (cases/aligned/…) are block math until \end.
+  assert.match(MD, /models also emit display environments bare/);
+  // A formula KaTeX rejects stays visible as a styled chip, not prose.
+  assert.match(MD, /classList\.add\("math-error"\)/);
+});

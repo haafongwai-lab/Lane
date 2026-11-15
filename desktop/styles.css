@@ -3165,6 +3165,14 @@ body.view-chat .chat-shell { min-height: calc(100vh - 16px); }
 .chat-math { font-size: 1.02em; }
 .chat-math.block { margin: 10px 0; overflow-x: auto; }
 .chat-math:not(.block) { display: inline-block; }
+/* A formula KaTeX could not parse stays visible as a code-like chip, not as
+   prose the reader mistakes for the answer. */
+.chat-math.math-error {
+  display: inline-block; padding: 2px 6px; border-radius: 6px;
+  background: var(--chat-hover); color: var(--chat-muted);
+  font: 12px/1.6 var(--font-mono);
+}
+.chat-math.math-error.block { display: block; padding: 8px 10px; margin: 10px 0; }
 
 /* Editing a sent question in place. */
 .chat-edit { width: 100%; }
