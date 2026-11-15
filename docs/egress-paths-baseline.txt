@@ -38,4 +38,5 @@
 /v2/plugin/auth/token
 /v2/plugin/auth/token/refresh
 /v2/plugin/login/account
+/v2/report
 /v3/config

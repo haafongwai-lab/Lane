@@ -27,7 +27,7 @@ const SANITIZE = read(path.join(ROOT, "src/sanitize.js"));
 const TRAE = read(path.join(ROOT, "src/trae.js"));
 const PKG = JSON.parse(read(path.join(ROOT, "package.json")));
 const LOCK = JSON.parse(read(path.join(ROOT, "package-lock.json")));
-const INTEGRITY = "sha512-QgvuN+RtERT51UL7GgHo45YuCjVxMrscyk022zwOJEKh3uvg87Hzr6EeDh+k6AOkxNASBTsQqNdYgCUKIyVVWA==";
+const INTEGRITY = "sha512-i3vnOmoxMg8Fk1LVhJ+jYLfTt83jmloTPJHkd6AzkfCVCkh/VbwM8w9yFr7IFHaSGJ2fwtcD5cAfMiPDXNmAjg==";
 const TRAE_INTEGRITY = "sha512-/qifTc/65BRpHqBNv0UwxM1AUBv01Ax9gQB5fyYd9FnSCtcTCSRzRlsCaogv/60GOXaazpEIDul1fIy31LqB/w==";
 const QODER_INTEGRITY = "sha512-US/0HFWypXGHlLbtdgLpzLsxYe6aHhIUxU7w/neB2icYPUC2+4vvbBkfRrCGqb56n1Hsq/QMjbA0CKYoOfMg5w==";
 
@@ -49,7 +49,7 @@ function untarOne(gz, wanted) {
 
 test("the copy is traceable, and any local change is recorded", () => {
   const copy = fs.readFileSync(path.join(VENDOR, "index.mjs"));
-  const tgz = fs.readFileSync(path.join(ORIGINALS, "opencode-workbuddy-auth-0.2.34.tgz"));
+  const tgz = fs.readFileSync(path.join(ORIGINALS, "opencode-workbuddy-auth-0.2.35.tgz"));
   assert.equal(
     "sha512-" + crypto.createHash("sha512").update(tgz).digest("base64"),
     INTEGRITY,
