@@ -1,4 +1,7 @@
 import zlib from "node:zlib";
+import fs from "node:fs";
+import { fileURLToPath } from "node:url";
+import katex from "../vendor/katex/katex.mjs";
 
 /**
  * Document export for the chat panel: a Markdown answer becomes a Markdown
@@ -121,6 +124,211 @@ const escapeXml = (value) => String(value ?? "")
  * own subset rather than importing a Markdown library — the input is a chat
  * answer, not arbitrary prose.
  */
+// ---- math -----------------------------------------------------------------
+//
+// An answer's formulas arrive as LaTeX — $..$, $$..$$, \(..\), \[..\], or a
+// bare \begin{..} environment. The chat renders them with KaTeX; the export
+// must too, or the document arrives full of raw TeX (the exact defect this
+// addition fixes). HTML/PDF typeset with KaTeX's HTML output; Word gets OMML
+// (Word's own equation language — MathML inside a run makes Word declare the
+// document corrupt); Excel gets readable Unicode, since a cell holds text.
+
+const MATH_PATTERNS = [
+  { pattern: /\$\$([\s\S]+?)\$\$/g, block: true },
+  { pattern: /\\\[([\s\S]+?)\\\]/g, block: true },
+  { pattern: /\\\(([\s\S]+?)\\\)/g, block: false },
+  { pattern: /(?<!\$)\$(?!\$)([^$\n]+?)\$(?!\$)/g, block: false }
+];
+
+let katexCss = null;
+function katexStyles() {
+  if (katexCss !== null) return katexCss;
+  try {
+    const css = fs.readFileSync(fileURLToPath(new URL("../vendor/katex/katex.min.css", import.meta.url)), "utf8");
+    // The webfonts are not embedded in a print snapshot: dropping @font-face
+    // keeps the PDF small and the browser falls back to system math glyphs.
+    katexCss = css.replace(/@font-face\{[^}]*\}/g, "");
+  } catch {
+    katexCss = "";
+  }
+  return katexCss;
+}
+
+function renderMath(tex, { block = false, output = "html" } = {}) {
+  try {
+    return katex.renderToString(String(tex).trim(), {
+      displayMode: Boolean(block), throwOnError: false, output, strict: false
+    });
+  } catch {
+    return null;
+  }
+}
+
+/** Splits text into plain runs and math runs; each math run knows its side. */
+function mathSegments(text) {
+  const segments = [];
+  let rest = String(text ?? "");
+  let guard = 0;
+  while (rest && guard < 200) {
+    guard += 1;
+    let best = null;
+    for (const rule of MATH_PATTERNS) {
+      rule.pattern.lastIndex = 0;
+      const hit = rule.pattern.exec(rest);
+      if (hit && (!best || hit.index < best.hit.index)) best = { hit, block: rule.block, pattern: rule.pattern };
+    }
+    if (!best) break;
+    if (best.hit.index > 0) segments.push({ type: "text", text: rest.slice(0, best.hit.index) });
+    segments.push({ type: "math", tex: best.hit[1], block: best.block });
+    rest = rest.slice(best.hit.index + best.hit[0].length);
+  }
+  if (rest) segments.push({ type: "text", text: rest });
+  return segments;
+}
+
+/** A formula as readable Unicode — the spreadsheet's only honest option. */
+function mathToText(tex) {
+  return String(tex)
+    .replace(/\\int/g, "∫").replace(/\\sum/g, "∑").replace(/\\prod/g, "∏")
+    .replace(/\\le/g, "≤").replace(/\\ge/g, "≥").replace(/\\approx/g, "≈").replace(/\\neq/g, "≠")
+    .replace(/\\times/g, "×").replace(/\\cdot/g, "⋅").replace(/\\pm/g, "±").replace(/\\infty/g, "∞")
+    .replace(/\\alpha/g, "α").replace(/\\beta/g, "β").replace(/\\gamma/g, "γ")
+    .replace(/\\theta/g, "θ").replace(/\\lambda/g, "λ").replace(/\\mu/g, "μ")
+    .replace(/\\pi/g, "π").replace(/\\sigma/g, "σ").replace(/\\phi/g, "φ").replace(/\\varphi/g, "φ")
+    .replace(/\\psi/g, "ψ").replace(/\\omega/g, "ω")
+    .replace(/\\big[glr]?\s*/g, "").replace(/\\(left|right)/g, "")
+    .replace(/\\[,;:!]/g, " ").replace(/\\text\{([^}]*)\}/g, "$1")
+    .replace(/\\[a-zA-Z]+/g, "").replace(/[{}]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+// ---- Word equations: MathML (what KaTeX emits) → OMML (what Word reads) ---
+//
+// Word does not read MathML inside a run — it calls the document corrupt. Its
+// own equation language is OMML, the same tree in a different vocabulary, so
+// the export translates what KaTeX emitted. No DOM exists in the main
+// process, so this carries a ~30-line reader and a recursive writer.
+
+const OMML_NS = 'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"';
+
+function ommlText(text, { italic = false } = {}) {
+  if (!text) return "";
+  const props = italic ? '<m:rPr><m:sty m:val="i"/></m:rPr>' : "";
+  return `<m:r>${props}<m:t xml:space="preserve">${escapeXml(text)}</m:t></m:r>`;
+}
+
+/** Parses well-formed XML/HTML-ish markup into {tag, attrs, kids}. */
+function parseTags(markup) {
+  const root = { tag: "#root", attrs: {}, kids: [], text: "" };
+  const stack = [root];
+  const tokens = String(markup).match(/<[^>]*>|[^<]+/g) || [];
+  const unescape = (s) => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&");
+  for (const token of tokens) {
+    if (token.startsWith("</")) { if (stack.length > 1) stack.pop(); continue; }
+    if (token.startsWith("<")) {
+      const selfClosing = /\/>$/.test(token);
+      const name = /^<([\w:-]+)/.exec(token)?.[1] || "";
+      const attrs = {};
+      for (const m of token.matchAll(/([\w:-]+)="([^"]*)"/g)) attrs[m[1]] = unescape(m[2]);
+      const node = { tag: name, attrs, kids: [], text: "" };
+      stack[stack.length - 1].kids.push(node);
+      if (!selfClosing) stack.push(node);
+      continue;
+    }
+    const text = unescape(token);
+    const top = stack[stack.length - 1];
+    if (!top) continue;
+    // mrow/math/semantics collect kid nodes; the token elements collect text.
+    if (["mi", "mn", "mo", "mtext", "ms"].includes(top.tag)) top.text += text;
+    else if (text.trim()) top.kids.push({ tag: "#text", attrs: {}, kids: [], text });
+  }
+  return root;
+}
+
+const kidsMathml = (node) => (node?.kids || []).filter((kid) => kid.tag !== "#text");
+const nodeText = (node) => (node ? (node.text || "") + kidsMathml(node).map(nodeText).join("") : "");
+
+/** One MathML element → its OMML spelling. */
+function toOmml(node) {
+  if (!node || node.tag === "#text") return "";
+  switch (node.tag) {
+    case "math": case "semantics": case "mrow": case "mstyle": case "mpadded":
+      return kidsMathml(node).map(toOmml).join("");
+    case "mi": return ommlText(node.text, { italic: true });
+    case "mn": case "mo": case "mtext": case "ms": return ommlText(nodeText(node));
+    case "mspace": return '<m:r><m:t xml:space="preserve"> </m:t></m:r>';
+    case "annotation": case "annotation-xml": return "";
+    case "msup": {
+      const [base, sup] = kidsMathml(node);
+      return `<m:sSup><m:e>${toOmml(base)}</m:e><m:sup>${toOmml(sup)}</m:sup></m:sSup>`;
+    }
+    case "msub": {
+      const [base, sub] = kidsMathml(node);
+      return `<m:sSub><m:e>${toOmml(base)}</m:e><m:sub>${toOmml(sub)}</m:sub></m:sSub>`;
+    }
+    case "msubsup": {
+      const [base, sub, sup] = kidsMathml(node);
+      return `<m:sSubSup><m:e>${toOmml(base)}</m:e><m:sub>${toOmml(sub)}</m:sub><m:sup>${toOmml(sup)}</m:sup></m:sSubSup>`;
+    }
+    case "mfrac": {
+      const [num, den] = kidsMathml(node);
+      return `<m:f><m:num>${toOmml(num)}</m:num><m:den>${toOmml(den)}</m:den></m:f>`;
+    }
+    case "msqrt":
+      return `<m:rad><m:radPr><m:degHide m:val="1"/></m:radPr><m:deg/><m:e>${kidsMathml(node).map(toOmml).join("")}</m:e></m:rad>`;
+    case "mroot": {
+      const [base, deg] = kidsMathml(node);
+      return `<m:rad><m:deg>${toOmml(deg)}</m:deg><m:e>${toOmml(base)}</m:e></m:rad>`;
+    }
+    case "mfenced": {
+      const open = node.attrs.open ?? "(";
+      const close = node.attrs.close ?? ")";
+      return `<m:d><m:dPr><m:begChr m:val="${escapeXml(open)}"/><m:endChr m:val="${escapeXml(close)}"/></m:dPr><m:e>${kidsMathml(node).map(toOmml).join("")}</m:e></m:d>`;
+    }
+    case "mtable": {
+      // Word reads an equation as one line; a matrix would need m:m, which
+      // needs the column spec. Rows degrade to spaced runs.
+      return kidsMathml(node).map((row) => kidsMathml(row).map(toOmml).join('<m:r><m:t xml:space="preserve">  </m:t></m:r>')).join("");
+    }
+    default:
+      return kidsMathml(node).map(toOmml).join("") || ommlText(nodeText(node));
+  }
+}
+
+/** KaTeX's MathML output → an OMML fragment (empty when nothing parsed). */
+function mathmlToOmml(mathml) {
+  const at = String(mathml || "").indexOf("<math");
+  if (at < 0) return "";
+  const parsed = parseTags(String(mathml).slice(at));
+  const math = parsed.kids.find((kid) => kid.tag === "math");
+  return math ? kidsMathml(math).map(toOmml).join("") : "";
+}
+
+/** Inline content for Word: plain text runs plus OMML equations. */
+function wordInline(text) {
+  const segments = mathSegments(text);
+  if (!segments.some((seg) => seg.type === "math")) return ommlText(stripInline(text));
+  return segments.map((seg) => {
+    if (seg.type === "text") {
+      const plain = stripInline(seg.text);
+      return plain ? ommlText(plain) : "";
+    }
+    const mathml = renderMath(seg.tex, { block: seg.block, output: "mathml" });
+    const omml = mathml ? mathmlToOmml(mathml) : "";
+    return omml ? `<m:oMath ${OMML_NS}>${omml}</m:oMath>` : ommlText(mathToText(seg.tex));
+  }).join("");
+}
+
+function stripInline(text) {
+  return String(text ?? "")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/\*([^*]+)\*/g, "$1")
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, "$1");
+}
+
 export function readBlocks(markdown) {
   const lines = String(markdown || "").replace(/\r\n/g, "\n").split("\n");
   const blocks = [];
@@ -136,6 +344,29 @@ export function readBlocks(markdown) {
       while (i < lines.length && !/^\s*```/.test(lines[i])) { code.push(lines[i]); i += 1; }
       i += 1;
       blocks.push({ type: "code", lang: fence[1] || "", text: code.join("\n") });
+      continue;
+    }
+
+    // Display math: $$..$$ on its own, \[..\], or a bare \begin{..} env.
+    const dollar = /^\s*\$\$/.exec(line);
+    const bracket = /^\s*\\\[/.exec(line);
+    const begin = /^\s*\\begin\{([^}]+)\}/.exec(line);
+    if (dollar || bracket || begin) {
+      const closing = begin ? `\\end{${begin[1]}}` : (dollar ? "$$" : "\\]");
+      const opening = begin ? begin[0] : (dollar ? "$$" : "\\[");
+      const buf = [line.trim().slice(opening.trim().length)];
+      i += 1;
+      let closed = buf[0].includes(closing);
+      while (i < lines.length && !closed) {
+        buf.push(lines[i]);
+        closed = lines[i].includes(closing);
+        i += 1;
+      }
+      // Trim whatever follows the closing marker, then the marker itself.
+      let tex = buf.join("\n");
+      const cut = tex.indexOf(closing);
+      if (cut >= 0) tex = tex.slice(0, cut);
+      blocks.push({ type: "math", tex: tex.trim(), block: true });
       continue;
     }
 
@@ -196,6 +427,13 @@ export function readBlocks(markdown) {
 // Inline spans for the printable page: bold, italic, code, links. Everything
 // is escaped first, so a model writing markup produces text.
 function inlineHtml(text) {
+  // Math first: TeX carries * and _ that the emphasis rules below would eat.
+  const segments = mathSegments(text);
+  if (segments.some((seg) => seg.type === "math")) {
+    return segments.map((seg) => (seg.type === "text"
+      ? inlineHtml(seg.text)
+      : (renderMath(seg.tex, { block: seg.block }) || escapeXml(seg.tex)))).join("");
+  }
   let out = escapeXml(text);
   out = out.replace(/`([^`]+)`/g, "<code>$1</code>");
   out = out.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
@@ -208,7 +446,10 @@ function inlineHtml(text) {
 export function toHtml(markdown, { title = "Lane 文档" } = {}) {
   const parts = [];
   for (const block of readBlocks(markdown)) {
-    if (block.type === "heading") parts.push(`<h${block.level}>${inlineHtml(block.text)}</h${block.level}>`);
+    if (block.type === "math") {
+      const rendered = renderMath(block.tex, { block: true });
+      parts.push(`<div class="math-block">${rendered || `<code>${escapeXml(block.tex)}</code>`}</div>`);
+    } else if (block.type === "heading") parts.push(`<h${block.level}>${inlineHtml(block.text)}</h${block.level}>`);
     else if (block.type === "code") parts.push(`<pre><code data-lang="${escapeXml(block.lang)}">${escapeXml(block.text)}</code></pre>`);
     else if (block.type === "table") {
       const head = block.head.map((cell) => `<th>${inlineHtml(cell)}</th>`).join("");
@@ -235,6 +476,8 @@ export function toHtml(markdown, { title = "Lane 文档" } = {}) {
   th,td { border: 1px solid #dcdcda; padding: 7px 10px; text-align: left; } th { background: #f4f4f2; }
   blockquote { margin: 0 0 12px; padding: 6px 14px; border-left: 3px solid #cfcfcc; color: #555; }
   a { color: #2d6f4a; }
+  .katex-display { margin: 14px 0; overflow-x: auto; }
+  ${katexStyles()}
 </style></head><body>
 ${parts.join("\n")}
 </body></html>`;
@@ -260,13 +503,22 @@ function runsOf(text, { bold = false, code = false } = {}) {
 }
 
 function paragraph(text, { style = "", bold = false } = {}) {
-  return `<w:p>${style ? `<w:pPr><w:pStyle w:val="${style}"/></w:pPr>` : ""}${runsOf(text, { bold })}</w:p>`;
+  // A heading or paragraph may carry inline formulas; wordInline turns them
+  // into OMML and everything else into plain runs.
+  const props = style ? `<w:pPr><w:pStyle w:val="${style}"/></w:pPr>` : "";
+  return `<w:p>${props}${bold ? ommlText(stripInline(text)) : wordInline(text)}</w:p>`;
 }
 
 export function toDocx(markdown) {
   const body = [];
   for (const block of readBlocks(markdown)) {
-    if (block.type === "heading") body.push(paragraph(block.text, { style: `Heading${Math.min(block.level, 4)}` }));
+    if (block.type === "math") {
+      const mathml = renderMath(block.tex, { block: true, output: "mathml" });
+      const omml = mathml ? mathmlToOmml(mathml) : "";
+      body.push(omml
+        ? `<w:p><m:oMathPara><m:oMath>${omml}</m:oMath></m:oMathPara></w:p>`
+        : `<w:p>${ommlText(mathToText(block.tex))}</w:p>`);
+    } else if (block.type === "heading") body.push(paragraph(block.text, { style: `Heading${Math.min(block.level, 4)}` }));
     else if (block.type === "code") block.text.split("\n").forEach((line) => body.push(`<w:p>${runsOf(line, { code: true })}</w:p>`));
     else if (block.type === "list") {
       block.items.forEach((item, index) => body.push(`<w:p><w:pPr><w:ind w:left="360"/></w:pPr>${runsOf(`${block.ordered ? `${index + 1}. ` : "• "}${item}`)}</w:p>`));
@@ -280,7 +532,7 @@ export function toDocx(markdown) {
   }
 
   const document = `${XML_HEAD}
-<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><w:body>
 ${body.join("\n")}
 <w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134"/></w:sectPr>
 </w:body></w:document>`;
@@ -336,7 +588,10 @@ function sheetXml(rows, { header = false } = {}) {
       const isNumber = header === false && typeof value === "number" && Number.isFinite(value);
       const style = header && rowIndex === 0 ? ' s="1"' : "";
       if (isNumber) return `<c r="${ref}"${style}><v>${value}</v></c>`;
-      return `<c r="${ref}"${style} t="inlineStr"><is><t xml:space="preserve">${escapeXml(value)}</t></is></c>`;
+      // A cell holds text, never markup: inline formulas flatten to Unicode
+      // so a spreadsheet stays a spreadsheet.
+      const cellText = String(value ?? "").replace(/\$([^$\n]+)\$/g, (m, tex) => mathToText(tex));
+      return `<c r="${ref}"${style} t="inlineStr"><is><t xml:space="preserve">${escapeXml(cellText)}</t></is></c>`;
     }).join("");
     return `<row r="${rowIndex + 1}">${cells}</row>`;
   }).join("");
