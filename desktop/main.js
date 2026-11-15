@@ -1509,6 +1509,17 @@ app.whenReady().then(async () => {
           // shows the diagram pipeline, not just the source card.
           await new Promise((resolve) => setTimeout(resolve, view === "chat" ? 900 : 250));
           if (view === "chat") {
+            // A dropped file lands in the composer's own attachment strip, so
+            // the capture shows the preview where the user types.
+            await window.webContents.executeJavaScript(
+              `(() => {
+                const dt = new DataTransfer();
+                dt.items.add(new File(["示意内容"], "示例_便签.txt", { type: "text/plain" }));
+                document.getElementById("chat-input")
+                  ?.dispatchEvent(new DragEvent("drop", { dataTransfer: dt, bubbles: true }));
+              })()`
+            );
+            await new Promise((resolve) => setTimeout(resolve, 400));
             // A mermaid toggle (when the store carries one) gets clicked so the
             // capture shows the diagram pipeline, not just the source card.
             await window.webContents.executeJavaScript(

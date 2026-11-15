@@ -3271,10 +3271,14 @@ body.view-chat .chat-shell { min-height: calc(100vh - 16px); }
 .chat-attach:hover { background: var(--hover-bg); color: var(--ink); }
 .chat-file-input { display: none; }
 
-/* The pending-attachment tray, above the composer card. */
+/* The pending-attachment tray lives inside the composer card, between the
+   input and the action row — the preview is part of what is being typed,
+   not a separate card floating over the transcript. */
 .chat-attach-tray {
   display: flex; flex-wrap: wrap; gap: 6px;
-  padding: 0 6px 8px;
+  padding: 0 4px;
+  border-bottom: 1px solid var(--chat-card-border);
+  padding-bottom: 8px;
 }
 .chat-attach-chip {
   display: inline-flex; align-items: center; gap: 6px;
