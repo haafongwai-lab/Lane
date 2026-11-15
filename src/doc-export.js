@@ -656,5 +656,6 @@ export const DOC_FORMATS = {
   markdown: { label: "Markdown", ext: "md", filter: "Markdown" },
   pdf: { label: "PDF", ext: "pdf", filter: "PDF" },
   docx: { label: "Word", ext: "docx", filter: "Word 文档" },
-  xlsx: { label: "Excel", ext: "xlsx", filter: "Excel 工作簿" }
+  xlsx: { label: "Excel", ext: "xlsx", filter: "Excel 工作簿" },
+  pptx: { label: "PPT", ext: "pptx", filter: "PowerPoint 演示文稿" }
 };

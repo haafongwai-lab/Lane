@@ -84,8 +84,8 @@ test("an answer without a table still yields one openable sheet", () => {
   assert.match(parts.get("xl/worksheets/sheet1.xml"), /只是一段文字/);
 });
 
-test("the four advertised formats are the four writers here", () => {
-  assert.deepEqual(Object.keys(DOC_FORMATS), ["markdown", "pdf", "docx", "xlsx"]);
+test("the five advertised formats are the five writers here", () => {
+  assert.deepEqual(Object.keys(DOC_FORMATS), ["markdown", "pdf", "docx", "xlsx", "pptx"]);
   for (const spec of Object.values(DOC_FORMATS)) {
     assert.ok(spec.ext && spec.filter && spec.label, "every format names its extension and filter");
   }

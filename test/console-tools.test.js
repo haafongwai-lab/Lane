@@ -232,7 +232,7 @@ test("an export proposal is validated and bridged to the writer", async (t) => {
   assert.deepEqual(calls, [{ format: "docx", title: "季度报告", markdown: doc }]);
 
   await assert.rejects(
-    () => executeWriteTool(control, "lane_export_document", { format: "pptx", markdown: "x" }, { exportDocument }),
+    () => executeWriteTool(control, "lane_export_document", { format: "pages", markdown: "x" }, { exportDocument }),
     /未知的导出格式/
   );
   await assert.rejects(

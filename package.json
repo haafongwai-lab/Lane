@@ -48,6 +48,10 @@
       "src/**/*",
       "vendor/**/*",
       "!vendor/originals/**",
+      "node_modules/pptxgenjs/**/*",
+      "node_modules/jszip/**/*",
+      "node_modules/image-size/**/*",
+      "node_modules/@types/node/**/*",
       "package.json",
       "LICENSE",
       "THIRD_PARTY_NOTICES.md",
@@ -81,5 +85,8 @@
       "createStartMenuShortcut": true,
       "shortcutName": "Lane"
     }
+  },
+  "dependencies": {
+    "pptxgenjs": "^4.0.1"
   }
 }

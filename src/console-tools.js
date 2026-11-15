@@ -370,7 +370,7 @@ export const WRITE_TOOL_DEFS = [
       parameters: {
         type: "object",
         properties: {
-          format: { type: "string", enum: ["markdown", "pdf", "docx", "xlsx"], description: "文件格式" },
+          format: { type: "string", enum: ["markdown", "pdf", "docx", "xlsx", "pptx"], description: "文件格式；要演示文稿时用 pptx，正文按 # 标题 / ## 分页 / 列表 / 表格组织" },
           title: { type: "string", description: "文档标题，用作默认文件名" },
           markdown: { type: "string", description: "完整的 Markdown 正文" }
         },
@@ -390,7 +390,7 @@ export const WRITE_TOOL_LABELS = {
   lane_wire_agent: (args) => `${args?.wired === false ? "断开" : "接入"} ${ARGS_NAME[args?.agent] || args?.agent || "客户端"}`,
   lane_toggle_model: (args) => `${args?.enabled === false ? "停用" : "启用"}模型「${String(args?.model || "").trim()}」`,
   lane_daily_checkin: () => "执行今日签到",
-  lane_export_document: (args) => `导出为 ${({ markdown: "Markdown", pdf: "PDF", docx: "Word", xlsx: "Excel" })[args?.format] || args?.format || "文档"}「${String(args?.title || "未命名").trim()}」`
+  lane_export_document: (args) => `导出为 ${({ markdown: "Markdown", pdf: "PDF", docx: "Word", xlsx: "Excel", pptx: "PPT" })[args?.format] || args?.format || "文档"}「${String(args?.title || "未命名").trim()}」`
 };
 
 const ARGS_NAME = {
@@ -467,7 +467,7 @@ export async function executeWriteTool(control, tool, args = {}, { exportDocumen
       // injected by the caller that can reach the dialog.
       const format = String(a.format || "").toLowerCase();
       const markdown = String(a.markdown || "");
-      if (!["markdown", "pdf", "docx", "xlsx"].includes(format)) throw new Error(`未知的导出格式：${format}`);
+      if (!["markdown", "pdf", "docx", "xlsx", "pptx"].includes(format)) throw new Error(`未知的导出格式：${format}`);
       if (!markdown.trim()) throw new Error("没有可导出的内容");
       if (typeof exportDocument !== "function") throw new Error("导出功能不可用");
       const result = await exportDocument({ format, markdown, title: String(a.title || "") });

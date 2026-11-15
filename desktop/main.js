@@ -16,7 +16,8 @@ import { readServers } from "../src/mcp-servers.js";
 import { readConsolePrefs, writeConsolePrefs } from "../src/console-prefs.js";
 import { loadStore, upsertSession, removeSession, renameSession, replaceStore, setActiveSession } from "../src/chat-store.js";
 import { createLocalTools, WRITE_TOOL_DEFS, WRITE_TOOL_LABELS, executeWriteTool } from "../src/console-tools.js";
-import { DOC_FORMATS, toHtml, toDocx, toXlsx } from "../src/doc-export.js";
+import { DOC_FORMATS, toHtml, toDocx, toXlsx, readBlocks } from "../src/doc-export.js";
+import { toPptx } from "../src/ppt-export.js";
 import { CONTROL_TOKEN_HEADER, ensureControlToken } from "../src/control-token.js";
 import { redactForLog } from "../src/redact.js";
 
@@ -999,6 +1000,11 @@ async function exportDocument({ format, markdown, title } = {}) {
     await fs.writeFile(result.filePath, toDocx(body));
   } else if (spec.ext === "xlsx") {
     await fs.writeFile(result.filePath, toXlsx(body));
+  } else if (spec.ext === "pptx") {
+    // The deck follows the document's own outline; readBlocks is the same
+    // reader the other writers use, so every format splits the answer alike.
+    const deck = await toPptx(body, readBlocks(body), { title: String(title || safeTitle) });
+    await fs.writeFile(result.filePath, deck);
   } else {
     // A hidden window renders the printable page; printToPDF writes the PDF
     // bytes and the window is closed either way.
