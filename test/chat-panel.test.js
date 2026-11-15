@@ -104,6 +104,6 @@ test("write tools propose and wait for the user's confirm", () => {
   assert.match(MAIN, /executeWriteTool\(control, String\(tool \|\| ""\)/);
   assert.match(PRELOAD, /chatExecute: \(payload\) => ipcRenderer\.invoke\("lane:chat-execute", payload\)/);
   assert.match(APP, /chatProposalPaint\(answer, msg\.tool\)/);
-  assert.match(APP, /data-proposal-action="confirm"/);
+  assert.match(APP, /confirm\.dataset\.proposalAction = "confirm"/);
   assert.match(MAIN, /本地工具已停用，写操作不可用/);
 });
