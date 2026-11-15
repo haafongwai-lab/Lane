@@ -1,6 +1,6 @@
 import { $ } from "./util.js";
 import { esc, parseMcpJson } from "../format.js";
-import { toast } from "../app.js";
+import { toast } from "./shared.js";
 
 // ---- extensions: MCP + skills ---------------------------------------------
 
@@ -293,6 +293,10 @@ $("#mcp-save").addEventListener("click", async function () {
       server.env = parsePairs(document.getElementById("mcp-env").value);
     }
     var result = await window.lane.mcpUpsert(server);
+    // The connectivity verdict belongs to the config that produced it: a
+    // changed command or URL must not keep presenting the old test result as
+    // current.
+    if (extData.mcpTest) delete extData.mcpTest[server.name];
     var wrote = (result.report || []).filter((r) => r.written && r.written.length).length;
     var blocked = (result.report || []).reduce((n, r) => n + (r.unsupported ? r.unsupported.length : 0), 0);
     toast("已保存，写入 " + wrote + " 个客户端" + (blocked ? "；" + blocked + " 个不支持该类型" : ""));
@@ -358,6 +362,7 @@ $("#mcp-list").addEventListener("click", async function (event) {
     if (!confirm("删除 MCP 服务「" + doomed + "」？会同时从各客户端配置里摘除。")) return;
     try {
       await window.lane.mcpRemove(doomed);
+      if (extData.mcpTest) delete extData.mcpTest[doomed];
       toast("已删除");
       await loadExtensions();
     } catch (error) { toast(error.message || "删除失败", true); }

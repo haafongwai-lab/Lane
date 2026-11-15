@@ -1,8 +1,8 @@
 import { $, $$ } from "./util.js";
 import { esc } from "../format.js";
 import { state } from "./state.js";
-import { toast, command } from "../app.js";
-import { AGENT_SHORT } from "./extensions.js";
+import { command } from "../app.js";
+import { agentLabel, toast } from "./shared.js";
 
 // ---- settings --------------------------------------------------------------
 //
@@ -278,7 +278,7 @@ $("#gateway-port-save").addEventListener("click", async () => {
     }
     const failures = result.failures || [];
     const agents = failures.length
-      ? `${failures.length} 个客户端配置未能更新（${failures.map((f) => `${AGENT_SHORT[f.agent] || f.agent}：${f.message}`).join("；")}），重启后它们仍会连旧端口`
+      ? `${failures.length} 个客户端配置未能更新（${failures.map((f) => `${agentLabel(f.agent)}：${f.message}`).join("；")}），重启后它们仍会连旧端口`
       : result.rewritten?.length
         ? `已同步更新接入配置：${result.rewritten.join("、")}`
         : "当前没有已接入的 Agent，无需改写";

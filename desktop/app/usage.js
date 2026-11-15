@@ -4,10 +4,10 @@ import {
   creditWindowOf, creditBreakdown, tokenWindowsOf
 } from "../format.js";
 import {
-  compact, creditNumber, agentLabel, agentIcon, maskName, upstreamLabel, upstreamIcon
+  compact, creditNumber, agentLabel, agentIcon, maskName, upstreamLabel, upstreamIcon, toast
 } from "./shared.js";
 import { state } from "./state.js";
-import { toast, refresh, renderAccountIdentity } from "../app.js";
+import { refresh, renderAccountIdentity } from "../app.js";
 import { providerViewAccount } from "./accounts.js";
 
 // ---- usage ----------------------------------------------------------------
@@ -559,7 +559,12 @@ export function renderUsageRecent() {
   const rows = all.slice(0, 12);
   $("#usage-recent-count").textContent = rows.length ? `最近 ${rows.length} 条` : "0 条";
   const node = $("#usage-recent");
+  // The ticked rows survive a rebuild: a background refresh (a sign-in, a
+  // manual 刷新) used to land between ticking and 清除选中 and wipe the
+  // selection under the user's hands.
+  const picked = new Set([...node.querySelectorAll("[data-pick]:checked")].map((box) => box.dataset.pick));
   if (!rows.length) {
+    picked.clear();
     node.innerHTML = '<div class="empty">还没有请求。先用 Codex 发起一轮对话。</div>';
     syncRecentSelection();
     return;
@@ -616,9 +621,13 @@ export function renderUsageRecent() {
       <span class="recent-cost"${costTip ? ` data-tip="${esc(costTip)}"` : ""}>${cost}${item.anomaly ? ' <i class="cost-flag" data-tip="同样大小、同样缓存命中率的请求通常远低于此">⚠ 异常</i>' : ""}</span>
     </div>`;
   }).join("");
-  // The re-render created fresh, unchecked boxes: the button's visibility
-  // and count must be recomputed against them, or a cleared selection left
-  // the old 删除选中 button on screen, clicking through to nothing.
+  // The re-render created fresh, unchecked boxes: restore the selection that
+  // was on screen, then recompute the button's visibility and count against
+  // them, or a cleared selection left the old 删除选中 button on screen,
+  // clicking through to nothing.
+  for (const box of node.querySelectorAll("[data-pick]")) {
+    if (picked.has(box.dataset.pick) && !box.disabled) box.checked = true;
+  }
   syncRecentSelection();
 }
 

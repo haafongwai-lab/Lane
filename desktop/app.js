@@ -90,7 +90,10 @@ export function renderAccountIdentity() {
 
 function render() {
   if (!state.snapshot) return;
-  bootOut();
+  // The cover's own lifecycle lives in boot.js, outside this module graph,
+  // so a module failure can never pin it up; this call only ends the hold
+  // early once a snapshot is on screen.
+  window.laneBootOut?.();
   // The re-render replaces the elements any visible popup is attached to;
   // a tip frozen over detached content reads as a bug, so it goes first.
   tipNode.hidden = true;
@@ -122,8 +125,17 @@ function render() {
   $(".route-canvas").classList.toggle("busy", running.length > 0);
   renderRouteAgent(last, { codexOn, claudeOn, zcodeOn, vscodeOn, dshOn });
   // "starting" is what the main process answers while the gateway is coming
-  // up or retrying after a failed start; a fixed "运行中" would mask that.
-  $("#lane-state").textContent = state.snapshot.starting ? "启动中…" : "运行中";
+  // up; "startError" is what a REPEATEDLY failing start answers — showing
+  // 启动中 forever masked failure as progress. The message goes in the
+  // tooltip, and one toast per new failure.
+  const startError = state.snapshot.startError || "";
+  const laneState = $("#lane-state");
+  laneState.textContent = startError ? "启动失败" : state.snapshot.starting ? "启动中…" : "运行中";
+  laneState.title = startError;
+  if (startError && startError !== state.lastStartErrorToasted) {
+    state.lastStartErrorToasted = startError;
+    toast(`网关启动失败：${startError}`, true);
+  }
   // The state belongs to the account the node is describing, not to the
   // gateway as a whole: a card naming one account while reporting another's
   // login would say "已登录" for an account that is not.
@@ -402,27 +414,6 @@ window.lane.onSignIn(async ({ error } = {}) => {
   else toast("登录成功");
   await refresh({ quiet: true });
 });
-
-// The startup cover holds for a minimum span even when the gateway answers
-// instantly - the sequence is ~2.5s long, and fading it at the first
-// snapshot cut it to a blink. A click still skips, and the 4s backstop
-// stays for a gateway that never comes up.
-var bootGone = false;
-var bootShownAt = Date.now();
-var BOOT_MIN_MS = 2800;
-function bootOut() {
-  if (bootGone) return;
-  var wait = Math.max(0, BOOT_MIN_MS - (Date.now() - bootShownAt));
-  if (wait > 0) { setTimeout(bootOut, wait + 30); return; }
-  bootGone = true;
-  var boot = document.getElementById("boot");
-  if (!boot) return;
-  boot.classList.add("gone");
-  setTimeout(function () { if (boot.parentNode) boot.parentNode.removeChild(boot); }, 600);
-}
-// A click during the minimum hold means "skip now", not "queue the fade".
-$("#boot").addEventListener("click", function () { bootGone = true; var b = document.getElementById("boot"); if (b) { b.classList.add("gone"); setTimeout(function () { if (b.parentNode) b.parentNode.removeChild(b); }, 600); } });
-setTimeout(bootOut, 4000 + BOOT_MIN_MS);
 
 refresh();
 setInterval(() => {

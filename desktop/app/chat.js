@@ -1,8 +1,7 @@
 import { $ } from "./util.js";
 import { esc } from "../format.js";
-import { compact } from "./shared.js";
+import { compact, toast } from "./shared.js";
 import { state } from "./state.js";
-import { toast } from "../app.js";
 import { renderMarkdown } from "./markdown.js";
 
 // ---- 问答 -----------------------------------------------------------------
@@ -453,7 +452,10 @@ export function chatSetBusy(busy) {
   if (send) send.hidden = busy;
   if (send) send.disabled = busy || !chatModelList().length;
   if (stop) stop.hidden = !busy;
-  if (input) input.disabled = busy;
+  // The input stays enabled while an answer streams: the design sends a
+  // question typed mid-answer as a queued turn (the busy branch reads it
+  // from the box), and a disabled composer made that path unreachable —
+  // nothing could be typed to queue. The send button still gates it.
   renderChatModels();
   renderChatMcp();
 }
@@ -716,6 +718,11 @@ async function sendChat() {
       // Only a successful turn becomes context; keep the final text only.
       chatHistory.push({ role: "user", content: sentNames ? `${text || "（见附件）"}\n\n附件：${sentNames}` : text }, { role: "assistant", content: final });
       chatTrimHistory({ notify: true });
+      // The raw answer rides on the bubble: a "重新回答" has to match the turn
+      // it replaces against what was STORED, not against the rendered DOM
+      // text — markdown rendering changes the string, so the old comparison
+      // almost never matched and every retry stacked a duplicate turn.
+      if (answer) answer.dataset.chatRaw = final;
     } else if (!result?.cancelled) {
       if (answer) { answer.textContent = result?.error || "请求失败"; answer.classList.add("error"); answer.classList.remove("streaming"); }
       toast(result?.error || "请求失败", true);
@@ -731,6 +738,7 @@ async function sendChat() {
       if (partial) {
         chatHistory.push({ role: "user", content: text }, { role: "assistant", content: partial });
         chatTrimHistory({ notify: true });
+        if (answer) answer.dataset.chatRaw = partial;
       }
     }
   } catch (error) {
@@ -747,7 +755,12 @@ async function sendChat() {
       chatQueued = null;
       const box = $("#chat-input");
       if (box) { box.value = next; box.dispatchEvent(new Event("input")); }
-      sendChat();
+      // A turn that finished inside the send gap must wait out the remainder:
+      // an immediate sendChat was refused by the rate limiter with the queue
+      // already cleared, stranding the message in the box behind a toast.
+      const remaining = CHAT_MIN_GAP_MS - (Date.now() - chatLastSentAt);
+      if (remaining > 0) setTimeout(sendChat, remaining + 50);
+      else sendChat();
     }
   }
 }
@@ -813,7 +826,10 @@ document.addEventListener("click", (event) => {
       : "";
     if (!prompt) { toast("找不到这条回答对应的问题", true); return; }
     // Drop the turn being replaced so the retry does not read as a follow-up.
-    if (chatHistory.length >= 2 && chatHistory[chatHistory.length - 1].content === (body.textContent || "")) {
+    // The match is against the raw answer stamped on this bubble when the
+    // turn completed — comparing rendered text never matched.
+    if (chatHistory.length >= 2 && body.dataset.chatRaw !== undefined
+      && chatHistory[chatHistory.length - 1].content === body.dataset.chatRaw) {
       chatHistory = chatHistory.slice(0, -2);
     }
     const input = $("#chat-input");

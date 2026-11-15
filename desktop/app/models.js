@@ -1,8 +1,8 @@
 import { $ } from "./util.js";
 import { esc, modelStatus } from "../format.js";
-import { maskName, compact, creditRate } from "./shared.js";
+import { maskName, compact, creditRate, toast } from "./shared.js";
 import { state } from "./state.js";
-import { toast, refresh } from "../app.js";
+import { refresh } from "../app.js";
 
 // ---- models ----------------------------------------------------------------
 
@@ -44,6 +44,10 @@ export function renderModels(models, freeAllowance = null, gate = null) {
     const status = modelStatus(model, freeAllowance);
     const provider = String(model.owned_by || model.provider || "workbuddy");
     const on = enabled.has(String(model.id)) || enabled.has(`${provider}:${model.id}`);
+    // A switch in flight keeps its own state: the poll re-renders from the
+    // last snapshot, and the old enabled-set would visibly snap the switch
+    // back between the click and its reply.
+    const pending = state.modelPending.get(`${provider}:${model.id}`);
     // The source column names the account that serves the model. With
     // several accounts live one id can come from more than one of them, and
     // that is exactly what the user has to see to choose between them.
@@ -69,7 +73,7 @@ export function renderModels(models, freeAllowance = null, gate = null) {
       <code${ownerTip ? ` data-tip="${esc(ownerTip)}"` : ""}>${esc(owner)}</code>
       <span class="model-status${status.tone ? ` ${status.tone}` : ""}"${status.title ? ` data-tip="${esc(status.title)}"` : ""}>${esc(status.text)}${status.hint ? `<small>${esc(status.hint)}</small>` : ""}</span>
       <label class="model-switch" data-tip="${on ? "移除后 Agent 不再读取该模型" : "添加后 Agent 才能读取该模型"}">
-        <input type="checkbox" data-model-add="${esc(model.id)}" data-model-provider="${esc(provider)}"${on ? " checked" : ""}>
+        <input type="checkbox" data-model-add="${esc(model.id)}" data-model-provider="${esc(provider)}"${pending !== undefined ? (pending ? " checked" : "") : (on ? " checked" : "")}>
         <span></span>
       </label>
     </div>`;
@@ -84,13 +88,17 @@ $("#model-list").addEventListener("change", async (event) => {
   const box = event.target.closest("input[data-model-add]");
   if (!box) return;
   box.disabled = true;
+  const pendingKey = `${box.dataset.modelProvider || ""}:${box.dataset.modelAdd}`;
+  state.modelPending.set(pendingKey, box.checked);
   try {
     await window.lane.setModel(box.dataset.modelAdd, box.checked, box.dataset.modelProvider || "");
     toast(box.checked ? `已添加 ${box.dataset.modelAdd}，Agent 可以读取` : `已移除 ${box.dataset.modelAdd}，Agent 不再读取`);
   } catch (error) {
     toast(`操作失败：${error.message}`, true);
+    state.modelPending.delete(pendingKey);
     box.checked = !box.checked;
   } finally {
+    state.modelPending.delete(pendingKey);
     box.disabled = false;
     refresh({ quiet: true });
   }

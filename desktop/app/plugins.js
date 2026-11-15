@@ -1,6 +1,6 @@
 import { $ } from "./util.js";
 import { esc } from "../format.js";
-import { toast } from "../app.js";
+import { toast } from "./shared.js";
 
 // ---- plugins ---------------------------------------------------------------
 

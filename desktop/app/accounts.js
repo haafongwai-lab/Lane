@@ -182,25 +182,27 @@ export function renderCheckin() {
   }, 0);
 
   // One sentence answers "how is today going"; everything else on the card
-  // is schedule or failure detail.
-  const state = $("#checkin-state");
+  // is schedule or failure detail. The node is named stateNode, not state:
+  // a local `state` would shadow the imported store for the whole function
+  // body and put the read above into its temporal dead zone.
+  const stateNode = $("#checkin-state");
   const sub = $("#checkin-state-sub");
   const hhmm = `${String(settings.hour).padStart(2, "0")}:${String(settings.minute).padStart(2, "0")}`;
   const retryNote = failed ? `${failed} 个失败，稍后自动重试` : "";
   if (!total) {
-    state.textContent = accounts.length ? "暂无可签到的账号" : "还没有账号";
+    stateNode.textContent = accounts.length ? "暂无可签到的账号" : "还没有账号";
     sub.textContent = accounts.length ? "开启的账号到点自动签到" : "登录账号后每天自动领取积分";
   } else if (settings.enabled === false) {
-    state.textContent = "自动签到已关闭";
+    stateNode.textContent = "自动签到已关闭";
     sub.textContent = `打开开关后每天 ${hhmm} 定时领取`;
   } else if (done === total) {
-    state.textContent = `今日已全部签到（${done}/${total}）`;
+    stateNode.textContent = `今日已全部签到（${done}/${total}）`;
     sub.textContent = `${reward > 0 ? `共领 ${creditNumber(reward)} 积分 · ` : ""}明天 ${hhmm} 再来`;
   } else if (done === 0) {
-    state.textContent = "今日还未签到";
+    stateNode.textContent = "今日还未签到";
     sub.textContent = retryNote || `自动签到 ${nextCheckinText(settings)}`;
   } else {
-    state.textContent = `今日已签 ${done} / ${total}`;
+    stateNode.textContent = `今日已签 ${done} / ${total}`;
     sub.textContent = retryNote || `下次自动签到 ${nextCheckinText(settings)}`;
   }
 

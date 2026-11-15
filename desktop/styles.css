@@ -1701,7 +1701,7 @@ h1 {
 .panel-head .text-button { margin-left: 2px; }
 
 /* Startup cover: a brand moment while the gateway comes up, fading into the
-   routing page on the first snapshot (app.js calls bootOut). */.boot {
+   routing page on the first snapshot (boot.js owns the fade). */.boot {
   position: fixed; inset: 0; z-index: 80;
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 13px;
   background: var(--boot-bg);

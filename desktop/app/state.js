@@ -29,7 +29,14 @@ export const state = {
   hideDshLoaded: false,
   hideDshPending: false,
   redactLoaded: false,
-  redactPending: false
+  redactPending: false,
+  // A model switch still waiting on its command: the 3s poll re-renders the
+  // model list from the last snapshot, and without this the switch visibly
+  // snapped back mid-flight and invited a second conflicting click.
+  modelPending: new Map(),
+  // The gateway start failure already surfaced as a toast: the poll re-reads
+  // it every 3s, and one failure must not toast forever.
+  lastStartErrorToasted: null
 };
 
 try { state.accountMasked = localStorage.getItem("lane.accountMasked") === "1"; } catch {}
