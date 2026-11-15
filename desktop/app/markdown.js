@@ -18,7 +18,7 @@ let katexStarted = false;
 function katexReady() {
   if (katexStarted) return;
   katexStarted = true;
-  import("../../../vendor/katex/katex.mjs")
+  import("../../vendor/katex/katex.mjs")
     .then((mod) => {
       katex = mod.default ?? mod;
       upgradeMath();

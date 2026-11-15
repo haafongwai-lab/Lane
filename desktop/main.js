@@ -1503,7 +1503,9 @@ app.whenReady().then(async () => {
           await window.webContents.executeJavaScript(
             `document.querySelector('.nav[data-view="${view}"]')?.click()`
           );
-          await new Promise((resolve) => setTimeout(resolve, 250));
+          // The chat view lazy-loads KaTeX on its first math placeholder; the
+          // typeset needs a beat longer than a plain view switch.
+          await new Promise((resolve) => setTimeout(resolve, view === "chat" ? 900 : 250));
           // The usage view's charts need a beat more, and its 15-day range
           // exercises the widest bar layout the page ever renders.
           if (view === "activity") {

@@ -2803,12 +2803,16 @@ body.view-chat .chat-shell { min-height: calc(100vh - 16px); }
 }
 .chat-session-tools { display: none; flex: 0 0 auto; gap: 2px; }
 .chat-session-row:hover .chat-session-tools { display: inline-flex; }
+.chat-session-row.renaming { background: var(--dsh-row-hover); }
+.chat-session-row.renaming .chat-session-tools { display: none; }
 .chat-session-edit {
-  flex: 1 1 auto; min-width: 0; padding: 4px 6px;
-  border: 1px solid var(--green); border-radius: 6px;
-  background: var(--dsh-menu-surface); color: var(--dsh-ink);
+  flex: 1 1 auto; min-width: 0; padding: 3px 8px;
+  border: 1px solid var(--green); border-radius: 8px;
+  background: transparent; color: var(--dsh-ink);
   font: 500 12.5px/20px var(--font-sans);
 }
+.chat-session-edit:focus { outline: none; box-shadow: 0 0 0 1px var(--green); }
+.chat-session-edit::selection { background: rgba(45, 111, 74, .28); }
 .chat-sessions-footer {
   display: flex; gap: 10px; margin-top: 4px; padding: 8px 6px 4px;
   border-top: 1px solid var(--line-soft);
@@ -3139,9 +3143,21 @@ body.view-chat .chat-shell { min-height: calc(100vh - 16px); }
 
 .chat-msg.user .chat-actions { justify-content: flex-end; }
 /* ‹ i / n › under a message with sibling versions. */
-.chat-branch { display: inline-flex; align-items: center; gap: 4px; margin-top: 4px; font: 11px/1.4 var(--font-mono); color: var(--faint); }
-.chat-branch .chat-action { padding: 1px 6px; }
-.chat-branch-label { min-width: 36px; text-align: center; }
+.chat-branch {
+  display: inline-flex; align-items: center; gap: 2px; margin-top: 6px;
+  font: 500 11px/1 var(--font-mono); color: var(--dsh-ink-2);
+}
+/* The arrows are quiet circles, not the bordered pills the other actions
+   wear: two glyphs and a fraction read better as one bare instrument. */
+.chat-branch .chat-action {
+  width: 20px; height: 20px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 0; border-radius: 6px;
+  font: 500 13px/1 var(--font-mono);
+}
+.chat-branch .chat-action:hover:not(:disabled) { background: var(--chat-hover); }
+.chat-branch .chat-action:disabled { opacity: .28; cursor: default; background: transparent; }
+.chat-branch-label { min-width: 42px; text-align: center; font-variant-numeric: tabular-nums; letter-spacing: .04em; }
 .chat-math { font-size: 1.02em; }
 .chat-math.block { margin: 10px 0; overflow-x: auto; }
 .chat-math:not(.block) { display: inline-block; }

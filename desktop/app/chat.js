@@ -198,6 +198,9 @@ function startSessionRename(id, anchor) {
   if (!row || row.querySelector(".chat-session-edit")) return;
   const record = chatSessions.find((s) => s.id === id);
   if (!record) return;
+  // The row is in renaming mode: its 重命名/删除 tools hide (they mean
+  // nothing mid-rename) and the field takes the whole width.
+  row.classList.add("renaming");
   const open = row.querySelector(".chat-session-open");
   const editor = document.createElement("input");
   editor.type = "text";
