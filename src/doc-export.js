@@ -651,7 +651,7 @@ ${sheets.map((sheet, index) => `<Override PartName="/xl/worksheets/sheet${index 
   ]);
 }
 
-/** The four formats the panel offers, with their file extensions. */
+/** The formats the panel offers, with their file extensions. */
 export const DOC_FORMATS = {
   markdown: { label: "Markdown", ext: "md", filter: "Markdown" },
   pdf: { label: "PDF", ext: "pdf", filter: "PDF" },

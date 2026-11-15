@@ -661,6 +661,12 @@ function chatProposalPaint(answer, tool) {
   if (tool.name === "lane_export_document") {
     const size = String(raw.markdown || "").length;
     args.textContent = `${String(raw.format || "").toUpperCase()} · ${raw.title || "未命名"} · ${size} 字符`;
+  } else if (tool.name === "lane_make_poster") {
+    // A poster's arguments are a design spec, not content: name the canvas and
+    // the layout so the card reads as a design choice.
+    const sizeLabel = ({ square: "1:1 方图", story: "9:16 竖屏", wide: "16:9 横版", poster: "A4 海报" })[raw.size] || "1:1 方图";
+    const layoutLabel = ({ bold: "大标题", editorial: "编辑风", gradient: "渐变", grid: "网格" })[raw.layout] || "大标题";
+    args.textContent = `${sizeLabel} · ${layoutLabel} — ${raw.title || "未命名"}`;
   } else {
     args.textContent = JSON.stringify(raw);
   }

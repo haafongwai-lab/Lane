@@ -18,6 +18,7 @@ import { loadStore, upsertSession, removeSession, renameSession, replaceStore, s
 import { createLocalTools, WRITE_TOOL_DEFS, WRITE_TOOL_LABELS, executeWriteTool } from "../src/console-tools.js";
 import { DOC_FORMATS, toHtml, toDocx, toXlsx, readBlocks } from "../src/doc-export.js";
 import { toPptx } from "../src/ppt-export.js";
+import { POSTER_SIZES, normalizePosterSpec, posterFileName, posterHtml } from "../src/poster-export.js";
 import { CONTROL_TOKEN_HEADER, ensureControlToken } from "../src/control-token.js";
 import { redactForLog } from "../src/redact.js";
 
@@ -1032,6 +1033,63 @@ async function exportDocument({ format, markdown, title } = {}) {
 
 handleIpc("lane:doc-export", async (_event, payload = {}) => exportDocument(payload));
 
+// ---- cover / poster rendering --------------------------------------------
+// A cover is DRAWN, not generated: the model supplies a design spec (title,
+// palette, layout, motif) and a hidden window lays it out at the target pixel
+// size; a screenshot turns that frame into the PNG. Same offscreen pattern as
+// the PDF path, one step earlier in the pipeline — and the same reason: no
+// image library ships, and no text model is asked to paint.
+async function exportPoster({ spec, title } = {}) {
+  const design = normalizePosterSpec({ title: String(title || ""), ...(spec || {}) });
+  const size = POSTER_SIZES[design.size];
+  const result = await dialog.showSaveDialog(window, {
+    title: "制作封面图",
+    defaultPath: posterFileName(design),
+    filters: [{ name: "PNG 图片", extensions: ["png"] }]
+  });
+  if (result.canceled || !result.filePath) return { saved: false };
+
+  const viewer = new BrowserWindow({
+    show: false,
+    frame: false,
+    webPreferences: { offscreen: true, sandbox: true, contextIsolation: true, nodeIntegration: false }
+  });
+  try {
+    await viewer.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(posterHtml(design))}`);
+    // capturePage() is clipped by the window's viewport, and Windows refuses to
+    // grow a window past the display's work area — a 1080-square cover came out
+    // 902×816. CDP's device-metrics override decouples the layout viewport from
+    // the window, so the canvas renders whole at any screen size.
+    const dbg = viewer.webContents.debugger;
+    if (!dbg.isAttached()) dbg.attach("1.3");
+    await dbg.sendCommand("Emulation.setDeviceMetricsOverride", {
+      width: size.w, height: size.h, deviceScaleFactor: 1, mobile: false
+    });
+    // Let the font stack resolve and the gradients paint before the snapshot.
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    const shot = await Promise.race([
+      dbg.sendCommand("Page.captureScreenshot", { format: "png", captureBeyondViewport: true, fromSurface: true }),
+      new Promise((_, reject) => setTimeout(() => reject(new Error("封面渲染超时")), 15_000))
+    ]);
+    const png = Buffer.from(String(shot?.data || ""), "base64");
+    // A blank page still yields a PNG, so size alone cannot prove success —
+    // but a few hundred bytes means the layout never painted.
+    if (png.length < 2000) throw new Error("封面渲染失败：画面为空");
+    await fs.writeFile(result.filePath, png);
+    return { saved: true, path: result.filePath, format: "封面图", width: size.w, height: size.h };
+  } finally {
+    // Detach before destroying: a window torn down with an attached debugger
+    // logs a protocol error on the way out.
+    try {
+      const dbg = viewer.webContents.debugger;
+      if (dbg.isAttached()) dbg.detach();
+    } catch {}
+    viewer.destroy();
+  }
+}
+
+handleIpc("lane:poster-export", async (_event, payload = {}) => exportPoster(payload));
+
 handleIpc("lane:chat-store", async (_event, payload = {}) => {
   const op = String(payload.op || "");
   if (op === "load") return loadStore();
@@ -1132,7 +1190,8 @@ handleIpc("lane:chat-execute", async (_event, { tool, args } = {}) => {
   return executeWriteTool(control, String(tool || ""), args || {}, {
     // The dialog and the file writers live here, so the executor gets them
     // injected rather than duplicating the save flow.
-    exportDocument: (request) => exportDocument(request)
+    exportDocument: (request) => exportDocument(request),
+    exportPoster: (request) => exportPoster(request)
   });
 });
 

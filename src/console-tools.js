@@ -366,7 +366,7 @@ export const WRITE_TOOL_DEFS = [
     type: "function",
     function: {
       name: "lane_export_document",
-      description: "把回答内容导出成文件（Markdown / PDF / Word / Excel）。只在用户要求生成或导出文档时提议。markdown 参数放要导出的完整 Markdown 正文（标题、列表、表格都会保留；Excel 会用正文里的表格）。",
+      description: "把回答内容导出成文件（Markdown / PDF / Word / Excel / PPT）。只在用户要求生成或导出文档时提议。markdown 参数放要导出的完整 Markdown 正文（标题、列表、表格都会保留；Excel 会用正文里的表格）。",
       parameters: {
         type: "object",
         properties: {
@@ -375,6 +375,38 @@ export const WRITE_TOOL_DEFS = [
           markdown: { type: "string", description: "完整的 Markdown 正文" }
         },
         required: ["format", "markdown"]
+      }
+    }
+  },
+  {
+    type: "function",
+    function: {
+      name: "lane_make_poster",
+      description: "制作一张封面图 / 海报（PNG）。只排版文字与几何图形，不生成插画。只在你已经拟好文案时提议：标题要短、有力量，副标题一句话，要点最多 4 条。",
+      parameters: {
+        type: "object",
+        properties: {
+          title: { type: "string", description: "主标题，尽量 6–14 字，最多 40 字" },
+          subtitle: { type: "string", description: "一句副标题或说明，最多 60 字" },
+          kicker: { type: "string", description: "标题上方的小标签，2–8 个字，例如「新品发布」" },
+          bullets: { type: "array", items: { type: "string" }, description: "要点，最多 4 条，每条不超过 20 字" },
+          footer: { type: "string", description: "页脚文字，例如日期或署名" },
+          layout: { type: "string", enum: ["bold", "editorial", "gradient", "grid"], description: "版式：bold 大标题压底、editorial 居中编辑风、gradient 渐变背景、grid 网格技术风" },
+          size: { type: "string", enum: ["square", "story", "wide", "poster"], description: "尺寸：square 1:1 社媒方图、story 9:16 竖屏、wide 16:9 横版、poster A4 海报" },
+          motif: { type: "string", enum: ["none", "circles", "grid", "diagonal"], description: "装饰图形" },
+          palette: {
+            type: "object",
+            description: "配色，全部用 #RRGGBB",
+            properties: {
+              bg: { type: "string", description: "背景色" },
+              ink: { type: "string", description: "主文字色" },
+              muted: { type: "string", description: "次要文字色" },
+              accent: { type: "string", description: "主强调色" },
+              accent2: { type: "string", description: "次强调色" }
+            }
+          }
+        },
+        required: ["title"]
       }
     }
   }
@@ -390,7 +422,8 @@ export const WRITE_TOOL_LABELS = {
   lane_wire_agent: (args) => `${args?.wired === false ? "断开" : "接入"} ${ARGS_NAME[args?.agent] || args?.agent || "客户端"}`,
   lane_toggle_model: (args) => `${args?.enabled === false ? "停用" : "启用"}模型「${String(args?.model || "").trim()}」`,
   lane_daily_checkin: () => "执行今日签到",
-  lane_export_document: (args) => `导出为 ${({ markdown: "Markdown", pdf: "PDF", docx: "Word", xlsx: "Excel", pptx: "PPT" })[args?.format] || args?.format || "文档"}「${String(args?.title || "未命名").trim()}」`
+  lane_export_document: (args) => `导出为 ${({ markdown: "Markdown", pdf: "PDF", docx: "Word", xlsx: "Excel", pptx: "PPT" })[args?.format] || args?.format || "文档"}「${String(args?.title || "未命名").trim()}」`,
+  lane_make_poster: (args) => `制作封面图「${String(args?.title || "未命名").trim()}」`
 };
 
 const ARGS_NAME = {
@@ -413,7 +446,7 @@ async function resolveAccount(control, wanted) {
  * argument passes the validations below — a proposal card can carry anything
  * the model typed, so the executor is the security boundary.
  */
-export async function executeWriteTool(control, tool, args = {}, { exportDocument = null } = {}) {
+export async function executeWriteTool(control, tool, args = {}, { exportDocument = null, exportPoster = null } = {}) {
   if (!control) throw new Error("控制中心还不可用");
   const spec = WRITE_TOOL_DEFS.find((t) => t.function.name === tool);
   if (!spec) throw new Error(`未知的写操作：${tool}`);
@@ -472,6 +505,17 @@ export async function executeWriteTool(control, tool, args = {}, { exportDocumen
       if (typeof exportDocument !== "function") throw new Error("导出功能不可用");
       const result = await exportDocument({ format, markdown, title: String(a.title || "") });
       return result?.saved ? `已导出 ${result.format} 文件：${result.path}` : "已取消导出";
+    }
+    case "lane_make_poster": {
+      // Same bridge as the document export: the dialog and the offscreen
+      // renderer live in main, the spec validation there, the confirmation here.
+      const spec = { ...a };
+      delete spec.title;
+      if (typeof exportPoster !== "function") throw new Error("封面渲染不可用");
+      const result = await exportPoster({ spec, title: String(a.title || "") });
+      return result?.saved
+        ? `已生成封面图（${result.width}×${result.height}）：${result.path}`
+        : "已取消封面制作";
     }
     default:
       throw new Error(`未知的写操作：${tool}`);

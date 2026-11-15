@@ -155,11 +155,11 @@ test("a missing control centre is reported, not crashed into", async () => {
   await assert.rejects(() => impl.lane_usage({}), /控制中心/);
 });
 
-test("the write table proposes six low-risk, reversible actions", () => {
+test("the write table proposes seven low-risk, reversible actions", () => {
   assert.deepEqual(
     WRITE_TOOL_DEFS.map((t) => t.function.name),
     ["lane_switch_account", "lane_set_account", "lane_wire_agent", "lane_toggle_model",
-      "lane_daily_checkin", "lane_export_document"]
+      "lane_daily_checkin", "lane_export_document", "lane_make_poster"]
   );
   for (const t of WRITE_TOOL_DEFS) {
     assert.match(t.function.description, /提议|明确要求/, "each description says when the model may ask");
@@ -242,5 +242,44 @@ test("an export proposal is validated and bridged to the writer", async (t) => {
   await assert.rejects(
     () => executeWriteTool(control, "lane_export_document", { format: "pdf", markdown: "x" }, {}),
     /导出功能不可用/
+  );
+});
+
+test("a poster proposal is bridged as a design spec, not as prose", async () => {
+  const calls = [];
+  const exportPoster = async (request) => {
+    calls.push(request);
+    return { saved: true, width: 1080, height: 1080, path: "C:/tmp/封面.png" };
+  };
+  const done = await executeWriteTool(
+    {},
+    "lane_make_poster",
+    {
+      title: "把模型接进任何编辑器", subtitle: "一个本地网关。", kicker: "Lane 0.3",
+      bullets: ["一次接入"], layout: "bold", size: "square", motif: "diagonal",
+      palette: { bg: "#0B0F14" }
+    },
+    { exportPoster }
+  );
+  assert.match(done, /已生成封面图（1080×1080）/);
+  // The title travels beside the spec, so the save-name and the drawing agree
+  // on it; everything else is the design.
+  assert.deepEqual(calls, [{
+    spec: {
+      subtitle: "一个本地网关。", kicker: "Lane 0.3", bullets: ["一次接入"],
+      layout: "bold", size: "square", motif: "diagonal", palette: { bg: "#0B0F14" }
+    },
+    title: "把模型接进任何编辑器"
+  }]);
+
+  // A cancelled dialog is an outcome, not an error.
+  const cancelled = await executeWriteTool({}, "lane_make_poster", { title: "T" }, {
+    exportPoster: async () => ({ saved: false })
+  });
+  assert.match(cancelled, /已取消/);
+
+  await assert.rejects(
+    () => executeWriteTool({}, "lane_make_poster", { title: "T" }, {}),
+    /封面渲染不可用/
   );
 });
