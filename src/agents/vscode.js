@@ -258,7 +258,14 @@ export async function connectVscode({
   const list = Array.isArray(groups) ? groups : [];
   const models = await readModels(providerModels);
   const first = models[0] || { id: "auto", name: "Auto" };
-  const previousDefault = document["chat.defaultModel"];
+  // The user's own default is snapshotted only while it is still theirs: a
+  // second connect saw the default already naming Lane and overwrote the
+  // snapshot with `lane/<id>`, so disconnect restored Lane's own id into a
+  // group it had just deleted and the picker pointed at nothing.
+  const currentDefault = String(document["chat.defaultModel"] || "");
+  const previousDefault = currentDefault.startsWith(TOKEN_PREFIX)
+    ? state.vscode?.previousDefault
+    : document["chat.defaultModel"];
   const next = list.filter((group) => !isLaneGroup(group));
   next.unshift(laneGroup(models.length ? models : [first], gateway));
   await writeJson(paths.models, next);

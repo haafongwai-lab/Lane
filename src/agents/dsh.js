@@ -268,6 +268,19 @@ export async function connectDsh({ env = process.env, gateway = gatewayBase(), p
   // The default the file asks for now, so a supported choice is kept.
   let requestedModel = "";
   let requestedEffort = "";
+  // The user's own default-model entry is kept for disconnect to restore:
+  // connect rewrites its three config lines, and without a snapshot the
+  // user's own choice was gone for good. Only the FIRST snapshot is kept —
+  // an entry already naming Lane carries Lane's own lines, not the user's
+  // (the vscode.js lesson).
+  let previousDefaultModel = state.dsh?.previousDefaultModel || null;
+  const priorDefault = locateEntry(lines, DEFAULT_MODEL_ENTRY);
+  if (priorDefault && !previousDefaultModel) {
+    const slice = lines.slice(priorDefault.start, priorDefault.end);
+    if (!slice.some((line) => new RegExp(`^\\s*provider:\\s*["']?${PROVIDER_ID}`).test(line))) {
+      previousDefaultModel = slice;
+    }
+  }
   const defaultRange = locateEntry(lines, DEFAULT_MODEL_ENTRY);
   if (defaultRange) {
     for (let i = defaultRange.start; i < defaultRange.end; i += 1) {
@@ -368,7 +381,8 @@ export async function connectDsh({ env = process.env, gateway = gatewayBase(), p
     connected: true,
     gateway,
     configPath: file,
-    hadFile: state.dsh?.hadFile ?? hadFile
+    hadFile: state.dsh?.hadFile ?? hadFile,
+    ...(previousDefaultModel ? { previousDefaultModel } : {})
   };
   await writeState(state, env);
 
@@ -414,7 +428,21 @@ export async function disconnectDsh({ env = process.env } = {}) {
   }
 
   const [start, end] = providers.entry;
-  const next = [...lines.slice(0, start), ...lines.slice(end)].join("\n");
+  let kept = [...lines.slice(0, start), ...lines.slice(end)];
+  // The default model this connect rewrote is put back: a snapshot restores
+  // the user's own entry; without one, an entry still naming Lane's (now
+  // removed) provider left the harness with a default it cannot route, so
+  // the entry goes and the harness falls back to asking.
+  const restore = Array.isArray(saved.previousDefaultModel) ? saved.previousDefaultModel : null;
+  const current = locateEntry(kept, DEFAULT_MODEL_ENTRY);
+  if (current && restore?.length) {
+    kept = [...kept.slice(0, current.start), ...restore, ...kept.slice(current.end)];
+  } else if (current) {
+    const namesLane = kept.slice(current.start, current.end)
+      .some((line) => new RegExp(`^\\s*provider:\\s*["']?${PROVIDER_ID}`).test(line));
+    if (namesLane) kept = [...kept.slice(0, current.start), ...kept.slice(current.end)];
+  }
+  const next = kept.join("\n");
   // A patch layer Lane created entirely leaves as no file.
   if (!saved.hadFile && !next.trim()) {
     await fs.rm(file, { force: true });
