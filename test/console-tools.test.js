@@ -155,10 +155,11 @@ test("a missing control centre is reported, not crashed into", async () => {
   await assert.rejects(() => impl.lane_usage({}), /控制中心/);
 });
 
-test("the write table proposes five low-risk, reversible actions", () => {
+test("the write table proposes six low-risk, reversible actions", () => {
   assert.deepEqual(
     WRITE_TOOL_DEFS.map((t) => t.function.name),
-    ["lane_switch_account", "lane_set_account", "lane_wire_agent", "lane_toggle_model", "lane_daily_checkin"]
+    ["lane_switch_account", "lane_set_account", "lane_wire_agent", "lane_toggle_model",
+      "lane_daily_checkin", "lane_export_document"]
   );
   for (const t of WRITE_TOOL_DEFS) {
     assert.match(t.function.description, /提议|明确要求/, "each description says when the model may ask");
@@ -211,4 +212,35 @@ test("the executor refuses unknown tools, clients, accounts and empty edits", as
   await assert.rejects(() => executeWriteTool(control, "lane_wire_agent", { agent: "cursor", wired: true }), /未知客户端/);
   await assert.rejects(() => executeWriteTool(control, "lane_toggle_model", { model: "nope", enabled: true }), /没有找到模型/);
   await assert.rejects(() => executeWriteTool(control, "lane_set_account", { account: "a1" }), /没有指定要更改的项目/);
+});
+
+test("an export proposal is validated and bridged to the writer", async (t) => {
+  const calls = [];
+  const control = {};
+  const exportDocument = async (request) => {
+    calls.push(request);
+    return { saved: true, format: "Word", path: "C:/tmp/报告.docx" };
+  };
+  const doc = ["# 季度报告", "", "正文"].join("\n");
+  const done = await executeWriteTool(
+    control,
+    "lane_export_document",
+    { format: "docx", title: "季度报告", markdown: doc },
+    { exportDocument }
+  );
+  assert.match(done, /已导出 Word 文件/);
+  assert.deepEqual(calls, [{ format: "docx", title: "季度报告", markdown: doc }]);
+
+  await assert.rejects(
+    () => executeWriteTool(control, "lane_export_document", { format: "pptx", markdown: "x" }, { exportDocument }),
+    /未知的导出格式/
+  );
+  await assert.rejects(
+    () => executeWriteTool(control, "lane_export_document", { format: "pdf", markdown: "   " }, { exportDocument }),
+    /没有可导出的内容/
+  );
+  await assert.rejects(
+    () => executeWriteTool(control, "lane_export_document", { format: "pdf", markdown: "x" }, {}),
+    /导出功能不可用/
+  );
 });

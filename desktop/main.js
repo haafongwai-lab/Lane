@@ -16,6 +16,7 @@ import { readServers } from "../src/mcp-servers.js";
 import { readConsolePrefs, writeConsolePrefs } from "../src/console-prefs.js";
 import { loadStore, upsertSession, removeSession, renameSession, replaceStore, setActiveSession } from "../src/chat-store.js";
 import { createLocalTools, WRITE_TOOL_DEFS, WRITE_TOOL_LABELS, executeWriteTool } from "../src/console-tools.js";
+import { DOC_FORMATS, toHtml, toDocx, toXlsx } from "../src/doc-export.js";
 import { CONTROL_TOKEN_HEADER, ensureControlToken } from "../src/control-token.js";
 import { redactForLog } from "../src/redact.js";
 
@@ -975,6 +976,56 @@ handleIpc("lane:console-cancel", async (_event, { id } = {}) => {
 // this side is durability and the archive dialogs: a JSON store in the data
 // directory written at a turn's end — never mid-stream — plus one small
 // completion for the automatic title.
+// ---- document export -----------------------------------------------------
+// A confirmed export proposal lands here: the dialog picks the target, and
+// the document is built from the answer's Markdown. PDF goes through
+// Electron's own printToPDF on a hidden window, so no PDF library ships.
+async function exportDocument({ format, markdown, title } = {}) {
+  const spec = DOC_FORMATS[String(format || "")];
+  if (!spec) throw new Error(`未知的导出格式：${format}`);
+  const body = String(markdown || "");
+  if (!body.trim()) throw new Error("没有可导出的内容");
+  const safeTitle = String(title || "Lane 文档").replace(/[\/:*?"<>|]/g, "-").slice(0, 60) || "Lane 文档";
+  const result = await dialog.showSaveDialog(window, {
+    title: `导出为 ${spec.label}`,
+    defaultPath: `${safeTitle}.${spec.ext}`,
+    filters: [{ name: spec.filter, extensions: [spec.ext] }]
+  });
+  if (result.canceled || !result.filePath) return { saved: false };
+
+  if (spec.ext === "md") {
+    await writeTextAtomic(result.filePath, body);
+  } else if (spec.ext === "docx") {
+    await fs.writeFile(result.filePath, toDocx(body));
+  } else if (spec.ext === "xlsx") {
+    await fs.writeFile(result.filePath, toXlsx(body));
+  } else {
+    // A hidden window renders the printable page; printToPDF writes the PDF
+    // bytes and the window is closed either way.
+    const viewer = new BrowserWindow({
+      show: false,
+      webPreferences: { offscreen: true, sandbox: true, contextIsolation: true, nodeIntegration: false }
+    });
+    try {
+      const html = toHtml(body, { title: safeTitle });
+      await viewer.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+      // Let fonts and layout settle before the snapshot.
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const pdf = await viewer.webContents.printToPDF({
+        pageSize: "A4",
+        printBackground: true,
+        margins: { top: 0, bottom: 0, left: 0, right: 0 }
+      });
+      await fs.writeFile(result.filePath, pdf);
+    } finally {
+      viewer.destroy();
+    }
+  }
+  return { saved: true, path: result.filePath, format: spec.label };
+}
+
+handleIpc("lane:doc-export", async (_event, payload = {}) => exportDocument(payload));
+
 handleIpc("lane:chat-store", async (_event, payload = {}) => {
   const op = String(payload.op || "");
   if (op === "load") return loadStore();
@@ -1072,7 +1123,11 @@ handleIpc("lane:chat-execute", async (_event, { tool, args } = {}) => {
   const prefs = await readConsolePrefs().catch(() => null);
   if (prefs?.localTools === false) throw new Error("本地工具已停用，写操作不可用");
   if (!control) throw new Error("控制中心还不可用");
-  return executeWriteTool(control, String(tool || ""), args || {});
+  return executeWriteTool(control, String(tool || ""), args || {}, {
+    // The dialog and the file writers live here, so the executor gets them
+    // injected rather than duplicating the save flow.
+    exportDocument: (request) => exportDocument(request)
+  });
 });
 
 handleIpc("lane:clear-history", async (_event, { ids } = {}) => {

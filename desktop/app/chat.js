@@ -655,7 +655,15 @@ function chatProposalPaint(answer, tool) {
   title.textContent = tool.label || tool.name || "写操作";
   const args = document.createElement("div");
   args.className = "chat-proposal-args";
-  args.textContent = JSON.stringify(tool.args || {});
+  // An export proposal carries the whole document in its arguments; the card
+  // names the shape (format, size) instead of dumping the body.
+  const raw = tool.args || {};
+  if (tool.name === "lane_export_document") {
+    const size = String(raw.markdown || "").length;
+    args.textContent = `${String(raw.format || "").toUpperCase()} · ${raw.title || "未命名"} · ${size} 字符`;
+  } else {
+    args.textContent = JSON.stringify(raw);
+  }
   const row = document.createElement("div");
   row.className = "chat-proposal-row";
   const confirm = document.createElement("button");

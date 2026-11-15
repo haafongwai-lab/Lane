@@ -1,0 +1,405 @@
+import zlib from "node:zlib";
+
+/**
+ * Document export for the chat panel: a Markdown answer becomes a Markdown
+ * file, a printable HTML page (the main process turns it into a PDF), a Word
+ * document, or an Excel workbook.
+ *
+ * Zero dependencies, deliberately. A .docx and an .xlsx are ZIP containers of
+ * small XML files, and the ZIP writer below is the same shape as the tarball
+ * reader the plugin store already keeps: a hand-rolled format, a handful of
+ * entries, no library. PDFs are Electron's own printToPDF over the HTML this
+ * module produces.
+ */
+
+// ---- a minimal ZIP writer -------------------------------------------------
+
+const CRC_TABLE = (() => {
+  const table = new Int32Array(256);
+  for (let n = 0; n < 256; n += 1) {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c;
+  }
+  return table;
+})();
+
+export function crc32(buffer) {
+  let crc = -1;
+  for (const byte of buffer) crc = CRC_TABLE[(crc ^ byte) & 0xff] ^ (crc >>> 8);
+  return (crc ^ -1) >>> 0;
+}
+
+function dosDateTime(date = new Date()) {
+  const time = (date.getHours() << 11) | (date.getMinutes() << 5) | Math.floor(date.getSeconds() / 2);
+  const day = ((date.getFullYear() - 1980) << 9) | ((date.getMonth() + 1) << 5) | date.getDate();
+  return { time, day };
+}
+
+/**
+ * Builds a ZIP archive (STORE or DEFLATE per entry) from `[name, data]` pairs.
+ * Only what the OOXML writers below need: no ZIP64, no encryption, no
+ * directories — every file is stored flat with forward slashes, which is what
+ * Word and Excel expect.
+ */
+export function zip(entries) {
+  const { time, day } = dosDateTime();
+  const locals = [];
+  const centrals = [];
+  let offset = 0;
+  for (const [name, raw] of entries) {
+    const data = Buffer.isBuffer(raw) ? raw : Buffer.from(String(raw), "utf8");
+    const nameBuf = Buffer.from(name, "utf8");
+    const crc = crc32(data);
+    const deflated = zlib.deflateRawSync(data);
+    // Emit whichever is smaller; STORE is valid and keeps tiny XML files
+    // readable in a hex editor.
+    const useDeflate = deflated.length < data.length;
+    const body = useDeflate ? deflated : data;
+    const method = useDeflate ? 8 : 0;
+
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);       // version needed
+    local.writeUInt16LE(0x0800, 6);   // UTF-8 names
+    local.writeUInt16LE(method, 8);
+    local.writeUInt16LE(time, 10);
+    local.writeUInt16LE(day, 12);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(body.length, 18);
+    local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    local.writeUInt16LE(0, 28);
+    locals.push(local, nameBuf, body);
+
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0x0800, 8);
+    central.writeUInt16LE(method, 10);
+    central.writeUInt16LE(time, 12);
+    central.writeUInt16LE(day, 14);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(body.length, 20);
+    central.writeUInt32LE(data.length, 24);
+    central.writeUInt16LE(nameBuf.length, 28);
+    central.writeUInt16LE(0, 30);
+    central.writeUInt16LE(0, 32);
+    central.writeUInt16LE(0, 34);
+    central.writeUInt16LE(0, 36);
+    central.writeUInt32LE(0, 38);
+    central.writeUInt32LE(offset, 42);
+    centrals.push(central, nameBuf);
+
+    offset += local.length + nameBuf.length + body.length;
+  }
+  const centralBuf = Buffer.concat(centrals);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(0, 4);
+  end.writeUInt16LE(0, 6);
+  end.writeUInt16LE(entries.length, 8);
+  end.writeUInt16LE(entries.length, 10);
+  end.writeUInt32LE(centralBuf.length, 12);
+  end.writeUInt32LE(offset, 16);
+  end.writeUInt16LE(0, 20);
+  return Buffer.concat([...locals, centralBuf, end]);
+}
+
+// ---- Markdown → blocks ----------------------------------------------------
+
+const escapeXml = (value) => String(value ?? "")
+  .replace(/&/g, "&amp;")
+  .replace(/</g, "&lt;")
+  .replace(/>/g, "&gt;")
+  .replace(/"/g, "&quot;");
+
+/**
+ * A deliberately small block reader: headings, paragraphs, fenced code,
+ * bullet/numbered lists, tables and quotes. It mirrors the chat renderer's
+ * own subset rather than importing a Markdown library — the input is a chat
+ * answer, not arbitrary prose.
+ */
+export function readBlocks(markdown) {
+  const lines = String(markdown || "").replace(/\r\n/g, "\n").split("\n");
+  const blocks = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (!line.trim()) { i += 1; continue; }
+
+    const fence = /^\s*```([\w+-]*)/.exec(line);
+    if (fence) {
+      const code = [];
+      i += 1;
+      while (i < lines.length && !/^\s*```/.test(lines[i])) { code.push(lines[i]); i += 1; }
+      i += 1;
+      blocks.push({ type: "code", lang: fence[1] || "", text: code.join("\n") });
+      continue;
+    }
+
+    const head = /^(#{1,6})\s+(.*)$/.exec(line);
+    if (head) {
+      blocks.push({ type: "heading", level: head[1].length, text: head[2].trim() });
+      i += 1;
+      continue;
+    }
+
+    // A pipe table: header row + |---| separator.
+    if (/^\s*\|/.test(line) && i + 1 < lines.length && /^\s*\|?\s*:?-{2,}:?/.test(lines[i + 1])) {
+      const cells = (row) => row.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((cell) => cell.trim());
+      const head = cells(line);
+      const rows = [];
+      i += 2;
+      while (i < lines.length && /^\s*\|/.test(lines[i])) { rows.push(cells(lines[i])); i += 1; }
+      blocks.push({ type: "table", head, rows });
+      continue;
+    }
+
+    const bullet = /^\s*([-*+])\s+(.*)$/.exec(line);
+    const ordered = /^\s*\d+[.)]\s+(.*)$/.exec(line);
+    if (bullet || ordered) {
+      const items = [];
+      const asOrdered = Boolean(ordered);
+      while (i < lines.length) {
+        const hit = asOrdered ? /^\s*\d+[.)]\s+(.*)$/.exec(lines[i]) : /^\s*[-*+]\s+(.*)$/.exec(lines[i]);
+        if (!hit) break;
+        items.push(hit[1].trim());
+        i += 1;
+      }
+      blocks.push({ type: "list", ordered: asOrdered, items });
+      continue;
+    }
+
+    if (/^>\s?/.test(line)) {
+      const quote = [];
+      while (i < lines.length && /^>\s?/.test(lines[i])) { quote.push(lines[i].replace(/^>\s?/, "")); i += 1; }
+      blocks.push({ type: "quote", text: quote.join(" ") });
+      continue;
+    }
+
+    const para = [line.trim()];
+    i += 1;
+    while (i < lines.length && lines[i].trim()
+      && !/^\s*```/.test(lines[i]) && !/^#{1,6}\s+/.test(lines[i])
+      && !/^\s*([-*+]|\d+[.)])\s+/.test(lines[i]) && !/^>\s?/.test(lines[i])
+      && !/^\s*\|/.test(lines[i])) {
+      para.push(lines[i].trim());
+      i += 1;
+    }
+    blocks.push({ type: "paragraph", text: para.join(" ") });
+  }
+  return blocks;
+}
+
+// Inline spans for the printable page: bold, italic, code, links. Everything
+// is escaped first, so a model writing markup produces text.
+function inlineHtml(text) {
+  let out = escapeXml(text);
+  out = out.replace(/`([^`]+)`/g, "<code>$1</code>");
+  out = out.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  out = out.replace(/\*([^*]+)\*/g, "<em>$1</em>");
+  out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2">$1</a>');
+  return out;
+}
+
+/** The printable HTML page a PDF is made from, and the document's own preview. */
+export function toHtml(markdown, { title = "Lane 文档" } = {}) {
+  const parts = [];
+  for (const block of readBlocks(markdown)) {
+    if (block.type === "heading") parts.push(`<h${block.level}>${inlineHtml(block.text)}</h${block.level}>`);
+    else if (block.type === "code") parts.push(`<pre><code data-lang="${escapeXml(block.lang)}">${escapeXml(block.text)}</code></pre>`);
+    else if (block.type === "table") {
+      const head = block.head.map((cell) => `<th>${inlineHtml(cell)}</th>`).join("");
+      const body = block.rows.map((row) => `<tr>${row.map((cell) => `<td>${inlineHtml(cell)}</td>`).join("")}</tr>`).join("");
+      parts.push(`<table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`);
+    } else if (block.type === "list") {
+      const tag = block.ordered ? "ol" : "ul";
+      parts.push(`<${tag}>${block.items.map((item) => `<li>${inlineHtml(item)}</li>`).join("")}</${tag}>`);
+    } else if (block.type === "quote") parts.push(`<blockquote>${inlineHtml(block.text)}</blockquote>`);
+    else parts.push(`<p>${inlineHtml(block.text)}</p>`);
+  }
+  return `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>${escapeXml(title)}</title>
+<style>
+  @page { size: A4; margin: 18mm 16mm; }
+  body { font: 14px/1.75 "Microsoft YaHei UI", "Segoe UI", sans-serif; color: #1a1a1a; margin: 0; }
+  h1 { font-size: 26px; margin: 0 0 18px; } h2 { font-size: 20px; margin: 26px 0 10px; }
+  h3 { font-size: 17px; margin: 22px 0 8px; } h4,h5,h6 { font-size: 15px; margin: 18px 0 6px; }
+  p { margin: 0 0 12px; } ul,ol { margin: 0 0 12px; padding-left: 24px; } li { margin: 3px 0; }
+  code { font: 12px/1.6 Consolas, monospace; background: #f3f3f2; padding: 1px 5px; border-radius: 4px; }
+  pre { background: #f6f6f5; border: 1px solid #e8e8e6; border-radius: 8px; padding: 12px 14px; overflow: auto; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; margin: 0 0 14px; font-size: 13px; }
+  th,td { border: 1px solid #dcdcda; padding: 7px 10px; text-align: left; } th { background: #f4f4f2; }
+  blockquote { margin: 0 0 12px; padding: 6px 14px; border-left: 3px solid #cfcfcc; color: #555; }
+  a { color: #2d6f4a; }
+</style></head><body>
+${parts.join("\n")}
+</body></html>`;
+}
+
+// ---- Word (.docx) ---------------------------------------------------------
+
+const XML_HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+
+function runsOf(text, { bold = false, code = false } = {}) {
+  // A paragraph's runs: the inline markers the chat renders are stripped here
+  // rather than re-parsed into Word character runs — a document made of one
+  // run per line is what a chat answer needs.
+  const plain = String(text || "")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/\*([^*]+)\*/g, "$1")
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, "$1");
+  const props = [];
+  if (bold) props.push("<w:b/>");
+  if (code) props.push('<w:rFonts w:ascii="Consolas" w:hAnsi="Consolas"/>');
+  return `<w:r>${props.length ? `<w:rPr>${props.join("")}</w:rPr>` : ""}<w:t xml:space="preserve">${escapeXml(plain)}</w:t></w:r>`;
+}
+
+function paragraph(text, { style = "", bold = false } = {}) {
+  return `<w:p>${style ? `<w:pPr><w:pStyle w:val="${style}"/></w:pPr>` : ""}${runsOf(text, { bold })}</w:p>`;
+}
+
+export function toDocx(markdown) {
+  const body = [];
+  for (const block of readBlocks(markdown)) {
+    if (block.type === "heading") body.push(paragraph(block.text, { style: `Heading${Math.min(block.level, 4)}` }));
+    else if (block.type === "code") block.text.split("\n").forEach((line) => body.push(`<w:p>${runsOf(line, { code: true })}</w:p>`));
+    else if (block.type === "list") {
+      block.items.forEach((item, index) => body.push(`<w:p><w:pPr><w:ind w:left="360"/></w:pPr>${runsOf(`${block.ordered ? `${index + 1}. ` : "• "}${item}`)}</w:p>`));
+    } else if (block.type === "quote") body.push(`<w:p><w:pPr><w:ind w:left="360"/><w:rPr><w:i/></w:rPr></w:pPr>${runsOf(block.text)}</w:p>`);
+    else if (block.type === "table") {
+      // Word tables in the minimal dialect: a borderless grid of cells reads
+      // worse than a labelled paragraph, so each row becomes a line.
+      body.push(paragraph(block.head.join("　|　"), { bold: true }));
+      for (const row of block.rows) body.push(paragraph(row.join("　|　")));
+    } else body.push(paragraph(block.text));
+  }
+
+  const document = `${XML_HEAD}
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+${body.join("\n")}
+<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134"/></w:sectPr>
+</w:body></w:document>`;
+
+  const styles = `${XML_HEAD}
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Microsoft YaHei UI" w:eastAsia="Microsoft YaHei UI" w:hAnsi="Microsoft YaHei UI"/><w:sz w:val="22"/></w:rPr></w:rPrDefault></w:docDefaults>
+<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:pPr><w:spacing w:before="240" w:after="120"/></w:pPr><w:rPr><w:b/><w:sz w:val="40"/></w:rPr></w:style>
+<w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:pPr><w:spacing w:before="200" w:after="100"/></w:pPr><w:rPr><w:b/><w:sz w:val="32"/></w:rPr></w:style>
+<w:style w:type="paragraph" w:styleId="Heading3"><w:name w:val="heading 3"/><w:pPr><w:spacing w:before="160" w:after="80"/></w:pPr><w:rPr><w:b/><w:sz w:val="26"/></w:rPr></w:style>
+<w:style w:type="paragraph" w:styleId="Heading4"><w:name w:val="heading 4"/><w:pPr><w:spacing w:before="140" w:after="60"/></w:pPr><w:rPr><w:b/><w:sz w:val="24"/></w:rPr></w:style>
+</w:styles>`;
+
+  return zip([
+    ["[Content_Types].xml", `${XML_HEAD}
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+<Default Extension="xml" ContentType="application/xml"/>
+<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
+</Types>`],
+    ["_rels/.rels", `${XML_HEAD}
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>`],
+    ["word/_rels/document.xml.rels", `${XML_HEAD}
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+</Relationships>`],
+    ["word/document.xml", document],
+    ["word/styles.xml", styles]
+  ]);
+}
+
+// ---- Excel (.xlsx) --------------------------------------------------------
+
+function colName(index) {
+  let n = index + 1;
+  let name = "";
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    name = String.fromCharCode(65 + rem) + name;
+    n = Math.floor((n - 1) / 26);
+  }
+  return name;
+}
+
+function sheetXml(rows, { header = false } = {}) {
+  const body = rows.map((row, rowIndex) => {
+    const cells = row.map((value, colIndex) => {
+      const ref = `${colName(colIndex)}${rowIndex + 1}`;
+      const isNumber = header === false && typeof value === "number" && Number.isFinite(value);
+      const style = header && rowIndex === 0 ? ' s="1"' : "";
+      if (isNumber) return `<c r="${ref}"${style}><v>${value}</v></c>`;
+      return `<c r="${ref}"${style} t="inlineStr"><is><t xml:space="preserve">${escapeXml(value)}</t></is></c>`;
+    }).join("");
+    return `<row r="${rowIndex + 1}">${cells}</row>`;
+  }).join("");
+  return `${XML_HEAD}
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+<sheetData>${body}</sheetData></worksheet>`;
+}
+
+/**
+ * The workbook. Tables in the answer each become a sheet (header row, then
+ * rows); with no table at all the answer's own lines become one sheet, so
+ * exporting plain text still yields something openable.
+ */
+export function toXlsx(markdown) {
+  const tables = readBlocks(markdown).filter((block) => block.type === "table");
+  const sheets = tables.length
+    ? tables.map((table, index) => ({ name: `表 ${index + 1}`, rows: [table.head, ...table.rows] }))
+    : [{ name: "内容", rows: String(markdown || "").split("\n").map((line) => [line]) }];
+
+  const workbook = `${XML_HEAD}
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+<sheets>${sheets.map((sheet, index) => `<sheet name="${escapeXml(sheet.name.slice(0, 31))}" sheetId="${index + 1}" r:id="rId${index + 1}"/>`).join("")}</sheets>
+</workbook>`;
+
+  const rels = `${XML_HEAD}
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+${sheets.map((sheet, index) => `<Relationship Id="rId${index + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${index + 1}.xml"/>`).join("\n")}
+<Relationship Id="rId${sheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+</Relationships>`;
+
+  const styles = `${XML_HEAD}
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+<fonts count="2"><font><sz val="11"/><name val="Microsoft YaHei UI"/></font><font><b/><sz val="11"/><name val="Microsoft YaHei UI"/></font></fonts>
+<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>
+<borders count="1"><border/></borders>
+<cellStyleXfs count="1"><xf/></cellStyleXfs>
+<cellXfs count="2"><xf xfId="0"/><xf xfId="0" fontId="1"/></cellXfs>
+</styleSheet>`;
+
+  return zip([
+    ["[Content_Types].xml", `${XML_HEAD}
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+<Default Extension="xml" ContentType="application/xml"/>
+<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
+${sheets.map((sheet, index) => `<Override PartName="/xl/worksheets/sheet${index + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join("\n")}
+</Types>`],
+    ["_rels/.rels", `${XML_HEAD}
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>`],
+    ["xl/workbook.xml", workbook],
+    ["xl/_rels/workbook.xml.rels", rels],
+    ["xl/styles.xml", styles],
+    ...sheets.map((sheet, index) => [`xl/worksheets/sheet${index + 1}.xml`, sheetXml(sheet.rows, { header: true })])
+  ]);
+}
+
+/** The four formats the panel offers, with their file extensions. */
+export const DOC_FORMATS = {
+  markdown: { label: "Markdown", ext: "md", filter: "Markdown" },
+  pdf: { label: "PDF", ext: "pdf", filter: "PDF" },
+  docx: { label: "Word", ext: "docx", filter: "Word 文档" },
+  xlsx: { label: "Excel", ext: "xlsx", filter: "Excel 工作簿" }
+};

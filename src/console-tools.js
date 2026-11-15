@@ -361,6 +361,22 @@ export const WRITE_TOOL_DEFS = [
       description: "执行今日签到（全部账号）。只在用户明确要求签到时提议；一天一次，重复提议没有意义。",
       parameters: { type: "object", properties: {} }
     }
+  },
+  {
+    type: "function",
+    function: {
+      name: "lane_export_document",
+      description: "把回答内容导出成文件（Markdown / PDF / Word / Excel）。只在用户要求生成或导出文档时提议。markdown 参数放要导出的完整 Markdown 正文（标题、列表、表格都会保留；Excel 会用正文里的表格）。",
+      parameters: {
+        type: "object",
+        properties: {
+          format: { type: "string", enum: ["markdown", "pdf", "docx", "xlsx"], description: "文件格式" },
+          title: { type: "string", description: "文档标题，用作默认文件名" },
+          markdown: { type: "string", description: "完整的 Markdown 正文" }
+        },
+        required: ["format", "markdown"]
+      }
+    }
   }
 ];
 
@@ -373,7 +389,8 @@ export const WRITE_TOOL_LABELS = {
   },
   lane_wire_agent: (args) => `${args?.wired === false ? "断开" : "接入"} ${ARGS_NAME[args?.agent] || args?.agent || "客户端"}`,
   lane_toggle_model: (args) => `${args?.enabled === false ? "停用" : "启用"}模型「${String(args?.model || "").trim()}」`,
-  lane_daily_checkin: () => "执行今日签到"
+  lane_daily_checkin: () => "执行今日签到",
+  lane_export_document: (args) => `导出为 ${({ markdown: "Markdown", pdf: "PDF", docx: "Word", xlsx: "Excel" })[args?.format] || args?.format || "文档"}「${String(args?.title || "未命名").trim()}」`
 };
 
 const ARGS_NAME = {
@@ -396,7 +413,7 @@ async function resolveAccount(control, wanted) {
  * argument passes the validations below — a proposal card can carry anything
  * the model typed, so the executor is the security boundary.
  */
-export async function executeWriteTool(control, tool, args = {}) {
+export async function executeWriteTool(control, tool, args = {}, { exportDocument = null } = {}) {
   if (!control) throw new Error("控制中心还不可用");
   const spec = WRITE_TOOL_DEFS.find((t) => t.function.name === tool);
   if (!spec) throw new Error(`未知的写操作：${tool}`);
@@ -442,6 +459,19 @@ export async function executeWriteTool(control, tool, args = {}) {
       const done = rows.filter((row) => row.status === "done");
       const reward = done.reduce((sum, row) => sum + (Number(row.reward) || 0), 0);
       return `签到完成（${done.length}/${rows.length} 个账号）${reward ? `，共 +${reward} 积分` : ""}`;
+    }
+    case "lane_export_document": {
+      // The file write itself lives in the main process (it owns the save
+      // dialog), so this branch is a bridge: the panel asks it to run the
+      // dialog, and the executor reports the outcome. `exportDocument` is
+      // injected by the caller that can reach the dialog.
+      const format = String(a.format || "").toLowerCase();
+      const markdown = String(a.markdown || "");
+      if (!["markdown", "pdf", "docx", "xlsx"].includes(format)) throw new Error(`未知的导出格式：${format}`);
+      if (!markdown.trim()) throw new Error("没有可导出的内容");
+      if (typeof exportDocument !== "function") throw new Error("导出功能不可用");
+      const result = await exportDocument({ format, markdown, title: String(a.title || "") });
+      return result?.saved ? `已导出 ${result.format} 文件：${result.path}` : "已取消导出";
     }
     default:
       throw new Error(`未知的写操作：${tool}`);
