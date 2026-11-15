@@ -171,6 +171,13 @@ function render() {
   $("#vscode-connect-state").classList.toggle("on", vscodeOn);
   $("#dsh-connect-state").textContent = dshOn ? "已接入" : "未接入";
   $("#dsh-connect-state").classList.toggle("on", dshOn);
+  // One toggle per client: the button reads its action off the row's state —
+  // the chip beside the client's name carries the state itself.
+  $("#codex-connect").textContent = codexOn ? "断开" : "接入";
+  $("#claude-connect").textContent = claudeOn ? "断开" : "接入";
+  $("#zcode-connect").textContent = zcodeOn ? "断开" : "接入";
+  $("#vscode-connect").textContent = vscodeOn ? "断开" : "接入";
+  $("#dsh-connect").textContent = dshOn ? "断开" : "接入";
   // The settings page owns the port field now; keep it from being cleared
   // while the user is typing, and only fill it once.
   const portField = $("#gateway-port");
@@ -366,16 +373,22 @@ $$(".nav").forEach((button) => button.addEventListener("click", () => go(button.
 $("#refresh-agents").addEventListener("click", () => refresh());
 $("#refresh-models").addEventListener("click", () => refresh());
 
-$("#codex-connect").addEventListener("click", () => command("connect", { agent: "codex" }, "Codex 已接入，请新建会话"));
-$("#codex-disconnect").addEventListener("click", () => command("disconnect", { agent: "codex" }, "Codex 已断开"));
-$("#claude-connect").addEventListener("click", () => command("connect", { agent: "claude-desktop" }, "Claude Desktop 已接入，请重启客户端"));
-$("#claude-disconnect").addEventListener("click", () => command("disconnect", { agent: "claude-desktop" }, "Claude Desktop 已断开"));
-$("#zcode-connect").addEventListener("click", () => command("connect", { agent: "zcode" }, "ZCode 已接入，请重启客户端"));
-$("#vscode-connect").addEventListener("click", () => command("connect", { agent: "vscode" }, "VS Code 已接入，请重载窗口"));
-$("#dsh-connect").addEventListener("click", () => command("connect", { agent: "dsh" }, "DeepSeek Harness 已接入，请重启客户端"));
-$("#zcode-disconnect").addEventListener("click", () => command("disconnect", { agent: "zcode" }, "ZCode 已断开"));
-$("#vscode-disconnect").addEventListener("click", () => command("disconnect", { agent: "vscode" }, "VS Code 已断开"));
-$("#dsh-disconnect").addEventListener("click", () => command("disconnect", { agent: "dsh" }, "DeepSeek Harness 已断开"));
+// One toggle per client: the button's label follows the row's state (render),
+// and the click reads the live snapshot, so a stale label cannot act twice —
+// two clicks always land as wire-then-unwire, never two wires.
+const AGENT_TOGGLES = [
+  ["codex-connect", "codex", "codex", "Codex 已接入，请新建会话", "Codex 已断开"],
+  ["claude-connect", "claudeDesktop", "claude-desktop", "Claude Desktop 已接入，请重启客户端", "Claude Desktop 已断开"],
+  ["zcode-connect", "zcode", "zcode", "ZCode 已接入，请重启客户端", "ZCode 已断开"],
+  ["vscode-connect", "vscode", "vscode", "VS Code 已接入，请重载窗口", "VS Code 已断开"],
+  ["dsh-connect", "dsh", "dsh", "DeepSeek Harness 已接入，请重启客户端", "DeepSeek Harness 已断开"]
+];
+for (const [id, stateKey, agent, wired, dropped] of AGENT_TOGGLES) {
+  $(`#${id}`).addEventListener("click", () => {
+    const on = Boolean(state.snapshot?.agents?.[stateKey]?.connected);
+    command(on ? "disconnect" : "connect", { agent }, on ? dropped : wired);
+  });
+}
 
 $("#test-route").addEventListener("click", async () => {
   const button = $("#test-route");
