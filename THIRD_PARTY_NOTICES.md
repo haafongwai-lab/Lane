@@ -24,6 +24,18 @@ without reaching the registry. No modifications have been made yet —
 notice and permission notice are shipped inside the built application because
 `vendor/**/*` is listed in `build.files`.
 
+## KaTeX (vendored)
+
+The chat panel renders `$...$` and `$$...$$` math through a copy of KaTeX.
+
+- Version: `0.19.1`, unmodified distribution files (`katex.min.js`,
+  `katex.min.css`, `katex.mjs`, the bundled fonts)
+- License: MIT - see <https://github.com/KaTeX/KaTeX/blob/main/LICENSE>
+- Upstream: <https://github.com/KaTeX/KaTeX>
+- Local copy: `vendor/katex/`
+- Loaded lazily by `desktop/app/markdown.js` the first time a message carries
+  math; TeX inside code spans and fenced blocks is never typeset.
+
 ## @magpie-community/opencode-trae-auth (vendored)
 
 Lane uses a copy of `@magpie-community/opencode-trae-auth` for Trae CN and
