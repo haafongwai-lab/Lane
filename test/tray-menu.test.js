@@ -75,11 +75,15 @@ test("the frame survives an empty state, and the model row is gone", () => {
   assert.doesNotMatch(JSON.stringify(rows), /模型开关/, "no model row in the tray");
 });
 
-test("main rebuilds on a clock and degrades the two reads independently", () => {
+test("main rebuilds on a clock and reads accounts() in its real shape", () => {
   const MAIN = read("desktop/main.js");
   assert.match(MAIN, /setInterval\(\(\) => \{ rebuildTrayMenu\(\); \}, 3000\)/);
   assert.match(MAIN, /let lastTrayAccounts = \[\]/);
   assert.match(MAIN, /tray\.setContextMenu\(menu\);/);
+  // control.accounts() answers { accounts, activeId } — treating it as a bare
+  // array kept the tray on its empty cache forever, which is the whole
+  // 没有可用账号 report.
+  assert.match(MAIN, /Array\.isArray\(fresh\?\.accounts\) \? fresh\.accounts : null/);
   // The model toggle is gone from the tray actions too.
   assert.doesNotMatch(MAIN, /toggleModel/);
 });

@@ -553,16 +553,18 @@ async function rebuildTrayMenu() {
   // the account list (and vice versa). The last good list is the fallback —
   // a menu built from it beats 没有可用账号 while one read times out.
   let accountList = lastTrayAccounts;
-  try {
-    const fresh = await control?.accounts();
-    if (Array.isArray(fresh)) {
-      accountList = fresh;
-      lastTrayAccounts = fresh;
-    }
-  } catch {}
   let activeId = "";
   try {
-    activeId = (await control?.activeId()) || "";
+    // control.accounts() answers { accounts, activeId } — one call names both
+    // the list and the route. The bare-array shape is accepted too, so a
+    // future change cannot silently empty the tray again.
+    const fresh = await control?.accounts();
+    const rows = Array.isArray(fresh) ? fresh : Array.isArray(fresh?.accounts) ? fresh.accounts : null;
+    if (rows) {
+      accountList = rows;
+      lastTrayAccounts = rows;
+      activeId = fresh?.activeId || "";
+    }
   } catch {}
   const data = buildTrayMenuData({
     accounts: accountList,
