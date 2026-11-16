@@ -3522,17 +3522,12 @@ main::-webkit-scrollbar-thumb:hover { background: var(--faint); background-clip:
 }
 .camera-result-dot { flex: 0 0 auto; width: 6px; height: 6px; border-radius: 50%; background: var(--green); }
 .camera-result-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.camera-result-count {
-  flex: 0 0 auto; margin-left: 5px; padding: 1px 5px; border-radius: 999px;
-  background: var(--hover-bg); color: var(--muted);
-  font: 600 10px/1.5 var(--font-sans);
-}
 .camera-result-score {
   flex: 0 0 auto; display: flex; align-items: center; gap: 5px;
   font: 10.5px/1 var(--font-mono); color: var(--muted);
 }
 .camera-result-bar {
-  width: 24px; height: 3px; border-radius: 999px;
+  width: 18px; height: 3px; border-radius: 999px;
   background: var(--line); overflow: hidden; display: inline-block;
 }
 .camera-result-bar i { display: block; height: 100%; background: var(--green); border-radius: 999px; }

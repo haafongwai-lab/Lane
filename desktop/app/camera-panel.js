@@ -141,10 +141,12 @@ function renderTracks(force = false) {
     list.innerHTML = "";
     return;
   }
+  // The count rides the label as plain text — a separate pill badge has no
+  // room to live in a two-column row and clipped into an empty bubble.
   list.innerHTML = rows.map((row) => `
     <li class="camera-result">
       <span class="camera-result-dot"></span>
-      <span class="camera-result-name">${esc(row.label)}${row.count > 1 ? `<b class="camera-result-count">×${row.count}</b>` : ""}</span>
+      <span class="camera-result-name">${esc(row.label)}${row.count > 1 ? ` ×${row.count}` : ""}</span>
       <span class="camera-result-score" data-tip="${esc(row.label)} · 置信度 ${Math.round(row.score * 100)}%">
         <span class="camera-result-bar"><i style="width:${Math.round(row.score * 100)}%"></i></span>
         ${Math.round(row.score * 100)}%
