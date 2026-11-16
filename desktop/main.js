@@ -542,8 +542,8 @@ async function runTrayAction(item) {
 /**
  * The tray menu is rebuilt from the live snapshot on a slow clock and kept
  * on the tray with setContextMenu — on Windows a right-click pops whatever
- * menu is set, and popUpContextMenu only works inside the context-menu
- * event's own tick, which the async rebuild cannot be. The staleness is one
+ * menu is set; popping it from outside the context-menu event's own tick —
+ * which the async rebuild cannot be inside of — silently does nothing. The staleness is one
  * interval wide (3s), the same cadence the window's own poll runs on.
  */
 async function rebuildTrayMenu() {
