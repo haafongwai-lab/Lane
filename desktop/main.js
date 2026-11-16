@@ -12,7 +12,6 @@ import { claimOwnership, releaseOwnership } from "../src/owner.js";
 import { readSettings, writeSettings, writeSetting } from "../src/settings.js";
 import { readState, restrictToOwner, writeTextAtomic } from "../src/agents/store.js";
 import { openableUrl } from "./openable.js";
-import { buildTrayMenuData } from "./tray-menu.js";
 import { openMcpSession } from "../src/mcp-session.js";
 import { readServers } from "../src/mcp-servers.js";
 import { readConsolePrefs, writeConsolePrefs } from "../src/console-prefs.js";
@@ -520,81 +519,10 @@ function createWindow() {
   });
 }
 
-async function runTrayAction(item) {
-  if (item.action === "open") { showWindow(); return; }
-  if (item.action === "quit") {
-    quitting = true;
-    await stopGateway().catch(() => {});
-    app.quit();
-    return;
-  }
-  if (!control) return;
-  try {
-    if (item.action === "activate") await control.activate(item.id);
-  } catch (error) {
-    // A switch that fails from the tray has no window to toast in; the log is
-    // the record, and the menu's next rebuild shows the unchanged state.
-    console.error(`lane: tray action ${item.action} failed: ${error?.message || error}`);
-  }
-}
-
-/**
- * The tray menu is rebuilt from the live snapshot on a slow clock and kept
- * on the tray with setContextMenu — on Windows a right-click pops whatever
- * menu is set; popping it from outside the context-menu event's own tick —
- * which the async rebuild cannot be inside of — silently does nothing. The staleness is one
- * interval wide (3s), the same cadence the window's own poll runs on.
- */
-let lastTrayAccounts = [];
-
-async function rebuildTrayMenu() {
-  if (!tray) return;
-  // The two reads degrade independently: a flaky status read must not blank
-  // the account list (and vice versa). The last good list is the fallback —
-  // a menu built from it beats 没有可用账号 while one read times out.
-  let accountList = lastTrayAccounts;
-  let activeId = "";
-  try {
-    // control.accounts() answers { accounts, activeId } — one call names both
-    // the list and the route. The bare-array shape is accepted too, so a
-    // future change cannot silently empty the tray again.
-    const fresh = await control?.accounts();
-    const rows = Array.isArray(fresh) ? fresh : Array.isArray(fresh?.accounts) ? fresh.accounts : null;
-    if (rows) {
-      accountList = rows;
-      lastTrayAccounts = rows;
-      activeId = fresh?.activeId || "";
-    }
-  } catch {}
-  const data = buildTrayMenuData({
-    accounts: accountList,
-    activeId
-  });
-  const menu = Menu.buildFromTemplate(data.map((item) => {
-    if (item.type === "separator") return item;
-    const mapped = { label: item.label, enabled: item.enabled !== false };
-    if (item.type) mapped.type = item.type;
-    if (item.checked != null) mapped.checked = item.checked;
-    if (item.action) mapped.click = () => runTrayAction(item);
-    if (item.submenu) {
-      mapped.submenu = item.submenu.map((entry) => ({
-        label: entry.label,
-        type: entry.type,
-        checked: entry.checked,
-        enabled: entry.enabled !== false,
-        click: () => runTrayAction(entry)
-      }));
-    }
-    return mapped;
-  }));
-  tray.setContextMenu(menu);
-}
-
 function createTray() {
   try {
     tray = new Tray(path.join(DESKTOP_DIR, "assets", "tray.ico"));
     tray.setToolTip("Lane · 本地网关");
-    // An immediate 打开/退出 frame, before the first snapshot lands.
     tray.setContextMenu(Menu.buildFromTemplate([
       { label: "打开 Lane", click: showWindow },
       { type: "separator" },
@@ -607,9 +535,7 @@ function createTray() {
         }
       }
     ]));
-    tray.on("click", showWindow);
     tray.on("double-click", showWindow);
-    setInterval(() => { rebuildTrayMenu(); }, 3000);
   } catch (error) {
     // A missing/corrupt icon or a session without a tray must not silently
     // remove the only way to reopen or quit a hidden window. createWindow's
