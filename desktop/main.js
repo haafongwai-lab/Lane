@@ -540,9 +540,11 @@ async function runTrayAction(item) {
 }
 
 /**
- * The tray menu is rebuilt from the live snapshot every time it opens, so a
- * right-click always shows the current accounts and model gate without the
- * window. Left-click and double-click keep opening the window.
+ * The tray menu is rebuilt from the live snapshot on a slow clock and kept
+ * on the tray with setContextMenu — on Windows a right-click pops whatever
+ * menu is set, and popUpContextMenu only works inside the context-menu
+ * event's own tick, which the async rebuild cannot be. The staleness is one
+ * interval wide (3s), the same cadence the window's own poll runs on.
  */
 async function rebuildTrayMenu() {
   if (!tray) return;
@@ -577,18 +579,29 @@ async function rebuildTrayMenu() {
     }
     return mapped;
   }));
-  tray.popUpContextMenu(menu);
+  tray.setContextMenu(menu);
 }
 
 function createTray() {
   try {
     tray = new Tray(path.join(DESKTOP_DIR, "assets", "tray.ico"));
     tray.setToolTip("Lane · 本地网关");
-    // No setContextMenu: the menu is built fresh on every right-click, so a
-    // switch made from the tray is reflected the next time it opens.
-    tray.on("context-menu", () => { rebuildTrayMenu(); });
+    // An immediate 打开/退出 frame, before the first snapshot lands.
+    tray.setContextMenu(Menu.buildFromTemplate([
+      { label: "打开 Lane", click: showWindow },
+      { type: "separator" },
+      {
+        label: "退出",
+        click: async () => {
+          quitting = true;
+          await stopGateway().catch(() => {});
+          app.quit();
+        }
+      }
+    ]));
     tray.on("click", showWindow);
     tray.on("double-click", showWindow);
+    setInterval(() => { rebuildTrayMenu(); }, 3000);
   } catch (error) {
     // A missing/corrupt icon or a session without a tray must not silently
     // remove the only way to reopen or quit a hidden window. createWindow's

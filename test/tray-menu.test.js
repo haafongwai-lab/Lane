@@ -92,3 +92,14 @@ test("an empty state still opens and quits: the frame survives", () => {
   assert.equal(find(rows, "模型开关").disabled, true);
   assert.equal(find(rows, "模型开关").submenu[0].label, "没有可开关的模型");
 });
+
+test("the tray keeps a live menu: setContextMenu on the rebuild clock", () => {
+  const MAIN = read("desktop/main.js");
+  // Windows pops whatever menu is SET; popUpContextMenu outside the
+  // context-menu event's own tick silently does nothing — the first attempt
+  // built the menu asynchronously and the right-click did nothing at all.
+  assert.match(MAIN, /tray\.setContextMenu\(menu\);/);
+  assert.match(MAIN, /setInterval\(\(\) => \{ rebuildTrayMenu\(\); \}, 3000\)/);
+  assert.doesNotMatch(MAIN, /popUpContextMenu/);
+});
+
