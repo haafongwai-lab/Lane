@@ -244,38 +244,44 @@ test("the label table is the model's own 90-entry map, not the compact guess", a
   assert.equal(labels[89], "toothbrush");
 });
 
-test("the results card ends on the stage's bottom line, rows from the top", () => {
+test("the results card ends on the stage's bottom line, two rows across", () => {
   const CSS = read("desktop/styles.css");
   // The grid stretches both columns to the same height; the results panel
   // takes the sidebar's remainder so its bottom edge is the stage's.
   const gridRule = CSS.match(/\.camera-grid \{[^}]*\}/)[0];
   assert.match(gridRule, /align-items: stretch/);
   assert.match(CSS, /\.camera-result-panel \{[^}]*flex: 1/);
-  // Rows list from the top, straight under the panel head; no empty-state
-  // sentence anywhere — an idle list is simply blank.
+  // Rows run two across in a smaller cut of the same design, from the top;
+  // no empty-state sentence anywhere — an idle list is simply blank.
   const resultsRule = CSS.match(/\.camera-results \{[^}]*\}/)[0];
-  assert.match(resultsRule, /justify-content: flex-start/);
+  assert.match(resultsRule, /grid-template-columns: repeat\(2, minmax\(0, 1fr\)\)/);
+  assert.match(resultsRule, /align-content: start/);
+  const rowRule = CSS.match(/\.camera-result \{[^}]*\}/)[0];
+  assert.match(rowRule, /font-size: 12px/);
   assert.doesNotMatch(CSS, /\.camera-results\.empty/);
   assert.doesNotMatch(CSS, /camera-results-empty/);
   assert.doesNotMatch(PANEL, /没有识别到物体|没有检测到人脸/);
   assert.doesNotMatch(HTML, /camera-results-empty/);
 });
 
-test("待机唤醒 arms on idle and wakes through the main process", () => {
-  // The page: a switch, two trigger checkboxes, and the honest limits stated
-  // where the user turns it on.
-  for (const id of ["camera-wake", "camera-wake-light", "camera-wake-person",
-    "camera-wake-opts", "camera-wake-state"]) {
+test("待机唤醒 is gesture-only: idle five minutes, an open palm wakes", () => {
+  // The page: a switch and the state line. The old light-jump and
+  // person-presence triggers are gone — one deliberate act, not many ways to
+  // be wrong — and the honest limits stay on the hover tip.
+  for (const id of ["camera-wake", "camera-wake-state"]) {
     assert.ok(HTML.includes(`id="${id}"`), `#${id} exists`);
   }
+  assert.doesNotMatch(HTML, /camera-wake-light|camera-wake-person|camera-wake-opts/);
   assert.match(HTML, /data-tip="只覆盖屏幕熄灭/);
   assert.match(HTML, /锁屏只亮屏不解锁/);
-  // The panel: the camera IS the light sensor (32×18 downscale luminance),
-  // the triggers are armed by idle time, and prefs persist.
-  for (const needle of ["sampleLuminance", "const ARM_IDLE_S = 60", "const LIGHT_JUMP = 40",
-    "personVisible", "lane.cameraWake.enabled", "wakeDisplay()", "lane.systemState()"]) {
+  assert.match(HTML, /向镜头张开手掌即唤醒/);
+  // The panel: armed by five idle minutes, gesture mode required, and the
+  // open palm is the only trigger. Prefs persist.
+  for (const needle of ["const ARM_IDLE_S = 300", 'const WAKE_GESTURE = "张开手掌"',
+    "cam.mode !== \"gesture\"", "lane.cameraWake.enabled", "wakeDisplay()", "lane.systemState()"]) {
     assert.ok(PANEL.includes(needle), `camera-panel.js does ${needle}`);
   }
+  assert.doesNotMatch(PANEL, /sampleLuminance|LIGHT_JUMP|personVisible/);
   // The main side: idle time and lock state from powerMonitor, and the wake
   // action nudges the display with a synthetic input instead of shipping a
   // native helper.

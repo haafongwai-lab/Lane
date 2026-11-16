@@ -3488,10 +3488,12 @@ main::-webkit-scrollbar-thumb:hover { background: var(--faint); background-clip:
 .camera-device-select .dsh-menu { left: 0; right: 0; min-width: 0; max-height: 220px; overflow-y: auto; }
 .camera-device-select .dsh-menu button { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .camera-hint { margin-top: 10px; font-size: 11.5px; line-height: 1.6; color: var(--muted); }
+/* Two results per row, a smaller cut of the same row design: the grid fills
+   left-to-right and a lone last item takes one cell. */
 .camera-results {
-  list-style: none; margin: 0; padding: 12px 0; display: flex; flex: 1 1 auto;
-  min-height: 0; flex-direction: column; justify-content: flex-start; gap: 8px;
-  overflow-y: auto;
+  list-style: none; margin: 0; padding: 12px 0; display: grid; flex: 1 1 auto;
+  min-height: 0; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px;
+  align-content: start; overflow-y: auto;
 }
 /* The camera header packs four controls; at window widths where the default
    paddings would push the primary past the card's right edge, the page runs
@@ -3501,32 +3503,26 @@ main::-webkit-scrollbar-thumb:hover { background: var(--faint); background-clip:
 .camera-actions .primary { padding: 6px 12px; font-size: 11.5px; }
 .camera-actions .segmented { padding: 1px; }
 .camera-actions .segmented button { padding: 4px 9px; font-size: 11.5px; }
-/* 待机唤醒: two trigger checkboxes under the head switch; the state line
-   reads in mono like the other camera meters. */
-.camera-wake-opt {
-  display: flex; align-items: center; gap: 8px; margin-top: 10px;
-  font-size: 12.5px; line-height: 1.5; color: var(--ink-soft); cursor: pointer;
-}
-.camera-wake-opt input { accent-color: var(--green); flex: 0 0 auto; }
+/* 待机唤醒: the state line reads in mono like the other camera meters. */
 #camera-wake-state { font: 11.5px/1.6 var(--font-mono); }
 .camera-result {
-  display: flex; align-items: center; gap: 9px;
-  padding: 8px 10px; border-radius: 8px; background: var(--line-soft);
-  font-size: 13px;
+  display: flex; align-items: center; gap: 7px;
+  padding: 6px 8px; border-radius: 8px; background: var(--line-soft);
+  font-size: 12px; min-width: 0;
 }
-.camera-result-dot { flex: 0 0 auto; width: 7px; height: 7px; border-radius: 50%; background: var(--green); }
+.camera-result-dot { flex: 0 0 auto; width: 6px; height: 6px; border-radius: 50%; background: var(--green); }
 .camera-result-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .camera-result-count {
-  flex: 0 0 auto; margin-left: 6px; padding: 1px 7px; border-radius: 999px;
+  flex: 0 0 auto; margin-left: 5px; padding: 1px 5px; border-radius: 999px;
   background: var(--hover-bg); color: var(--muted);
-  font: 600 11px/1.5 var(--font-sans);
+  font: 600 10px/1.5 var(--font-sans);
 }
 .camera-result-score {
-  flex: 0 0 auto; display: flex; align-items: center; gap: 7px;
-  font: 11.5px/1 var(--font-mono); color: var(--muted);
+  flex: 0 0 auto; display: flex; align-items: center; gap: 5px;
+  font: 10.5px/1 var(--font-mono); color: var(--muted);
 }
 .camera-result-bar {
-  width: 36px; height: 4px; border-radius: 999px;
+  width: 24px; height: 3px; border-radius: 999px;
   background: var(--line); overflow: hidden; display: inline-block;
 }
 .camera-result-bar i { display: block; height: 100%; background: var(--green); border-radius: 999px; }
