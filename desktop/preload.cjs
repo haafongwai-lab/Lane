@@ -42,6 +42,10 @@ contextBridge.exposeInMainWorld("lane", {
   chatExport: () => ipcRenderer.invoke("lane:chat-export"),
   chatImport: () => ipcRenderer.invoke("lane:chat-import"),
   chatExecute: (payload) => ipcRenderer.invoke("lane:chat-execute", payload),
+  // The camera page's 待机唤醒: idle time and lock state decide when the
+  // trigger arms, and the wake action nudges the display back on.
+  systemState: () => ipcRenderer.invoke("lane:system-state"),
+  wakeDisplay: () => ipcRenderer.invoke("lane:wake-display"),
   // The frameless titlebar's three buttons.
   windowAction: (action) => ipcRenderer.invoke("lane:window-action", action),
   windowState: () => ipcRenderer.invoke("lane:window-state"),

@@ -1,7 +1,8 @@
-import { app, BrowserWindow, Menu, Tray, dialog, ipcMain, nativeTheme, screen, shell } from "electron";
+import { app, BrowserWindow, Menu, Tray, dialog, ipcMain, nativeTheme, powerMonitor, screen, shell } from "electron";
 import net from "node:net";
 import path from "node:path";
 import fs from "node:fs/promises";
+import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { createControlCenter } from "../src/control-center.js";
 import { createServer } from "../src/server.js";
@@ -1133,6 +1134,48 @@ async function exportPoster({ spec, title } = {}) {
 }
 
 handleIpc("lane:poster-export", async (_event, payload = {}) => exportPoster(payload));
+
+// ---- 待机唤醒 --------------------------------------------------------------
+// The camera page doubles as a presence and light sensor; when the user has
+// been away and something appears — a face, a person, the room light coming
+// on — the display is nudged awake and Lane comes back to the front. Honest
+// limits, stated in the page too: this covers a timed-out display or a locked
+// session, where the system still runs; a true S3 sleep cuts power to the
+// camera and Lane itself, so nothing here can wake the machine from that.
+let systemLocked = false;
+powerMonitor.on("lock-screen", () => { systemLocked = true; });
+powerMonitor.on("unlock-screen", () => { systemLocked = false; });
+
+handleIpc("lane:system-state", async () => ({
+  // Seconds since the last input; the renderer arms the wake trigger on this.
+  idleSeconds: powerMonitor.getSystemIdleTime(),
+  locked: systemLocked
+}));
+
+handleIpc("lane:wake-display", async () => {
+  // Any synthetic input lights the display back up; a one-pixel nudge and its
+  // undo is the cheapest reliable way without shipping a native helper.
+  const script = `
+    Add-Type -Namespace Lane -Name Wake -MemberDefinition '[DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, System.UIntPtr extra);'
+    [Lane.Wake]::mouse_event(1, 1, 0, 0, [System.UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 40
+    [Lane.Wake]::mouse_event(1, 4294967295, 0, 0, [System.UIntPtr]::Zero)
+  `;
+  await new Promise((resolve) => {
+    // A spawn that hangs must not wedge the wake path; the timer ends it.
+    const child = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { windowsHide: true });
+    const timer = setTimeout(() => { child.kill(); resolve(); }, 8000);
+    child.on("exit", () => { clearTimeout(timer); resolve(); });
+    child.on("error", () => { clearTimeout(timer); resolve(); });
+  });
+  // On a locked session the display lights but Lane stays behind the lock —
+  // waking the window over someone else's session is not a thing to do.
+  if (!systemLocked && window) {
+    if (!window.isVisible()) window.show();
+    window.focus();
+  }
+  return { ok: true, locked: systemLocked };
+});
 
 handleIpc("lane:chat-store", async (_event, payload = {}) => {
   const op = String(payload.op || "");

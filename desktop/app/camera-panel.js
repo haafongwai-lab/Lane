@@ -355,6 +355,129 @@ export function cameraOnLeave() {
   if (cam.running) stopCamera();
 }
 
+// ---- 待机唤醒 --------------------------------------------------------------
+//
+// The camera doubles as a light and presence sensor: a 32×18 downscale of the
+// frame gives the average luminance, and the mode's own result rows say
+// whether a person is present. When the user has been away (system idle past
+// ARM_IDLE_S) and a trigger fires, the display is nudged awake through the
+// main process and Lane comes back to the front. The physical limit is stated
+// in the page: a true S3 sleep cuts power to the camera, so there is nothing
+// left to sense — this covers the timed-out display and the locked session,
+// where the system still runs.
+const ARM_IDLE_S = 60;
+const LIGHT_JUMP = 40;
+const PERSON_MS = 1500;
+const WAKE_COOLDOWN_MS = 30000;
+const LUMA_W = 32;
+const LUMA_H = 18;
+
+const wake = {
+  enabled: false, light: true, person: true,
+  luma: null, minLuma: null, idleSeconds: 0, locked: false,
+  personSince: 0, lastWake: 0
+};
+
+let lumaCanvas = null;
+
+function sampleLuminance() {
+  const videoNode = $("#camera-video");
+  if (!videoNode || !videoNode.videoWidth) return null;
+  if (!lumaCanvas) lumaCanvas = document.createElement("canvas");
+  lumaCanvas.width = LUMA_W;
+  lumaCanvas.height = LUMA_H;
+  const c = lumaCanvas.getContext("2d", { willReadFrequently: true });
+  c.drawImage(videoNode, 0, 0, LUMA_W, LUMA_H);
+  const { data } = c.getImageData(0, 0, LUMA_W, LUMA_H);
+  let sum = 0;
+  for (let i = 0; i < data.length; i += 4) {
+    sum += 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+  }
+  return sum / (data.length / 4);
+}
+
+/** Person presence by mode: faces, skeletons, the segmenter's person ratio. */
+function personVisible() {
+  if (cam.mode === "face" || cam.mode === "pose") return cam.boxes.length > 0;
+  if (cam.mode === "segment") return (cam.boxes[0]?.score || 0) >= 0.15;
+  if (cam.mode === "object") return cam.boxes.some((box) => box.name === "person");
+  return false; // gesture mode: a hand is not the person being home
+}
+
+function wakeStateText() {
+  if (!cam.running) return "开启摄像头后生效。系统空闲 1 分钟后布防。";
+  const luma = wake.luma == null ? "—" : wake.luma;
+  if (wake.idleSeconds >= ARM_IDLE_S) {
+    return `布防中 · 空闲 ${wake.idleSeconds}s · 亮度 ${luma}${wake.locked ? " · 屏幕已锁" : ""}`;
+  }
+  return `摄像头运行中 · 空闲 ${wake.idleSeconds}s，1 分钟后布防`;
+}
+
+async function fireWake(reason) {
+  wake.lastWake = Date.now();
+  wake.minLuma = null;
+  wake.personSince = 0;
+  try {
+    const result = await window.lane.wakeDisplay();
+    toast(`已唤醒屏幕（${reason}）${result?.locked ? " · 屏幕已锁" : ""}`);
+  } catch (error) {
+    toast(`唤醒失败：${error?.message || error}`, true);
+  }
+  const node = $("#camera-wake-state");
+  if (node) node.textContent = `已唤醒（${reason}）`;
+}
+
+/** The wake sampler: slow clock, no-op unless the switch is on and the
+ * camera runs. Arms on system idle, then watches for the enabled triggers. */
+async function wakeTick() {
+  if (!wake.enabled || !cam.running) return;
+  try {
+    const state = await window.lane.systemState();
+    wake.idleSeconds = state?.idleSeconds || 0;
+    wake.locked = Boolean(state?.locked);
+  } catch {}
+  const armed = wake.idleSeconds >= ARM_IDLE_S;
+  const luma = sampleLuminance();
+  wake.luma = luma == null ? null : Math.round(luma);
+  if (armed && luma != null) {
+    wake.minLuma = wake.minLuma == null ? luma : Math.min(wake.minLuma, luma);
+    const cooled = Date.now() - wake.lastWake >= WAKE_COOLDOWN_MS;
+    if (wake.light && cooled && luma - wake.minLuma >= LIGHT_JUMP) {
+      await fireWake("亮度上升");
+      return;
+    }
+  }
+  if (armed && wake.person && personVisible()) {
+    if (!wake.personSince) wake.personSince = Date.now();
+    const cooled = Date.now() - wake.lastWake >= WAKE_COOLDOWN_MS;
+    if (cooled && Date.now() - wake.personSince >= PERSON_MS) {
+      await fireWake("检测到人");
+      return;
+    }
+  } else {
+    wake.personSince = 0;
+  }
+  const node = $("#camera-wake-state");
+  if (node) node.textContent = wakeStateText();
+}
+
+function wakePrefsLoad() {
+  wake.enabled = localStorage.getItem("lane.cameraWake.enabled") === "1";
+  wake.light = localStorage.getItem("lane.cameraWake.light") !== "0";
+  wake.person = localStorage.getItem("lane.cameraWake.person") !== "0";
+}
+
+function wakePrefsApply() {
+  const box = $("#camera-wake");
+  const light = $("#camera-wake-light");
+  const person = $("#camera-wake-person");
+  const opts = $("#camera-wake-opts");
+  if (box) box.checked = wake.enabled;
+  if (light) light.checked = wake.light;
+  if (person) person.checked = wake.person;
+  if (opts) opts.hidden = !wake.enabled;
+}
+
 /** First visit wiring: the mode tabs, the toggle, the device picker menu. */
 export function initCamera() {
   if (initCamera.done) return;
@@ -445,6 +568,22 @@ export function initCamera() {
   window.addEventListener("pagehide", () => stopCamera({ keepStatus: true }));
 
   fillDevices();
+  // 待机唤醒: toggles persist in localStorage; the sampler ticks on a slow
+  // clock and no-ops unless the camera runs and the switch is on.
+  wakePrefsLoad();
+  wakePrefsApply();
+  $("#camera-wake")?.addEventListener("change", () => {
+    wake.enabled = $("#camera-wake")?.checked || false;
+    localStorage.setItem("lane.cameraWake.enabled", wake.enabled ? "1" : "0");
+    wakePrefsApply();
+  });
+  for (const [id, key] of [["camera-wake-light", "light"], ["camera-wake-person", "person"]]) {
+    $(`#${id}`)?.addEventListener("change", () => {
+      wake[key] = $(`#${id}`)?.checked || false;
+      localStorage.setItem(`lane.cameraWake.${key}`, wake[key] ? "1" : "0");
+    });
+  }
+  setInterval(() => wakeTick(), 2000);
   // The WASM graph compiles while the page is open, not on the first frame
   // after 开启摄像头 — the one-time freeze read as instability.
   warmGraph();

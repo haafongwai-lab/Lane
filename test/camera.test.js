@@ -261,6 +261,32 @@ test("the results card ends on the stage's bottom line, rows from the top", () =
   assert.doesNotMatch(HTML, /camera-results-empty/);
 });
 
+test("待机唤醒 arms on idle and wakes through the main process", () => {
+  // The page: a switch, two trigger checkboxes, and the honest limits stated
+  // where the user turns it on.
+  for (const id of ["camera-wake", "camera-wake-light", "camera-wake-person",
+    "camera-wake-opts", "camera-wake-state"]) {
+    assert.ok(HTML.includes(`id="${id}"`), `#${id} exists`);
+  }
+  assert.match(HTML, /主机真睡眠时摄像头断电/);
+  assert.match(HTML, /锁屏只亮屏不解锁/);
+  // The panel: the camera IS the light sensor (32×18 downscale luminance),
+  // the triggers are armed by idle time, and prefs persist.
+  for (const needle of ["sampleLuminance", "const ARM_IDLE_S = 60", "const LIGHT_JUMP = 40",
+    "personVisible", "lane.cameraWake.enabled", "wakeDisplay()", "lane.systemState()"]) {
+    assert.ok(PANEL.includes(needle), `camera-panel.js does ${needle}`);
+  }
+  // The main side: idle time and lock state from powerMonitor, and the wake
+  // action nudges the display with a synthetic input instead of shipping a
+  // native helper.
+  assert.match(MAIN, /powerMonitor\.getSystemIdleTime/);
+  assert.match(MAIN, /powerMonitor\.on\("lock-screen"/);
+  assert.match(MAIN, /mouse_event/);
+  const preload = read("desktop/preload.cjs");
+  assert.match(preload, /systemState: \(\) => ipcRenderer\.invoke\("lane:system-state"\)/);
+  assert.match(preload, /wakeDisplay: \(\) => ipcRenderer\.invoke\("lane:wake-display"\)/);
+});
+
 test("the header controls run compact and never overflow the card edge", () => {
   assert.match(HTML, /heading-actions camera-actions/);
   const CSS = read("desktop/styles.css");

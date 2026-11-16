@@ -565,6 +565,19 @@
               <div class="panel-head"><div><span class="overline">识别结果</span><h3>画面里有什么</h3></div></div>
               <ul class="camera-results" id="camera-results"></ul>
             </article>
+
+            <article class="panel">
+              <div class="panel-head">
+                <div><span class="overline">待机</span><h3>自动唤醒</h3></div>
+                <label class="switch"><input type="checkbox" id="camera-wake"><span></span></label>
+              </div>
+              <div id="camera-wake-opts" hidden>
+                <label class="camera-wake-opt"><input type="checkbox" id="camera-wake-light" checked><span>亮度上升（灯亮 / 天亮）</span></label>
+                <label class="camera-wake-opt"><input type="checkbox" id="camera-wake-person" checked><span>检测到人（人脸 / 人体 / 人形）</span></label>
+              </div>
+              <p class="camera-hint" id="camera-wake-state">开启摄像头后生效。系统空闲 1 分钟后布防。</p>
+              <p class="camera-hint">只覆盖屏幕熄灭 / 锁屏（系统仍在运行）；主机真睡眠时摄像头断电，无法唤醒。锁屏只亮屏不解锁。</p>
+            </article>
           </aside>
         </div>
       </section>
