@@ -531,7 +531,6 @@ async function runTrayAction(item) {
   if (!control) return;
   try {
     if (item.action === "activate") await control.activate(item.id);
-    if (item.action === "toggleModel") await control.setModelEnabled(item.id, !item.checked, item.provider || "");
   } catch (error) {
     // A switch that fails from the tray has no window to toast in; the log is
     // the record, and the menu's next rebuild shows the unchanged state.
@@ -546,22 +545,29 @@ async function runTrayAction(item) {
  * which the async rebuild cannot be inside of — silently does nothing. The staleness is one
  * interval wide (3s), the same cadence the window's own poll runs on.
  */
+let lastTrayAccounts = [];
+
 async function rebuildTrayMenu() {
   if (!tray) return;
-  let data;
+  // The two reads degrade independently: a flaky status read must not blank
+  // the account list (and vice versa). The last good list is the fallback —
+  // a menu built from it beats 没有可用账号 while one read times out.
+  let accountList = lastTrayAccounts;
   try {
-    const status = control ? await control.status().catch(() => null) : null;
-    const accountList = control ? await control.accounts().catch(() => []) : [];
-    data = buildTrayMenuData({
-      accounts: Array.isArray(accountList) ? accountList : [],
-      activeId: status?.activeId || "",
-      catalogue: Array.isArray(status?.catalogue) ? status.catalogue : [],
-      modelGate: status?.modelGate || {}
-    });
-  } catch (error) {
-    // A half-started gateway must still open and quit from the tray.
-    data = buildTrayMenuData();
-  }
+    const fresh = await control?.accounts();
+    if (Array.isArray(fresh)) {
+      accountList = fresh;
+      lastTrayAccounts = fresh;
+    }
+  } catch {}
+  let activeId = "";
+  try {
+    activeId = (await control?.activeId()) || "";
+  } catch {}
+  const data = buildTrayMenuData({
+    accounts: accountList,
+    activeId
+  });
   const menu = Menu.buildFromTemplate(data.map((item) => {
     if (item.type === "separator") return item;
     const mapped = { label: item.label, enabled: item.enabled !== false };
