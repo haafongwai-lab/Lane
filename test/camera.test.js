@@ -31,7 +31,10 @@ const expected = {
   "vendor/mediapipe/wasm/vision_wasm_internal.js": "2aa5fd3fdd3d8208cd7587df0bb19fb6925c4ea16a76dd025aedc1f64d6a6309",
   "vendor/mediapipe/wasm/vision_wasm_internal.wasm": "225bc06c0f51a9cf31fea0e9e0b0243e9e01fb5ef332cc1a7fa6656dbdfdaabf",
   "vendor/mediapipe/models/blaze_face_short_range.tflite": "b4578f35940bf5a1a655214a1cce5cab13eba73c1297cd78e1a04c2380b0152f",
-  "vendor/mediapipe/models/efficientdet_lite2.tflite": "5d4ebec1029bc9907aeadb9e7b4ac9cb1da6a19d01ad375210a9ae18ba173302"
+  "vendor/mediapipe/models/efficientdet_lite2.tflite": "5d4ebec1029bc9907aeadb9e7b4ac9cb1da6a19d01ad375210a9ae18ba173302",
+  "vendor/mediapipe/models/gesture_recognizer.task": "97952348cf6a6a4915c2ea1496b4b37ebabc50cbbf80571435643c455f2b0482",
+  "vendor/mediapipe/models/pose_landmarker_lite.task": "59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a",
+  "vendor/mediapipe/models/selfie_segmenter.tflite": "191ac9529ae506ee0beefa6b2c945a172dab9d07d1e802a290a4e4038226658b"
 };
   for (const [file, hash] of Object.entries(expected)) {
     assert.equal(sha256(file), hash, `${file} is the published file`);
@@ -62,8 +65,9 @@ test("the detection module never opens a network connection", () => {
   }
   // Its only external inputs are the vendored bundle and the two local models.
   assert.match(CAMERA, /import\(`\$\{MODULE_VENDOR\}\/vision_bundle\.mjs`\)/);
-  for (const model of ["blaze_face_short_range.tflite", "efficientdet_lite2.tflite"]) {
-    assert.ok(CAMERA.includes(model), `the model path names ${model}`);
+  for (const model of ["blaze_face_short_range.tflite", "efficientdet_lite2.tflite",
+    "gesture_recognizer.task", "pose_landmarker_lite.task", "selfie_segmenter.tflite"]) {
+    assert.ok(CAMERA.includes(model), `the task table names ${model}`);
   }
   assert.ok(!CAMERA.includes("efficientdet_lite0"), "the superseded Lite0 file is not referenced");
 });
@@ -75,8 +79,10 @@ test("the two path bases are kept apart", () => {
   assert.match(CAMERA, /const MODULE_VENDOR = "\.\.\/\.\.\/vendor\/mediapipe"/);
   assert.match(CAMERA, /const PAGE_VENDOR = "\.\.\/vendor\/mediapipe"/);
   assert.match(CAMERA, /forVisionTasks\(`\$\{PAGE_VENDOR\}\/wasm`\)/);
-  for (const key of ["face", "object"]) {
-    assert.match(CAMERA, new RegExp(`${key}: ` + "`\\$\\{PAGE_VENDOR\\}/models/"));
+  assert.match(CAMERA, /import\(`\$\{MODULE_VENDOR\}\/vision_bundle\.mjs`\)/);
+  // Every task's model rides the PAGE base through the registry.
+  for (const key of ["face", "object", "gesture", "pose", "segment"]) {
+    assert.match(CAMERA, new RegExp(`${key}: \\{ label: "[^"]*", model: ` + "`\\$\\{PAGE_VENDOR\\}/models/"));
   }
 });
 
@@ -112,6 +118,11 @@ test("the camera page exists with its controls and its privacy statement", () =>
   }
   assert.match(HTML, /data-camera-mode="face"/);
   assert.match(HTML, /data-camera-mode="object"/);
+  // The three tasks the shared runtime ships for free: gesture, skeleton and
+  // selfie segmentation all run on the same vendored bundle.
+  assert.match(HTML, /data-camera-mode="gesture"/);
+  assert.match(HTML, /data-camera-mode="pose"/);
+  assert.match(HTML, /data-camera-mode="segment"/);
   // The device picker is Lane's own menu (the egress pattern), not a native
   // <select> whose OS chrome clashes with every other dropdown on the page.
   assert.doesNotMatch(HTML, /<select/, "the camera page renders no native select");
@@ -143,13 +154,22 @@ test("detection results are escaped before they reach the DOM", () => {
   assert.match(PANEL, /esc\(row\.label\)/);
 });
 
-test("the loop smooths boxes, self-throttles and degrades; the list holds", () => {
+const importCamera = () => import(pathToFileURL(path.join(ROOT, "desktop/app/camera.js")).href);
+
+test("the loop smooths boxes, self-throttles and degrades; the list holds", async () => {
   // camera.js: per-object tracking with a settled label, one graph per
   // delegate with a runtime GPU→CPU switch, the next pass booked after the
   // measured one, and a prewarm hook so 开启摄像头 never freezes on the compile.
   for (const needle of ["dedupCrossClass", "matchTracks", "voteLabel", "export function warmGraph",
     'delegate = "CPU"', "graphs.clear()",
     "Math.max(interval, Math.round(performance.now() - started) + 12)"]) {
+    assert.ok(CAMERA.includes(needle), `camera.js does ${needle}`);
+  }
+  // The task registry drives all five modes, and the landmark/mask draw
+  // helpers exist for the modes that have no boxes.
+  const mod = await importCamera();
+  assert.deepEqual(Object.keys(mod.TASKS).sort(), ["face", "gesture", "object", "pose", "segment"]);
+  for (const needle of ["HAND_CONNECTIONS", "POSE_CONNECTIONS", "outputCategoryMask: true", "numHands: 2", "numPoses: 1"]) {
     assert.ok(CAMERA.includes(needle), `camera.js does ${needle}`);
   }
   // camera-panel: the results list runs on a slow clock with a hold window —
@@ -224,19 +244,21 @@ test("the label table is the model's own 90-entry map, not the compact guess", a
   assert.equal(labels[89], "toothbrush");
 });
 
-test("the results card ends on the stage's bottom line, content centred", () => {
+test("the results card ends on the stage's bottom line, rows from the top", () => {
   const CSS = read("desktop/styles.css");
   // The grid stretches both columns to the same height; the results panel
   // takes the sidebar's remainder so its bottom edge is the stage's.
   const gridRule = CSS.match(/\.camera-grid \{[^}]*\}/)[0];
   assert.match(gridRule, /align-items: stretch/);
   assert.match(CSS, /\.camera-result-panel \{[^}]*flex: 1/);
-  // A short list sits centred; `safe` keeps the top rows reachable when the
-  // list outgrows the card.
-  assert.match(CSS, /justify-content: safe center/);
-  // The empty state is a status, not a list: it sits under the panel head.
-  assert.match(CSS, /\.camera-results\.empty \{ justify-content: flex-start; \}/);
-  assert.match(PANEL, /list\.classList\.(add|remove)\("empty"\)/);
+  // Rows list from the top, straight under the panel head; no empty-state
+  // sentence anywhere — an idle list is simply blank.
+  const resultsRule = CSS.match(/\.camera-results \{[^}]*\}/)[0];
+  assert.match(resultsRule, /justify-content: flex-start/);
+  assert.doesNotMatch(CSS, /\.camera-results\.empty/);
+  assert.doesNotMatch(CSS, /camera-results-empty/);
+  assert.doesNotMatch(PANEL, /没有识别到物体|没有检测到人脸/);
+  assert.doesNotMatch(HTML, /camera-results-empty/);
 });
 
 test("the header controls run compact and never overflow the card edge", () => {

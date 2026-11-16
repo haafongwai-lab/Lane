@@ -2,51 +2,48 @@
  * Camera detection, entirely on this machine.
  *
  * The page asks for the webcam through getUserMedia and hands each frame to
- * MediaPipe's WASM runtime with a `.tflite` model. No frame, no pixel and no
- * detection result leaves the process: there is no network call in this file,
- * and the two model files are vendored under `vendor/mediapipe/`. That is the
- * whole point of the local route — a camera on the desk should not imply a
- * stream to somebody's server.
+ * MediaPipe's WASM runtime. Five tasks share one vendored runtime, one task
+ * per mode: faces (blaze_face_short_range), objects (EfficientDet-Lite2),
+ * hand gestures (gesture_recognizer), a body skeleton (pose_landmarker_lite)
+ * and selfie segmentation. No frame, no pixel and no result leaves the
+ * process — there is no network call in this file, and every model is
+ * vendored under `vendor/mediapipe/` with its hash in the NOTICE.
  *
- * The detectors are created lazily and cached per delegate (GPU first, CPU as
- * the working fallback — a machine without working WebGL still gets
- * detections), and `warmGraph()` lets the page compile the WASM while it is
- * open, so 开启摄像头 starts detecting on the first frame instead of after a
- * frozen second.
+ * Graphs are built lazily per delegate and per task, so switching modes
+ * compiles only what it needs and the failure counter can switch GPU→CPU at
+ * run time; `warmGraph(kind)` lets the page compile while it is open.
  *
- * Stability is handled where the frames are: the drawn boxes are matched to
- * the previous frame's and lerped toward the new ones (a model output that
- * twitches by a few pixels no longer shakes the overlay), the loop schedules
- * itself after each measured pass (so a slow frame can never pile up), and
- * repeated inference failures switch the delegate at run time instead of
- * dying with the GPU graph.
+ * Stability lives with the frames: object boxes are tracked (identity by
+ * position, label by vote, cross-class duplicates dropped), the loop books
+ * its next pass after the measured one, and inference failures degrade
+ * instead of dying.
  */
 
 const MODULE_VENDOR = "../../vendor/mediapipe";
 const PAGE_VENDOR = "../vendor/mediapipe";
-const MODELS = {
-  face: `${PAGE_VENDOR}/models/blaze_face_short_range.tflite`,
-  // EfficientDet-Lite2, not Lite0: the small model misclassified badly in real
-  // use (its 320px input and ~34 mAP cannot tell cup from wine glass at desk
-  // range). Lite2's 448px input and ~40 mAP buy that back for a slower frame
-  // rate; the score threshold rides with it — the wrong labels cluster below
-  // ~0.45, so the bar rises there instead of trusting every box.
-  object: `${PAGE_VENDOR}/models/efficientdet_lite2.tflite`
-};
-// Objects: the confidence a box must reach to be drawn. 0.5 is the MediaPipe
-// default and the sweet spot — the wrong labels cluster below it, and the
-// list's hold-and-average smoothing carries the rest. Paired with the
-// cross-class dedup and per-object label voting, this is what keeps 认错率
-// down.
+// The confidence a box must reach to be drawn. 0.5 is the MediaPipe default
+// and the sweet spot — wrong labels cluster below it, and the list's
+// hold-and-average smoothing carries the rest.
 const OBJECT_SCORE_THRESHOLD = 0.5;
 
-// The class table EXACTLY as the model's own metadata (labels.txt, 90
-// entries) defines it — read out of the .tflite, not from memory. EfficientDet
-// carries the TF OD API's 90-class layout: ten unused slots (marked null)
-// sit inside the run, so a compact COCO-80 array mislabels everything past
-// index 10 — a cat printed as 狗, a wine glass as a spoon. That one array was
-// the whole "识别全错". categoryName from MediaPipe comes from this same
-// file, so the index table and the model can never disagree again.
+/** One entry per 摄像头 mode: what runs, and which runner builds it. */
+export const TASKS = {
+  face: { label: "人脸", model: `${PAGE_VENDOR}/models/blaze_face_short_range.tflite` },
+  object: { label: "物体", model: `${PAGE_VENDOR}/models/efficientdet_lite2.tflite` },
+  gesture: { label: "手势", model: `${PAGE_VENDOR}/models/gesture_recognizer.task` },
+  pose: { label: "姿态", model: `${PAGE_VENDOR}/models/pose_landmarker_lite.task` },
+  segment: { label: "抠像", model: `${PAGE_VENDOR}/models/selfie_segmenter.tflite` }
+};
+
+/**
+ * The class table EXACTLY as the object model's own metadata (labels.txt, 90
+ * entries) defines it — read out of the .tflite, not from memory. EfficientDet
+ * carries the TF OD API's 90-class layout: ten unused slots (marked null) sit
+ * inside the run, so a compact COCO-80 array mislabels everything past index
+ * 10 — a cat printed as 狗, a wine glass as a spoon. That one array was the
+ * whole "识别全错". categoryName from MediaPipe comes from this same file, so
+ * the index table and the model can never disagree again.
+ */
 export const COCO_LABELS = [
   "person", "bicycle", "car", "motorcycle", "airplane", "bus", "train", "truck", "boat",
   "traffic light", "fire hydrant", null, "stop sign", "parking meter", "bench", "bird",
@@ -78,13 +75,32 @@ const LABEL_ZH = {
   mouse: "鼠标", remote: "遥控器", keyboard: "键盘", "cell phone": "手机",
   microwave: "微波炉", oven: "烤箱", toaster: "烤面包机", sink: "水槽",
   refrigerator: "冰箱", book: "书", clock: "时钟", vase: "花瓶", scissors: "剪刀",
-  "teddy bear": "玩偶", "hair drier": "吹风机", toothbrush: "牙刷"
+  "teddy bear": "玩偶", "hair drier": "吹风机", toothbrush: "牙刷",
+  // The gesture recognizer's own category names.
+  Closed_Fist: "握拳", Open_Palm: "张开手掌", Pointing_Up: "手指向上",
+  Thumb_Down: "拇指向下", Thumb_Up: "点赞", Victory: "胜利", ILoveYou: "我爱你"
 };
 
 export function labelZh(name) {
   const text = String(name || "");
   return LABEL_ZH[text] || text;
 }
+
+/** The 21 hand-landmark pairs a hand skeleton connects. */
+export const HAND_CONNECTIONS = [
+  [0, 1], [1, 2], [2, 3], [3, 4],
+  [0, 5], [5, 6], [6, 7], [7, 8], [5, 9], [9, 10], [10, 11], [11, 12],
+  [9, 13], [13, 14], [14, 15], [15, 16], [13, 17], [17, 18], [18, 19], [19, 20], [0, 17]
+];
+
+/** The 33 pose-landmark pairs the body skeleton draws (face points skipped). */
+export const POSE_CONNECTIONS = [
+  [11, 12], [11, 13], [13, 15], [12, 14], [14, 16],
+  [15, 17], [15, 19], [15, 21], [17, 19], [16, 18], [16, 20], [16, 22], [18, 20],
+  [11, 23], [12, 24], [23, 24],
+  [23, 25], [25, 27], [27, 29], [27, 31], [29, 31],
+  [24, 26], [26, 28], [28, 30], [28, 32], [30, 32]
+];
 
 let visionPromise = null;
 const graphs = new Map();
@@ -103,49 +119,60 @@ export function loadVision() {
   return visionPromise;
 }
 
-function buildGraph(delegate) {
+function buildTask(delegate, kind) {
+  const task = TASKS[kind];
+  if (!task) throw new Error(`未知的识别任务：${kind}`);
   return loadVision().then(async (vision) => {
     const fileset = await vision.FilesetResolver.forVisionTasks(`${PAGE_VENDOR}/wasm`);
-    const options = (kind) => ({
-      baseOptions: { modelAssetPath: MODELS[kind], delegate },
-      runningMode: "VIDEO",
-      ...(kind === "face"
-        ? { minDetectionConfidence: 0.55 }
-        : { scoreThreshold: OBJECT_SCORE_THRESHOLD, maxResults: 8 })
-    });
-    const [face, object] = await Promise.all([
-      vision.FaceDetector.createFromOptions(fileset, options("face")),
-      vision.ObjectDetector.createFromOptions(fileset, options("object"))
-    ]);
-    return { face, object };
+    const baseOptions = { modelAssetPath: task.model, delegate };
+    switch (kind) {
+      case "face":
+        return { runner: await vision.FaceDetector.createFromOptions(fileset, {
+          baseOptions, runningMode: "VIDEO", minDetectionConfidence: 0.55 }), kind };
+      case "object":
+        return { runner: await vision.ObjectDetector.createFromOptions(fileset, {
+          baseOptions, runningMode: "VIDEO", scoreThreshold: OBJECT_SCORE_THRESHOLD, maxResults: 8 }), kind };
+      case "gesture":
+        return { runner: await vision.GestureRecognizer.createFromOptions(fileset, {
+          baseOptions, runningMode: "VIDEO", numHands: 2 }), kind };
+      case "pose":
+        return { runner: await vision.PoseLandmarker.createFromOptions(fileset, {
+          baseOptions, runningMode: "VIDEO", numPoses: 1 }), kind };
+      case "segment":
+        return { runner: await vision.ImageSegmenter.createFromOptions(fileset, {
+          baseOptions, runningMode: "VIDEO", outputCategoryMask: true, outputConfidenceMasks: false }), kind };
+      default:
+        throw new Error(`未知的识别任务：${kind}`);
+    }
   });
 }
 
 /**
- * One graph per delegate. Creation tries the requested delegate and falls
- * back to CPU when the machine cannot build a GPU graph at all; a GPU graph
- * that builds but fails later, at inference, is switched at run time by the
- * loop's failure counter.
+ * One graph per delegate and task. Creation tries the requested delegate and
+ * falls back to CPU when the machine cannot build a GPU graph at all; a GPU
+ * graph that builds but fails later, at inference, is switched at run time by
+ * the loop's failure counter.
  */
-async function ensureGraph(delegate = preferredDelegate) {
-  const cached = graphs.get(delegate);
+async function ensureGraph(delegate = preferredDelegate, kind = "face") {
+  const key = `${delegate}:${kind}`;
+  const cached = graphs.get(key);
   if (cached) return cached;
-  const building = buildGraph(delegate).catch((error) => {
-    graphs.delete(delegate);
+  const building = buildTask(delegate, kind).catch((error) => {
+    graphs.delete(key);
     throw new Error(`识别模型加载失败：${error?.message || error}`);
   });
-  graphs.set(delegate, building);
+  graphs.set(key, building);
   return building;
 }
 
 /**
- * Compiles the WASM graph while the page is open, before the camera is on —
- * the first 开启摄像头 press then starts detecting immediately instead of
- * freezing for the compile. Failures here are silent; the loop reports its
- * own when it actually runs.
+ * Compiles the WASM graph for one mode while the page is open, before the
+ * camera is on — the first 开启摄像头 press then starts detecting immediately
+ * instead of freezing for the compile. Failures here are silent; the loop
+ * reports its own when it actually runs.
  */
-export function warmGraph() {
-  ensureGraph().catch(() => {});
+export function warmGraph(kind = "face") {
+  ensureGraph(preferredDelegate, kind).catch(() => {});
 }
 
 /** The cameras this machine reports, for the picker. */
@@ -165,13 +192,12 @@ export async function openStream(deviceId = "") {
   if (!navigator.mediaDevices?.getUserMedia) {
     throw new Error("这个页面拿不到摄像头接口");
   }
-  const stream = await navigator.mediaDevices.getUserMedia({
+  return navigator.mediaDevices.getUserMedia({
     video: deviceId
       ? { deviceId: { exact: deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } }
       : { width: { ideal: 1280 }, height: { ideal: 720 } },
     audio: false
   });
-  return stream;
 }
 
 export function describeCameraError(error) {
@@ -264,10 +290,9 @@ export function matchTracks(tracks, candidates, frameW, frameH, now) {
       // The history stays bounded: halving keeps the recent half weighted
       // without a scan for the oldest entry.
       let total = 0;
-      for (const seen_ of best.labels.values()) total += seen_;
+      for (const count of best.labels.values()) total += count;
       if (total > HISTORY_MAX) {
-        for (const [label, seen_] of best.labels) best.labels.set(label, Math.floor(seen_ / 2) || (seen_ > 1 ? 1 : 0));
-        for (const [label, seen_] of best.labels) if (!seen_) best.labels.delete(label);
+        for (const [label, count] of best.labels) best.labels.set(label, Math.floor(count / 2) || 1);
       }
       best.score = best.score * 0.6 + (det.score || 0) * 0.4;
       best.lastSeen = now;
@@ -295,13 +320,15 @@ export function matchTracks(tracks, candidates, frameW, frameH, now) {
 }
 
 /**
- * The detection loop. One frame at a time: `detectForVideo` is synchronous and
- * takes a timestamp that must increase, and the next pass is scheduled only
- * after this one measured — a slow frame lowers the cadence instead of
+ * The detection loop. One frame at a time: the per-task call is synchronous
+ * and takes a timestamp that must increase, and the next pass is scheduled
+ * only after this one measured — a slow frame lowers the cadence instead of
  * queueing behind itself. Skipping a frame is always better than a lagging
- * viewfinder.
+ * viewfinder. `onResult` receives label/score rows for the results list in
+ * every mode; what is drawn on the overlay depends on the task.
  */
 export function startDetection({ video, canvas, mode, onResult, onNotice, onError, fps = 15 }) {
+  if (!TASKS[mode]) throw new Error(`未知的识别模式：${mode}`);
   let stopped = false;
   let lastVideoTime = -1;
   let timer = 0;
@@ -310,6 +337,7 @@ export function startDetection({ video, canvas, mode, onResult, onNotice, onErro
   let tracks = [];
   let failures = 0;
   let delegate = preferredDelegate;
+  let maskCanvas = null;
   const ctx = canvas.getContext("2d");
   const stop = () => { stopped = true; clearTimeout(timer); };
 
@@ -322,43 +350,75 @@ export function startDetection({ video, canvas, mode, onResult, onNotice, onErro
       lastVideoTime = video.currentTime;
       const started = performance.now();
       try {
-        const { face, object } = await ensureGraph(delegate);
+        const graph = await ensureGraph(delegate, mode);
         const now = performance.now();
-        const raw = [];
-        if (mode === "face") {
-          const result = face.detectForVideo(video, now);
-          for (const detection of result.detections || []) {
-            const box = detection.boundingBox;
-            if (!box) continue;
-            raw.push({
-              x: box.originX, y: box.originY, w: box.width, h: box.height,
-              label: "人脸", score: detection.categories?.[0]?.score ?? 0
-            });
-          }
-        } else if (mode === "object") {
-          const result = object.detectForVideo(video, now);
+        let rows = [];
+        let boxes = [];
+        if (mode === "face" || mode === "object") {
+          const raw = [];
+          const result = mode === "face"
+            ? graph.runner.detectForVideo(video, now)
+            : graph.runner.detectForVideo(video, now);
           for (const detection of result.detections || []) {
             const box = detection.boundingBox;
             const category = detection.categories?.[0];
             if (!box) continue;
-            // The model's own label for the raw class index; the ten unused
-            // slots in the 90-entry table produce no name, and a detection in
-            // one of them is not worth showing.
-            const name = COCO_LABELS[category?.index] ?? category?.categoryName ?? null;
-            if (!name) continue;
+            let label;
+            if (mode === "face") {
+              label = "人脸";
+            } else {
+              // The model's own label for the raw class index; the ten unused
+              // slots in the 90-entry table produce no name, and a detection
+              // in one of them is not worth showing.
+              const name = COCO_LABELS[category?.index] ?? category?.categoryName ?? null;
+              if (!name) continue;
+              label = labelZh(name);
+            }
             raw.push({
               x: box.originX, y: box.originY, w: box.width, h: box.height,
-              label: labelZh(name), name, score: category?.score ?? 0
+              label, name: label, score: category?.score ?? 0
             });
           }
+          // One object, one box, one settled label: cross-class duplicates are
+          // dropped before matching, and the vote lives on the track.
+          const candidates = mode === "object" ? dedupCrossClass(raw, 0.6) : raw;
+          boxes = matchTracks(tracks, candidates, video.videoWidth, video.videoHeight, now);
+          drawBoxes(ctx, canvas, video, boxes);
+          rows = boxes;
+        } else if (mode === "gesture") {
+          const result = graph.runner.recognizeForVideo(video, now);
+          const hands = (result.landmarks || []).map((landmarks, index) => {
+            const top = result.gestures?.[index]?.[0];
+            return { landmarks, gesture: top?.categoryName || "", score: top?.score || 0 };
+          });
+          drawHands(ctx, canvas, video, hands);
+          rows = hands
+            .filter((hand) => hand.gesture && hand.gesture !== "None")
+            .map((hand) => ({ label: labelZh(hand.gesture), score: hand.score }));
+        } else if (mode === "pose") {
+          const result = graph.runner.detectForVideo(video, now);
+          const poses = result.landmarks || [];
+          drawPose(ctx, canvas, video, poses);
+          rows = poses.map(() => ({ label: "人体", score: 1 }));
+        } else if (mode === "segment") {
+          const result = graph.runner.segmentForVideo(video, now);
+          const mask = result.categoryMask;
+          if (mask) {
+            const data = mask.getAsUint8Array();
+            const maskW = mask.width;
+            const maskH = mask.height;
+            mask.close?.();
+            // 255 is background in the selfie category mask (single-category
+            // model, see NOTICE); anything else is the person.
+            let person = 0;
+            for (let i = 0; i < data.length; i++) if (data[i] !== 255) person++;
+            const ratio = data.length ? person / data.length : 0;
+            drawSegmentation(ctx, canvas, video, { data, width: maskW, height: maskH });
+            rows = [{ label: "人物区域", score: ratio }];
+          }
         }
-        // One object, one box, one settled label: cross-class duplicates are
-        // dropped before matching, and the vote lives on the track.
-        const candidates = mode === "object" ? dedupCrossClass(raw, 0.6) : raw;
-        const boxes = matchTracks(tracks, candidates, video.videoWidth, video.videoHeight, now);
-        drawBoxes(ctx, canvas, video, boxes);
         failures = 0;
-        onResult?.(boxes);
+        onResult?.(rows);
       } catch (error) {
         failures += 1;
         // A GPU graph that builds but fails at inference gets one runtime
@@ -369,7 +429,7 @@ export function startDetection({ video, canvas, mode, onResult, onNotice, onErro
           preferredDelegate = "CPU";
           graphs.clear();
           tracks = [];
-          warmGraph();
+          warmGraph(mode);
           onNotice?.("GPU 推理不可用，已切换 CPU 继续识别");
         } else if (failures >= 6) {
           stop();
@@ -422,4 +482,115 @@ function drawBoxes(ctx, canvas, video, boxes) {
     ctx.fillStyle = "#EAFFF3";
     ctx.fillText(label, box.x + padding, labelY + padding);
   }
+}
+
+/** Landmark frames share the normalized→pixel scaling and the pen style. */
+function landmarkPen(ctx, canvas, video) {
+  const w = video.videoWidth;
+  const h = video.videoHeight;
+  if (canvas.width !== w || canvas.height !== h) {
+    canvas.width = w;
+    canvas.height = h;
+  }
+  ctx.clearRect(0, 0, w, h);
+  ctx.lineWidth = Math.max(2, Math.round(w / 320));
+  ctx.strokeStyle = "rgba(111, 211, 155, .95)";
+  ctx.fillStyle = "#EAFFF3";
+  return { w, h, radius: Math.max(3, Math.round(w / 220)) };
+}
+
+function drawHands(ctx, canvas, video, hands) {
+  const { w, h, radius } = landmarkPen(ctx, canvas, video);
+  for (const hand of hands) {
+    const points = (hand.landmarks || []).map((point) => ({ x: point.x * w, y: point.y * h }));
+    for (const [from, to] of HAND_CONNECTIONS) {
+      const a = points[from];
+      const b = points[to];
+      if (a && b) {
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.stroke();
+      }
+    }
+    for (const point of points) {
+      ctx.beginPath();
+      ctx.arc(point.x, point.y, radius, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // The gesture name rides the wrist so the recognition is readable at a
+    // glance, like a box label.
+    if (hand.gesture && hand.gesture !== "None") {
+      const wrist = points[0];
+      if (wrist) {
+        const label = `${labelZh(hand.gesture)} ${Math.round((hand.score || 0) * 100)}%`;
+        const font = Math.max(14, Math.round(w / 48));
+        ctx.font = `600 ${font}px "Microsoft YaHei UI", "Segoe UI", sans-serif`;
+        const padding = Math.round(font * 0.3);
+        const textW = ctx.measureText(label).width;
+        const y = Math.max(0, wrist.y - font - padding * 3);
+        ctx.fillStyle = "rgba(20, 26, 22, .82)";
+        ctx.fillRect(wrist.x, y, textW + padding * 2, font + padding * 2);
+        ctx.fillStyle = "#EAFFF3";
+        ctx.fillText(label, wrist.x + padding, y + padding);
+      }
+    }
+  }
+}
+
+function drawPose(ctx, canvas, video, poses) {
+  const { w, h, radius } = landmarkPen(ctx, canvas, video);
+  for (const pose of poses) {
+    const points = (pose || []).map((point) => ({ x: point.x * w, y: point.y * h }));
+    for (const [from, to] of POSE_CONNECTIONS) {
+      const a = points[from];
+      const b = points[to];
+      if (a && b) {
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.stroke();
+      }
+    }
+    for (const point of points) {
+      ctx.beginPath();
+      ctx.arc(point.x, point.y, radius, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+}
+
+let segCanvas = null;
+
+/**
+ * The category mask paints straight onto the overlay: the person keeps a
+ * light green tint, the background is pressed dark — readable at a glance
+ * while the video underneath stays visible.
+ */
+function drawSegmentation(ctx, canvas, video, mask) {
+  const w = video.videoWidth;
+  const h = video.videoHeight;
+  if (canvas.width !== w || canvas.height !== h) {
+    canvas.width = w;
+    canvas.height = h;
+  }
+  ctx.clearRect(0, 0, w, h);
+  if (!segCanvas) segCanvas = document.createElement("canvas");
+  segCanvas.width = mask.width;
+  segCanvas.height = mask.height;
+  const segCtx = segCanvas.getContext("2d");
+  const image = segCtx.createImageData(mask.width, mask.height);
+  for (let i = 0; i < mask.data.length; i++) {
+    const person = mask.data[i] !== 255;
+    const o = i * 4;
+    if (person) {
+      image.data[o] = 111; image.data[o + 1] = 211; image.data[o + 2] = 155;
+      image.data[o + 3] = 70;
+    } else {
+      image.data[o] = 10; image.data[o + 1] = 14; image.data[o + 2] = 12;
+      image.data[o + 3] = 200;
+    }
+  }
+  segCtx.putImageData(image, 0, 0);
+  ctx.drawImage(segCanvas, 0, 0, w, h);
 }

@@ -3480,18 +3480,14 @@ main::-webkit-scrollbar-thumb:hover { background: var(--faint); background-clip:
 .camera-device-select .dsh-menu button { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .camera-hint { margin-top: 10px; font-size: 11.5px; line-height: 1.6; color: var(--muted); }
 /* The results card fills the sidebar's remaining height: its bottom edge lands
-   on the stage panel's, and a short result list sits centred in that space —
-   `safe` falls back to start alignment once the list overflows, so the top
-   rows can never clip. */
+   on the stage panel's, and the rows list from the top, straight under the
+   panel head. */
 .camera-result-panel { flex: 1; display: flex; flex-direction: column; }
 .camera-results {
   list-style: none; margin: 0; padding: 12px 0; display: flex; flex: 1 1 auto;
-  min-height: 0; flex-direction: column; justify-content: safe center; gap: 8px;
+  min-height: 0; flex-direction: column; justify-content: flex-start; gap: 8px;
   overflow-y: auto;
 }
-/* The empty state is a status line: right under the panel head, not floating
-   in the middle of a tall empty card. */
-.camera-results.empty { justify-content: flex-start; }
 /* The camera header packs four controls; at window widths where the default
    paddings would push the primary past the card's right edge, the page runs
    them compact, and wraps rather than overflowing. */
@@ -3500,7 +3496,6 @@ main::-webkit-scrollbar-thumb:hover { background: var(--faint); background-clip:
 .camera-actions .primary { padding: 6px 12px; font-size: 11.5px; }
 .camera-actions .segmented { padding: 1px; }
 .camera-actions .segmented button { padding: 4px 9px; font-size: 11.5px; }
-.camera-results-empty { font-size: 12.5px; color: var(--muted); }
 .camera-result {
   display: flex; align-items: center; gap: 9px;
   padding: 8px 10px; border-radius: 8px; background: var(--line-soft);

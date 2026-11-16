@@ -2,7 +2,7 @@ import { $, $$ } from "./util.js";
 import { esc } from "../format.js";
 import { toast } from "./shared.js";
 import { chatAttachImageFile } from "./chat.js";
-import { describeCameraError, listCameras, openStream, startDetection, warmGraph } from "./camera.js";
+import { describeCameraError, listCameras, openStream, startDetection, warmGraph, TASKS } from "./camera.js";
 
 /**
  * The 摄像头 page: a local viewfinder with boxes drawn over what the model
@@ -134,14 +134,13 @@ function renderTracks(force = false) {
   const key = rows.map((row) => `${row.label}:${row.count}:${Math.round(row.score * 20)}`).join("|");
   if (!force && key === cam.lastListKey) return;
   cam.lastListKey = key;
+  // Rows list from the top, under the panel head. An idle list is simply
+  // blank — the heading names the panel, the viewfinder shows the finding,
+  // and a "nothing found" sentence would be noise in both places.
   if (!rows.length) {
-    // An empty result is a status, not a list: it sits just below the panel
-    // head instead of floating mid-card.
-    list.classList.add("empty");
-    list.innerHTML = `<li class="camera-results-empty">${cam.mode === "face" ? "没有检测到人脸" : "没有识别到物体"}</li>`;
+    list.innerHTML = "";
     return;
   }
-  list.classList.remove("empty");
   list.innerHTML = rows.map((row) => `
     <li class="camera-result">
       <span class="camera-result-dot"></span>
@@ -314,11 +313,14 @@ async function startCamera() {
 }
 
 async function switchMode(mode) {
-  if (!["face", "object"].includes(mode)) return;
+  if (!Object.prototype.hasOwnProperty.call(TASKS, mode)) return;
   cam.mode = mode;
   $$("#camera-mode button").forEach((button) => {
     button.classList.toggle("active", button.dataset.cameraMode === mode);
   });
+  // The mode's graph compiles while the old loop is still finishing its last
+  // frame, so the new one starts on a warm runtime.
+  warmGraph(mode);
   // Replacing the loop, not restarting the camera: the stream and its
   // permission stay, only the model that reads the frames changes.
   if (cam.running) {
@@ -343,7 +345,7 @@ async function switchMode(mode) {
         stopCamera({ keepStatus: true });
       }
     });
-    renderResults([]);
+    resetTracks();
   }
 }
 

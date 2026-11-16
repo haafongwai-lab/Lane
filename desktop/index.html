@@ -520,6 +520,9 @@
             <div class="segmented" id="camera-mode" role="tablist">
               <button data-camera-mode="face" class="active" role="tab">人脸</button>
               <button data-camera-mode="object" role="tab">物体</button>
+              <button data-camera-mode="gesture" role="tab">手势</button>
+              <button data-camera-mode="pose" role="tab">姿态</button>
+              <button data-camera-mode="segment" role="tab">抠像</button>
             </div>
             <button class="ghost" id="camera-ask" data-tip="把当前画面附到问答，由模型分析解答" disabled>拍摄提问</button>
             <button class="ghost" id="camera-refresh">↻ 设备</button>
@@ -560,9 +563,7 @@
 
             <article class="panel camera-result-panel">
               <div class="panel-head"><div><span class="overline">识别结果</span><h3>画面里有什么</h3></div></div>
-              <ul class="camera-results" id="camera-results">
-                <li class="camera-results-empty">还没有结果</li>
-              </ul>
+              <ul class="camera-results" id="camera-results"></ul>
             </article>
           </aside>
         </div>
