@@ -318,6 +318,15 @@ test("the header controls run compact and never overflow the card edge", () => {
   assert.match(CSS, /#view-camera \.heading-actions \{ margin-left: auto; \}/);
   assert.match(CSS, /\.camera-actions \.ghost \{ padding: 5px 10px/);
   assert.match(CSS, /\.camera-actions \.primary \{ padding: 6px 12px/);
+  // The mode switcher lives above the sidebar card, not in the header — the
+  // header keeps only the three action buttons.
+  assert.match(CSS, /\.camera-modes \{ display: flex; width: 100%; \}/);
+  const header = HTML.match(/<div class="heading-actions camera-actions">[\s\S]*?<\/div>/)[0];
+  assert.doesNotMatch(header, /data-camera-mode/);
+  const side = HTML.match(/<aside class="camera-side">[\s\S]*?<\/aside>/)[0];
+  assert.match(side, /segmented camera-modes/);
+  assert.ok(side.indexOf("camera-modes") < side.indexOf("camera-side-panel"),
+    "the mode bar sits above the card");
 });
 
 test("拍摄提问 hands the captured frame to the chat module", () => {

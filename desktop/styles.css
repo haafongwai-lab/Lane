@@ -3503,8 +3503,10 @@ main::-webkit-scrollbar-thumb:hover { background: var(--faint); background-clip:
 }
 .camera-actions .ghost { padding: 5px 10px; font-size: 11.5px; }
 .camera-actions .primary { padding: 6px 12px; font-size: 11.5px; }
-.camera-actions .segmented { padding: 1px; }
-.camera-actions .segmented button { padding: 4px 9px; font-size: 11.5px; }
+/* The mode switcher lives above the sidebar card: one full-width bar, five
+   equal segments. */
+.camera-modes { display: flex; width: 100%; }
+.camera-modes button { flex: 1; padding: 7px 0; font-size: 12px; justify-content: center; }
 /* When the header runs out of width, wrapped buttons align to the right edge
    (under the last button of the line above) instead of hanging mid-page, and
    the whole actions block drops below the title as one unit when even that
