@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 /**
  * The camera page runs a local vision model. Two things must stay true or the
@@ -167,6 +167,23 @@ test("object accuracy rides on the bigger model and a raised bar", () => {
   assert.match(CAMERA, /efficientdet_lite2\.tflite/);
   assert.match(CAMERA, /const OBJECT_SCORE_THRESHOLD = 0\.45/);
   assert.match(CAMERA, /scoreThreshold: OBJECT_SCORE_THRESHOLD/);
+});
+
+test("the label table is the model's own 90-entry map, not the compact guess", async () => {
+  // EfficientDet's metadata labels.txt (read out of the .tflite) carries the
+  // TF OD API's 90-class layout with ten unused slots inside the run — so a
+  // compact COCO-80 array mislabels everything past index 10: cat printed as
+  // 狗, wine glass as spoon. This is the whole "识别全错".
+  const mod = await import(pathToFileURL(path.join(ROOT, "desktop/app/camera.js")).href);
+  const labels = mod.COCO_LABELS;
+  assert.equal(labels.length, 90, "90 raw class slots");
+  assert.equal(labels.filter(Boolean).length, 80, "80 real classes");
+  assert.equal(labels[0], "person");
+  assert.equal(labels[11], null, "the unused slot right after fire hydrant");
+  assert.equal(labels[12], "stop sign", "where the old 80-table's shift began");
+  assert.equal(labels[45], "wine glass", "behind the unused slot at 44");
+  assert.equal(labels[76], "cell phone");
+  assert.equal(labels[89], "toothbrush");
 });
 
 test("the results card ends on the stage's bottom line, content centred", () => {

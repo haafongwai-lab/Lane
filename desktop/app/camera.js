@@ -37,20 +37,25 @@ const MODELS = {
 // hold-and-average smoothing, this is what keeps 认错率 down.
 const OBJECT_SCORE_THRESHOLD = 0.45;
 
-// COCO's 80 labels, in the order EfficientDet emits them. MediaPipe returns
-// the index; the page shows the name.
+// The class table EXACTLY as the model's own metadata (labels.txt, 90
+// entries) defines it — read out of the .tflite, not from memory. EfficientDet
+// carries the TF OD API's 90-class layout: ten unused slots (marked null)
+// sit inside the run, so a compact COCO-80 array mislabels everything past
+// index 10 — a cat printed as 狗, a wine glass as a spoon. That one array was
+// the whole "识别全错". categoryName from MediaPipe comes from this same
+// file, so the index table and the model can never disagree again.
 export const COCO_LABELS = [
   "person", "bicycle", "car", "motorcycle", "airplane", "bus", "train", "truck", "boat",
-  "traffic light", "fire hydrant", "stop sign", "parking meter", "bench", "bird", "cat",
-  "dog", "horse", "sheep", "cow", "elephant", "bear", "zebra", "giraffe", "backpack",
-  "umbrella", "handbag", "tie", "suitcase", "frisbee", "skis", "snowboard", "sports ball",
-  "kite", "baseball bat", "baseball glove", "skateboard", "surfboard", "tennis racket",
-  "bottle", "wine glass", "cup", "fork", "knife", "spoon", "bowl", "banana", "apple",
-  "sandwich", "orange", "broccoli", "carrot", "hot dog", "pizza", "donut", "cake", "chair",
-  "couch", "potted plant", "bed", "dining table", "toilet", "tv", "laptop", "mouse",
-  "remote", "keyboard", "cell phone", "microwave", "oven", "toaster", "sink",
-  "refrigerator", "book", "clock", "vase", "scissors", "teddy bear", "hair drier",
-  "toothbrush"
+  "traffic light", "fire hydrant", null, "stop sign", "parking meter", "bench", "bird",
+  "cat", "dog", "horse", "sheep", "cow", "elephant", "bear", "zebra", "giraffe", null,
+  "backpack", "umbrella", null, null, "handbag", "tie", "suitcase", "frisbee", "skis",
+  "snowboard", "sports ball", "kite", "baseball bat", "baseball glove", "skateboard",
+  "surfboard", "tennis racket", "bottle", null, "wine glass", "cup", "fork", "knife",
+  "spoon", "bowl", "banana", "apple", "sandwich", "orange", "broccoli", "carrot",
+  "hot dog", "pizza", "donut", "cake", "chair", "couch", "potted plant", "bed", null,
+  "dining table", null, null, "toilet", null, "tv", "laptop", "mouse", "remote",
+  "keyboard", "cell phone", "microwave", "oven", "toaster", "sink", "refrigerator",
+  null, "book", "clock", "vase", "scissors", "teddy bear", "hair drier", "toothbrush"
 ];
 
 const LABEL_ZH = {
@@ -254,7 +259,11 @@ export function startDetection({ video, canvas, mode, onResult, onNotice, onErro
             const box = detection.boundingBox;
             const category = detection.categories?.[0];
             if (!box) continue;
-            const name = COCO_LABELS[category?.index] || category?.categoryName || "物体";
+            // The model's own label for the raw class index; the ten unused
+            // slots in the 90-entry table produce no name, and a detection in
+            // one of them is not worth showing.
+            const name = COCO_LABELS[category?.index] ?? category?.categoryName ?? null;
+            if (!name) continue;
             raw.push({
               x: box.originX, y: box.originY, w: box.width, h: box.height,
               label: labelZh(name), name, score: category?.score ?? 0
