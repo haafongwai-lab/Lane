@@ -1034,6 +1034,7 @@ async function runStreamingTurn({ model, messages, answer, record }) {
         else if (result.stopped === "rounds") chatNote(answer, `已达工具轮数上限（${result.rounds} 轮）${wrapped}`);
         else if (result.stopped === "tokens") chatNote(answer, `已达本次提问的 token 预算${wrapped}`);
         else if (result.stopped === "time") chatNote(answer, `已达本次提问的耗时上限${wrapped}`);
+        else if (result.stopped === "repetition") chatNote(answer, "回答陷入重复，已自动停止");
         chatMetaLine(answer, result.meta);
         answer.dataset.chatRaw = final;
       }

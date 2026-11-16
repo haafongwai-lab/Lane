@@ -21,6 +21,7 @@ import { toPptx } from "../src/ppt-export.js";
 import { POSTER_SIZES, normalizePosterSpec, posterFileName, posterHtml } from "../src/poster-export.js";
 import { CONTROL_TOKEN_HEADER, ensureControlToken } from "../src/control-token.js";
 import { redactForLog } from "../src/redact.js";
+import { repetitionLoop, withoutRepetitionLoop } from "../src/repetition.js";
 
 const HOST = "127.0.0.1";
 const isSmokeTest = process.argv.includes("--smoke-test");
@@ -672,7 +673,7 @@ async function openConsoleTools(prefs, emit) {
 // SSE from the gateway: `data: {json}` lines, `[DONE]` to end. Collects the
 // text, any reasoning, the finish reason, any usage block, and the tool calls
 // the model asked for (arguments arrive as fragments keyed by index).
-async function pumpConsoleStream(body, onDelta, signal) {
+async function pumpConsoleStream(body, onDelta, signal, watch = null) {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
@@ -680,6 +681,7 @@ async function pumpConsoleStream(body, onDelta, signal) {
   let reasoning = "";
   let finish = "";
   let usage = null;
+  let stopped = false;
   const calls = [];
   const handleFrame = (frame) => {
     for (const rawLine of frame.split("\n")) {
@@ -705,6 +707,9 @@ async function pumpConsoleStream(body, onDelta, signal) {
       if (typeof delta.content === "string" && delta.content) {
         said += delta.content;
         onDelta({ text: delta.content });
+        // The watch sees the whole answer so far and may end the read early —
+        // the live repetition guard is the one user.
+        if (watch && watch(said)) stopped = true;
       } else if (typeof delta.reasoning_content === "string" && delta.reasoning_content) {
         reasoning += delta.reasoning_content;
         onDelta({ reasoning: delta.reasoning_content });
@@ -716,15 +721,23 @@ async function pumpConsoleStream(body, onDelta, signal) {
     if (value) buffer += decoder.decode(value, { stream: true });
     if (done) { buffer += decoder.decode(); break; }
     if (signal.aborted) break;
+    if (stopped) break;
     buffer = buffer.replace(/\r\n/g, "\n");
     let cut;
     while ((cut = buffer.indexOf("\n\n")) >= 0) {
       handleFrame(buffer.slice(0, cut));
+      if (stopped) break;
       buffer = buffer.slice(cut + 2);
     }
+    if (stopped) break;
   }
-  if (buffer.trim()) handleFrame(buffer.replace(/\r\n/g, "\n"));
-  return { text: said, reasoning, finish, usage, calls: calls.filter((c) => c && (c.name || c.id)) };
+  if (stopped) {
+    // Leaving the SSE unread ties the connection up for the process lifetime;
+    // cancel what remains of the body.
+    await reader.cancel().catch(() => {});
+  }
+  if (buffer.trim() && !stopped) handleFrame(buffer.replace(/\r\n/g, "\n"));
+  return { text: said, reasoning, finish, usage, calls: calls.filter((c) => c && (c.name || c.id)), interrupted: stopped };
 }
 
 function parseToolArgs(raw) {
@@ -831,6 +844,18 @@ handleIpc("lane:console-chat", async (event, { id, model, messages, maxTokens } 
     let totalTokens = 0;
     let lastFinish = "";
     let stop = "";
+    // The live repetition guard: a degenerate model can loop a short phrase
+    // until the token cap, burning the whole output budget on noise. The first
+    // time the accumulated answer's tail is a pure loop, the pump stops reading
+    // and the answer keeps only the text before the loop began.
+    let repetition = null;
+    const watchRepetition = (said) => {
+      if (repetition) return false;
+      const found = repetitionLoop(said);
+      if (!found) return false;
+      repetition = found;
+      return true;
+    };
 
     const growth = (usage, said) => {
       const input = Number(usage?.prompt_tokens);
@@ -850,8 +875,7 @@ handleIpc("lane:console-chat", async (event, { id, model, messages, maxTokens } 
       const body = { messages: convo };
       if (toolSet.defs.length) { body.tools = toolSet.defs; body.tool_choice = "auto"; }
       let response = await send(true, body);
-      if (!response.ok) {
-        const raw = await response.text().catch(() => "");
+      if (!response.ok) {        const raw = await response.text().catch(() => "");
         // A model whose own output ceiling is below `cap` refuses the whole
         // request with a max_tokens error before generating anything. Nothing
         // was produced, so resending once without the cap is not a replay of a
@@ -865,7 +889,7 @@ handleIpc("lane:console-chat", async (event, { id, model, messages, maxTokens } 
           return { ok: false, error: String(message || `HTTP ${response.status}`) };
         }
       }
-      let out = await pumpConsoleStream(response.body, emit, controller.signal);
+      let out = await pumpConsoleStream(response.body, emit, controller.signal, watchRepetition);
       // Reasoning and answer share max_tokens. When the budget runs out while
       // the model is still thinking, the stream ends with finish_reason
       // "length" and no content at all, so the panel shows nothing. One retry
@@ -875,10 +899,13 @@ handleIpc("lane:console-chat", async (event, { id, model, messages, maxTokens } 
         emit({ tool: { phase: "notice", text: "思考占满了输出预算，已关闭思考重试" } });
         const retry = await send(true, body, "none");
         if (retry.ok) {
-          const second = await pumpConsoleStream(retry.body, emit, controller.signal);
+          const second = await pumpConsoleStream(retry.body, emit, controller.signal, watchRepetition);
           if (second.text || second.calls.length) out = second;
         }
       }
+      // A round the guard cut short keeps only what it managed to say before
+      // the loop began, and the run reports repetition as the way it ended.
+      if (repetition && out.text) out = { ...out, text: withoutRepetitionLoop(out.text, repetition) };
       // Keep the last thing the model actually said: a round that only asks for
       // a tool returns no text, and overwriting with that empty string threw
       // away words it had already produced.
@@ -940,6 +967,9 @@ handleIpc("lane:console-chat", async (event, { id, model, messages, maxTokens } 
         if (Date.now() - started > durationBudget) { stop = "time"; break; }
         continue;
       }
+      if (repetition) {
+        return { ok: true, text, stopped: "repetition", rounds: round, truncated: false, meta: { model, tokens: totalTokens, prompt: prevInput, elapsedMs: Date.now() - started } };
+      }
       return { ok: true, text, truncated: lastFinish === "length", rounds: round, meta: { model, tokens: totalTokens, prompt: prevInput, elapsedMs: Date.now() - started } };
     }
 
@@ -950,11 +980,12 @@ handleIpc("lane:console-chat", async (event, { id, model, messages, maxTokens } 
     // gives the model the chance to answer from what it already gathered - the
     // tool results are in `convo` - instead of the panel showing nothing but
     // "the model produced no text".
-    if (convo.length && Date.now() - started < durationBudget) {
+    if (convo.length && stop !== "repetition" && Date.now() - started < durationBudget) {
       try {
         const response = await send(true, { messages: convo });
         if (response.ok) {
-          const final = await pumpConsoleStream(response.body, emit, controller.signal);
+          const final = await pumpConsoleStream(response.body, emit, controller.signal, watchRepetition);
+          if (repetition && final.text) final.text = withoutRepetitionLoop(final.text, repetition);
           if (final.text) text = final.text;
           if (final.finish) lastFinish = final.finish;
         } else {

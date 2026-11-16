@@ -81,9 +81,13 @@ function renderResults(boxes) {
   const list = $("#camera-results");
   if (!list) return;
   if (!boxes.length) {
+    // An empty result is a status, not a list: it sits just below the panel
+    // head instead of floating mid-card.
+    list.classList.add("empty");
     list.innerHTML = `<li class="camera-results-empty">${cam.mode === "face" ? "没有检测到人脸" : "没有识别到物体"}</li>`;
     return;
   }
+  list.classList.remove("empty");
   // Grouped by label so a scene with three cups reads as one row, not three.
   const grouped = new Map();
   for (const box of boxes) {

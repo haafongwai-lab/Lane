@@ -76,8 +76,9 @@ test("a truncated answer says so, and a dropped stream tail is not lost", () => 
   // finish_reason "length" travels back so the panel can tell the user.
   assert.match(MAIN, /truncated: lastFinish === "length"/);
   assert.match(APP, /result\.truncated/);
-  // The last SSE frame may arrive without its blank-line terminator.
-  assert.match(MAIN, /if \(buffer\.trim\(\)\) handleFrame\(buffer\.replace\(\/\\r\\n\/g, "\\n"\)\)/);
+  // The last SSE frame may arrive without its blank-line terminator; the
+  // repetition guard's early stop skips it (its text was already in `said`).
+  assert.match(MAIN, /if \(buffer\.trim\(\) && !stopped\) handleFrame\(buffer\.replace\(\/\\r\\n\/g, "\\n"\)\)/);
 });
 
 test("the model list is the enabled allowlist, not every upstream model", () => {

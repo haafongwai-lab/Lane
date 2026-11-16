@@ -152,6 +152,18 @@ test("the results card ends on the stage's bottom line, content centred", () => 
   // A short list sits centred; `safe` keeps the top rows reachable when the
   // list outgrows the card.
   assert.match(CSS, /justify-content: safe center/);
+  // The empty state is a status, not a list: it sits under the panel head.
+  assert.match(CSS, /\.camera-results\.empty \{ justify-content: flex-start; \}/);
+  assert.match(PANEL, /list\.classList\.(add|remove)\("empty"\)/);
+});
+
+test("the header controls run compact and never overflow the card edge", () => {
+  assert.match(HTML, /heading-actions camera-actions/);
+  const CSS = read("desktop/styles.css");
+  const actions = CSS.match(/\.camera-actions \{[^}]*\}/)[0];
+  assert.match(actions, /flex-wrap: wrap/);
+  assert.match(CSS, /\.camera-actions \.ghost \{ padding: 5px 10px/);
+  assert.match(CSS, /\.camera-actions \.primary \{ padding: 6px 12px/);
 });
 
 test("拍摄提问 hands the captured frame to the chat module", () => {
