@@ -242,6 +242,30 @@ export class ProviderRouter {
   }
 
   /**
+   * The accounts that can take over a failed request: same provider, serving
+   * the same model, enabled and routable, the failed account excluded, in
+   * pool order. The merged catalogue is the source of truth for "who serves
+   * this model" — its folded rows know about the `#suffix` twins a fresh
+   * per-account scan would miss. The caller (relay's failover loop) decides
+   * which of them is not cooling down and worth the retry.
+   */
+  async failoverAccounts(failedAccountId, bareId) {
+    if (!failedAccountId || !bareId) return [];
+    const catalogue = await this.catalogueMerged();
+    const row = catalogue.find((model) => model.bareId === bareId
+      && (model.ownerAccountId === failedAccountId
+        || (model.sharedWith || []).some((entry) => entry.ownerAccountId === failedAccountId)));
+    if (!row) return [];
+    const candidateIds = [row.ownerAccountId,
+      ...(row.sharedWith || []).map((entry) => entry.ownerAccountId)]
+      .filter((id) => id && id !== failedAccountId);
+    const accounts = await this.routableAccounts();
+    return candidateIds
+      .map((id) => accounts.find((account) => account.id === id))
+      .filter(Boolean);
+  }
+
+  /**
    * A model id as the agents see it.
    *
    * Two providers can publish the same id (GLM-5.3, MiniMax, Kimi are on both
@@ -343,9 +367,12 @@ export class ProviderRouter {
    * the filter a model the user removed from the 模型 page still resolved
    * (and still billed) on the chat endpoint.
    *
-   * A failure is never retried against another account: switching silently
-   * would move the charge to a different account, and the bill would stop
-   * matching what the user chose. The caller reports the refusal instead.
+   * An account-level quota failure (a 429, an exhausted balance) is the one
+   * exception to "never switch accounts": the failed attempt never billed, so
+   * relay's failover loop moves that request to another same-provider account
+   * from this router's failoverAccounts(), and the journal follows the switch.
+   * Any other failure is still refused here and reported by the caller — a
+   * switch there would move a charge the user did not choose.
    */
   async resolveModel(requested) {
     const wanted = String(requested || "");

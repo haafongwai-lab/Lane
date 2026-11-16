@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { cooldowns, isQuotaFailure, markCooldown } from "./failover.js";
 import { json, errorJSON } from "./errors.js";
 import { SSEDecoder } from "./translate/stream.js";
 import { parseSSEData } from "./translate/common.js";
@@ -124,6 +125,52 @@ async function chatWithRetry(provider, body, init, { record, journal } = {}) {
   return provider.chat(body, init);
 }
 
+/**
+ * The failover loop, shared by every relay path: one chat attempt on the
+ * resolved account, and on an account-level quota/rate failure (a 429, an
+ * exhausted balance — see failover.js for the class) the request moves to the
+ * next same-provider account the caller offers. A quota failure never billed
+ * the attempt, so switching is not a hidden charge — the old "never retry on
+ * another account" rule only ever covered billed failures, which stay put.
+ *
+ * The journal record follows the request: accountId is noted forward, the
+ * attempt counter grows, and a `failover` note names from → to and the
+ * upstream's own reason, so the activity list shows the switch as what it
+ * was. The caller's cooldown registry (failover.js) remembers the account
+ * that failed, and the failover callback consults it when picking.
+ *
+ * Returns the final upstream Response and the account it actually went out
+ * on — the caller must pass THAT account to the usage tail, or the billing
+ * read lands on the account that never served the request. `failoverText`
+ * carries the drained error body for the final failure, because the body
+ * was already read here and a Response's stream locks on read.
+ */
+const FAILOVER_MAX_ATTEMPTS = 4;
+
+export async function chatWithFailover(provider, body, init, { accountId, record, journal, failover }) {
+  let current = accountId;
+  for (let attempt = 1; ; attempt += 1) {
+    const upstream = await chatWithRetry(provider, body, { ...init, accountId: current }, { record, journal });
+    if (upstream?.ok) return { upstream, accountId: current };
+    const text = await upstream.text().catch(() => "");
+    const canFailover = typeof failover === "function"
+      && attempt < FAILOVER_MAX_ATTEMPTS
+      && isQuotaFailure(upstream?.status, text);
+    if (!canFailover) return { upstream, accountId: current, failoverText: text };
+    markCooldown(cooldowns, current);
+    const next = await failover(current);
+    if (!next) return { upstream, accountId: current, failoverText: text };
+    journal?.note(record?.id, {
+      accountId: next,
+      attempt: attempt + 1,
+      failover: { from: current, to: next, reason: text.slice(0, 200) }
+    });
+    current = next;
+  }
+}
+
+
+
 export async function proxyChat(res, provider, body, options = {}) {
   const record = options.control?.journal.start({
     agent: options.agent || "openai",
@@ -151,15 +198,20 @@ export async function proxyChat(res, provider, body, options = {}) {
     // router resolved, not on whichever account happens to be the route.
     const init = { signal: abort.signal };
     if (options.accountId) init.accountId = options.accountId;
-    const upstream = await chatWithRetry(provider, body, init, { record, journal: options.control?.journal });
+    const { upstream, accountId, failoverText } = await chatWithFailover(provider, body, init, {
+      accountId: options.accountId,
+      record,
+      journal: options.control?.journal,
+      failover: options.failover
+    });
     // The upstream status is the request's outcome: a chat WorkBuddy refuses
     // arrives here as a Response with ok === false, and recording it as
     // "complete" hid the refusal from the journal and the activity list.
     if (!upstream?.ok) {
-      // The body is read here and the text is sent on, because reading a
-      // response locks its stream: a second read finds it locked and the
-      // client gets nothing at all instead of the error.
-      const text = await upstream.text().catch(() => "");
+      // The body was read inside the failover loop and the text is sent on,
+      // because reading a response locks its stream: a second read finds it
+      // locked and the client gets nothing at all instead of the error.
+      const text = failoverText || `upstream returned ${upstream?.status || "no response"}`;
       options.control?.journal.finish(record?.id, {
         status: "error",
         error: text || `upstream returned ${upstream?.status || "no response"}`
@@ -176,10 +228,11 @@ export async function proxyChat(res, provider, body, options = {}) {
       control: options.control,
       record,
       model: options.model,
-      // The account this chat billed: without it the relay tail invalidates
-      // usage for EVERY account, and the next status poll puts a billing read
-      // per account on the wire after each request.
-      accountId: options.accountId
+      // The account this chat billed — the resolved one, or the account the
+      // failover loop moved it to. Without it the relay tail invalidates
+      // usage for EVERY account, and the next status poll puts a billing
+      // read per account on the wire after each request.
+      accountId
     });
   } catch (error) {
     options.control?.journal.finish(record?.id, {
@@ -400,9 +453,15 @@ export async function proxyProtocol(res, provider, chat, options) {
     // the call, or every request would go out on the route account.
     const init = { signal: abort.signal };
     if (options.accountId) init.accountId = options.accountId;
-    const upstream = await chatWithRetry(provider, { ...chat, stream: true }, init, { record: options.record, journal: options.control?.journal });
+    const { upstream, accountId, failoverText } = await chatWithFailover(provider, { ...chat, stream: true }, init, {
+      accountId: options.accountId,
+      record: options.record,
+      journal: options.control?.journal,
+      failover: options.failover
+    });
+    options = { ...options, accountId };
     if (!upstream.ok) {
-      const text = await upstream.text();
+      const text = failoverText || (await upstream.text().catch(() => "")) || "upstream request failed";
       options.control?.journal.finish(options.record?.id, {
         status: "error",
         error: text || "upstream request failed"

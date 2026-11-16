@@ -21,6 +21,7 @@ import { randomUUID } from "node:crypto";
 import { withAliases, resolveModel, nearestEffort, isLaneAlias } from "./aliases.js";
 import { projectOf } from "./project.js";
 import { proxyChat, proxyProtocol, projectFields } from "./relay.js";
+import { cooldowns, nextCandidate } from "./failover.js";
 import { redactForLog } from "./redact.js";
 import { isLoopbackHost } from "./config.js";
 import { CONTROL_TOKEN_HEADER, ensureControlToken, tokenMatches } from "./control-token.js";
@@ -214,6 +215,16 @@ export function createApp({ provider = new FallbackProvider(), control = null, e
           console.error(`chat request from ${req.socket.remoteAddress}: ${redactForLog(JSON.stringify(body)).slice(0, 2000)}`);
         }
         const meta = await modelMeta(servingProvider, body.model, resolved?.accountId);
+        // The failover callback for relay's loop: the next same-provider
+        // account serving the same model, skipping accounts still cooling
+        // down from a failure this session already saw. Built here, after the
+        // gate — the allowlist refusal comes first, always.
+        const failover = resolved?.known
+          ? async (failedAccountId) => nextCandidate(
+              cooldowns,
+              ((await provider.failoverAccounts?.(failedAccountId, resolved.id)) || []).map((account) => account?.id).filter(Boolean)
+            )
+          : null;
         await proxyChat(res, servingProvider, body, {
           control,
           agent: isLaneConsole(req) ? "lane" : isDsh(req) ? "dsh" : isVscode(req) ? "vscode" : "openai",
@@ -225,6 +236,7 @@ export function createApp({ provider = new FallbackProvider(), control = null, e
           accountId: resolved?.accountId || await activeAccountId(provider),
           rate: meta.rate,
           contextWindow: meta.contextWindow,
+          failover,
           ...projectFields(projectOf(body, req.headers))
         });
         return;
@@ -281,6 +293,12 @@ export function createApp({ provider = new FallbackProvider(), control = null, e
           : null;
         const servingCodex = servedCodex?.known ? servedCodex.providerInstance : provider;
         if (servedCodex?.known) body.model = servedCodex.id;
+        const failover = servedCodex?.known
+          ? async (failedAccountId) => nextCandidate(
+              cooldowns,
+              ((await provider.failoverAccounts?.(failedAccountId, servedCodex.id)) || []).map((account) => account?.id).filter(Boolean)
+            )
+          : null;
         const chat = responsesToChat(body);
         const id = randomUUID().replaceAll("-", "");
         const meta = await modelMeta(servingCodex, body.model, servedCodex?.accountId);
@@ -298,6 +316,7 @@ export function createApp({ provider = new FallbackProvider(), control = null, e
           id,
           record,
           control,
+          failover,
           accountId: servedCodex?.accountId || "",
           model: body.model,
           stream: Boolean(body.stream),
@@ -385,6 +404,12 @@ export function createApp({ provider = new FallbackProvider(), control = null, e
           : null;
         const servingProvider = served?.known ? served.providerInstance : provider;
         if (served?.known) body.model = served.id;
+        const failover = served?.known
+          ? async (failedAccountId) => nextCandidate(
+              cooldowns,
+              ((await provider.failoverAccounts?.(failedAccountId, served.id)) || []).map((account) => account?.id).filter(Boolean)
+            )
+          : null;
         const chat = anthropicToChat(body);
         const id = randomUUID().replaceAll("-", "");
         const meta = await modelMeta(servingProvider, body.model, served?.accountId);
@@ -402,6 +427,7 @@ export function createApp({ provider = new FallbackProvider(), control = null, e
           id,
           record,
           control,
+          failover,
           accountId: served?.accountId || "",
           model: body.model,
           stream: Boolean(body.stream),

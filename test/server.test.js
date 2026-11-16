@@ -6,6 +6,7 @@ import fsSync from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createServer } from "../src/server.js";
+import { cooldowns, isCooling, markCooldown } from "../src/failover.js";
 import { ensureControlToken } from "../src/control-token.js";
 
 // The control routes require the local token, read from the data directory
@@ -1705,6 +1706,123 @@ test("a 5xx upstream answer is retried once", async () => {
     });
     assert.equal(response.status, 200);
     assert.equal(calls, 2);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("a 429 on one account fails over to the next same-provider account", async () => {
+  // Two accounts serve hy3. a1 answers 429 (quota exhausted — the request
+  // never billed), a2 answers properly. The loop must hand the request over,
+  // bill a2, and leave the failure on a1's record.
+  const calls = [];
+  const stream = () => {
+    const chunk = (delta, finish = null) => `data: ${JSON.stringify({
+      choices: [{ index: 0, delta, finish_reason: finish }]
+    })}\n\n`;
+    return new Response([chunk({ content: "failover answer" }), chunk({}, "stop"), "data: [DONE]\n\n"].join(""), {
+      headers: { "content-type": "text/event-stream" }
+    });
+  };
+  const provider = {
+    async listModels() {
+      return [{ id: "hy3", name: "Hy3" }];
+    },
+    async resolveModel(requested) {
+      if (requested !== "hy3") return { known: false };
+      // The catalogue's owner is a1; the failover registry cannot change that
+      // — the loop below is what moves the request after a failure.
+      return {
+        known: true, id: "hy3", requested, provider: "workbuddy",
+        accountId: "a1", providerInstance: provider, model: { id: "hy3" }
+      };
+    },
+    async failoverAccounts(failedAccountId) {
+      return failedAccountId === "a1" ? [{ id: "a2" }] : [];
+    },
+    async chat(body, init) {
+      calls.push(init.accountId);
+      if (init.accountId === "a1") {
+        return new Response(JSON.stringify({ error: { message: "quota exhausted" } }), {
+          status: 429, headers: { "content-type": "application/json" }
+        });
+      }
+      return stream();
+    }
+  };
+  const server = createServer({ provider });
+  const base = await listen(server);
+  try {
+    const answer = await fetch(`${base}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "hy3", messages: [{ role: "user", content: "hello" }] })
+    });
+    assert.equal(answer.status, 200);
+    assert.equal((await answer.json()).choices[0].message.content, "failover answer");
+    assert.deepEqual(calls, ["a1", "a2"], "the request moved from a1 to a2");
+    assert.ok(isCooling(cooldowns, "a1"), "the failed account is cooling down");
+
+    // The second request fails on a1 again and fails over to a2 once more:
+    // the cooldown only decides who NOT to fail over into, it does not move
+    // the catalogue owner.
+    const again = await fetch(`${base}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "hy3", messages: [{ role: "user", content: "hello" }] })
+    });
+    assert.equal(again.status, 200);
+    assert.deepEqual(calls.slice(2), ["a1", "a2"]);
+
+    // a2 cooling too: no candidate left, and the client sees the upstream's
+    // own 429 instead of a masked failure.
+    markCooldown(cooldowns, "a2");
+    const out = await fetch(`${base}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "hy3", messages: [{ role: "user", content: "hello" }] })
+    });
+    assert.equal(out.status, 429);
+    assert.match((await out.json()).error.message, /quota exhausted/);
+    assert.deepEqual(calls.slice(4), ["a1"], "no candidate, no retry");
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("a refusal is not a quota failure: no account switch hides it", async () => {
+  const calls = [];
+  const provider = {
+    async listModels() {
+      return [{ id: "auto", name: "Auto" }];
+    },
+    async resolveModel(requested) {
+      if (requested !== "auto") return { known: false };
+      return {
+        known: true, id: "auto", requested, provider: "workbuddy",
+        accountId: "a1", providerInstance: provider, model: { id: "auto" }
+      };
+    },
+    async failoverAccounts() {
+      return [{ id: "a2" }];
+    },
+    async chat(body, init) {
+      calls.push(init.accountId);
+      return new Response(JSON.stringify({ error: { message: "model is not enabled for this key" } }), {
+        status: 400, headers: { "content-type": "application/json" }
+      });
+    }
+  };
+  const server = createServer({ provider });
+  const base = await listen(server);
+  try {
+    const refused = await fetch(`${base}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "auto", messages: [{ role: "user", content: "hello" }] })
+    });
+    assert.equal(refused.status, 400);
+    assert.deepEqual(calls, ["a1"], "a 400 refusal stays on the account it arrived on");
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
