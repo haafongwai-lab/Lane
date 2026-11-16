@@ -16,7 +16,7 @@ enforces.
 | `wasm/vision_wasm_internal.js` | 336,624 | `2aa5fd3fdd3d8208cd7587df0bb19fb6925c4ea16a76dd025aedc1f64d6a6309` |
 | `wasm/vision_wasm_internal.wasm` | 14,665,716 | `225bc06c0f51a9cf31fea0e9e0b0243e9e01fb5ef332cc1a7fa6656dbdfdaabf` |
 | `models/blaze_face_short_range.tflite` | 229,746 | `b4578f35940bf5a1a655214a1cce5cab13eba73c1297cd78e1a04c2380b0152f` |
-| `models/efficientdet_lite0.tflite` | 7,254,339 | `4b59100025bea1235a84c1038879a6cccc9f6c49f5e41144e91e74d99e780993` |
+| `models/efficientdet_lite2.tflite` | 12,138,859 | `5d4ebec1029bc9907aeadb9e7b4ac9cb1da6a19d01ad375210a9ae18ba173302` |
 | `LICENSE` | 11,358 | `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30` |
 
 ## Provenance
@@ -44,14 +44,17 @@ hand out for these two detectors.
 - `models/blaze_face_short_range.tflite` —
   `https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite`
   (229,746 bytes, SHA-256 `b4578f35…b0152f`)
-- `models/efficientdet_lite0.tflite` —
-  `https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite`
-  (7,254,339 bytes, SHA-256 `4b591000…e780993`)
+- `models/efficientdet_lite2.tflite` —
+  `https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite2/float16/1/efficientdet_lite2.tflite`
+  (12,138,859 bytes, SHA-256 `5d4ebec1…ba173302`)
 
-Both are float16 builds: the smallest variant of each, chosen so the two
-models together stay under 8 MB. `efficientdet_lite0` labels the 80 COCO
-classes; `blaze_face_short_range` is the short-range face detector MediaPipe
-ships for webcam use.
+Both are float16 builds from Google's public model storage, the URLs the
+MediaPipe docs hand out. Lite2 replaced Lite0 after real use: the smaller
+model's 320px input mislabelled objects badly at desk range (认错率太高), and
+its 448px input plus the raised score threshold (0.45) is the accuracy fix.
+The superseded Lite0 file and its hash
+(`4b591000…e780993`, 7,254,339 bytes) were removed from the copy when Lite2
+landed; this line records what it was.
 
 ## License
 

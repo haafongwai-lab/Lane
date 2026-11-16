@@ -26,8 +26,16 @@ const MODULE_VENDOR = "../../vendor/mediapipe";
 const PAGE_VENDOR = "../vendor/mediapipe";
 const MODELS = {
   face: `${PAGE_VENDOR}/models/blaze_face_short_range.tflite`,
-  object: `${PAGE_VENDOR}/models/efficientdet_lite0.tflite`
+  // EfficientDet-Lite2, not Lite0: the small model misclassified badly in real
+  // use (its 320px input and ~34 mAP cannot tell cup from wine glass at desk
+  // range). Lite2's 448px input and ~40 mAP buy that back for a slower frame
+  // rate; the score threshold rides with it — the wrong labels cluster below
+  // ~0.45, so the bar rises there instead of trusting every box.
+  object: `${PAGE_VENDOR}/models/efficientdet_lite2.tflite`
 };
+// Objects: the confidence a box must reach to be drawn. Paired with the list's
+// hold-and-average smoothing, this is what keeps 认错率 down.
+const OBJECT_SCORE_THRESHOLD = 0.45;
 
 // COCO's 80 labels, in the order EfficientDet emits them. MediaPipe returns
 // the index; the page shows the name.
@@ -95,7 +103,7 @@ function buildGraph(delegate) {
       runningMode: "VIDEO",
       ...(kind === "face"
         ? { minDetectionConfidence: 0.55 }
-        : { scoreThreshold: 0.35, maxResults: 8 })
+        : { scoreThreshold: OBJECT_SCORE_THRESHOLD, maxResults: 8 })
     });
     const [face, object] = await Promise.all([
       vision.FaceDetector.createFromOptions(fileset, options("face")),

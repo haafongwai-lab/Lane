@@ -26,13 +26,13 @@ const HTML = read("desktop/index.html");
 const MAIN = read("desktop/main.js");
 
 test("the vendored runtime and models match their recorded hashes", () => {
-  const expected = {
-    "vendor/mediapipe/vision_bundle.mjs": "fb0c02c296f44ce0cc324ba16bd646d8773eb4a7847db4019cc4d0430db7a9b5",
-    "vendor/mediapipe/wasm/vision_wasm_internal.js": "2aa5fd3fdd3d8208cd7587df0bb19fb6925c4ea16a76dd025aedc1f64d6a6309",
-    "vendor/mediapipe/wasm/vision_wasm_internal.wasm": "225bc06c0f51a9cf31fea0e9e0b0243e9e01fb5ef332cc1a7fa6656dbdfdaabf",
-    "vendor/mediapipe/models/blaze_face_short_range.tflite": "b4578f35940bf5a1a655214a1cce5cab13eba73c1297cd78e1a04c2380b0152f",
-    "vendor/mediapipe/models/efficientdet_lite0.tflite": "4b59100025bea1235a84c1038879a6cccc9f6c49f5e41144e91e74d99e780993"
-  };
+const expected = {
+  "vendor/mediapipe/vision_bundle.mjs": "fb0c02c296f44ce0cc324ba16bd646d8773eb4a7847db4019cc4d0430db7a9b5",
+  "vendor/mediapipe/wasm/vision_wasm_internal.js": "2aa5fd3fdd3d8208cd7587df0bb19fb6925c4ea16a76dd025aedc1f64d6a6309",
+  "vendor/mediapipe/wasm/vision_wasm_internal.wasm": "225bc06c0f51a9cf31fea0e9e0b0243e9e01fb5ef332cc1a7fa6656dbdfdaabf",
+  "vendor/mediapipe/models/blaze_face_short_range.tflite": "b4578f35940bf5a1a655214a1cce5cab13eba73c1297cd78e1a04c2380b0152f",
+  "vendor/mediapipe/models/efficientdet_lite2.tflite": "5d4ebec1029bc9907aeadb9e7b4ac9cb1da6a19d01ad375210a9ae18ba173302"
+};
   for (const [file, hash] of Object.entries(expected)) {
     assert.equal(sha256(file), hash, `${file} is the published file`);
   }
@@ -62,9 +62,10 @@ test("the detection module never opens a network connection", () => {
   }
   // Its only external inputs are the vendored bundle and the two local models.
   assert.match(CAMERA, /import\(`\$\{MODULE_VENDOR\}\/vision_bundle\.mjs`\)/);
-  for (const model of ["blaze_face_short_range.tflite", "efficientdet_lite0.tflite"]) {
+  for (const model of ["blaze_face_short_range.tflite", "efficientdet_lite2.tflite"]) {
     assert.ok(CAMERA.includes(model), `the model path names ${model}`);
   }
+  assert.ok(!CAMERA.includes("efficientdet_lite0"), "the superseded Lite0 file is not referenced");
 });
 
 test("the two path bases are kept apart", () => {
@@ -157,6 +158,15 @@ test("the loop smooths boxes, self-throttles and degrades; the list holds", () =
     "renderTracks(true)", "warmGraph();", "fillDevices();"]) {
     assert.ok(PANEL.includes(needle), `camera-panel.js does ${needle}`);
   }
+});
+
+test("object accuracy rides on the bigger model and a raised bar", () => {
+  // Lite0 mislabelled badly in real use; Lite2's larger input plus a 0.45
+  // score bar is the fix. The threshold is a named constant, so tuning it
+  // later means changing one line, not hunting call sites.
+  assert.match(CAMERA, /efficientdet_lite2\.tflite/);
+  assert.match(CAMERA, /const OBJECT_SCORE_THRESHOLD = 0\.45/);
+  assert.match(CAMERA, /scoreThreshold: OBJECT_SCORE_THRESHOLD/);
 });
 
 test("the results card ends on the stage's bottom line, content centred", () => {
