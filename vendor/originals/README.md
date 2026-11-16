@@ -5,6 +5,36 @@ from. They are kept only as provenance evidence (what was published, under
 which license, at which version); Lane does not use them at build or run time,
 and `build.files` excludes this directory from the packaged app.
 
+## `opencode-workbuddy-auth-0.2.36.tgz`
+
+- Package: `@magpie-community/opencode-workbuddy-auth@0.2.36`
+- Downloaded from: `https://registry.npmjs.org/@magpie-community/opencode-workbuddy-auth/-/opencode-workbuddy-auth-0.2.36.tgz`
+- Size: 101,392 bytes
+- npm integrity:
+  `sha512-C6VIlWPB0pQlz0Hk7hZxpdohGHXn2m+jHWVWrosH2ZKcDVE21dxk0Ra8ZiPxc2DKeXX3+QD1MMLQJFtK1dosYg==`
+- Verified on download: SHA-512 of this file equals the integrity above.
+- License: MIT (upstream `LICENSE` copied to `../workbuddy-auth/LICENSE`)
+
+## `opencode-trae-auth-0.2.40.tgz`
+
+- Package: `@magpie-community/opencode-trae-auth@0.2.40`
+- Downloaded from: `https://registry.npmjs.org/@magpie-community/opencode-trae-auth/-/opencode-trae-auth-0.2.40.tgz`
+- Size: 86,585 bytes
+- npm integrity:
+  `sha512-uwfdg9BdCfj1J3pTJpGUGnzgru0Mmg/kcklEiCrhMAtkdg4/ltuMyNMnQcTWISNqK9ui07AimCxiIMPVzUZpJg==`
+- Verified on download: SHA-512 of this file equals the integrity above.
+- License: MIT (upstream `LICENSE` copied to `../trae-auth/LICENSE`)
+
+## `opencode-qoder-auth-0.2.71.tgz`
+
+- Package: `@magpie-community/opencode-qoder-auth@0.2.71`
+- Downloaded from: `https://registry.npmjs.org/@magpie-community/opencode-qoder-auth/-/opencode-qoder-auth-0.2.71.tgz`
+- Size: 87,771 bytes
+- npm integrity:
+  `sha512-g0o64YB6fhyDCcXi4abfXl7sypwwnGJRBhrwUIo0vW5eSVMevh+gcrFUaye+TlCQ9GZn5QgeKdOBwy4aPaLmPw==`
+- Verified on download: SHA-512 of this file equals the integrity above.
+- License: MIT (`LICENSE-CLIProxyAPI` copied to `../qoder-auth/LICENSE`)
+
 ## `opencode-workbuddy-auth-0.2.35.tgz`
 
 - Package: `@magpie-community/opencode-workbuddy-auth@0.2.35`

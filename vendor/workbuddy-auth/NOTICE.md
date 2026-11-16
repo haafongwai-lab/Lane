@@ -1,13 +1,13 @@
 # Vendored WorkBuddy auth plugin
 
 `index.mjs` and `README.md` in this directory are an **unmodified** copy of
-`@magpie-community/opencode-workbuddy-auth@0.2.35`, as published on npm. The
+`@magpie-community/opencode-workbuddy-auth@0.2.36`, as published on npm. The
 copy is byte-identical to the published package (SHA-256
-`B22D02D8CB0738E0DA228FA4E4104158DA542524C68411515B6FAE4774506748`). The
+`483C9A9CDCBEA77B492DA9A14B73498E97C42CA749D0FD8EFC7DAF20BCCB0983`). The
 original tarball and its npm integrity are kept in `../originals/`.
 
 - Upstream source: <https://github.com/magpie-community/plugins/tree/main/packages/workbuddy>
-- Version: `0.2.35`
+- Version: `0.2.36`
 - License: MIT — see `LICENSE` (Copyright (c) 2026 magpie-community contributors)
 - Why: a fresh clone must build and run even if the package is unpublished,
   moved behind a closed license, or the registry is unreachable.

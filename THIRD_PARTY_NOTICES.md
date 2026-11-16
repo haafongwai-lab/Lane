@@ -9,8 +9,8 @@ with them.
 Lane uses a copy of `@magpie-community/opencode-workbuddy-auth` for WorkBuddy
 sign-in, token refresh, model discovery and request handling.
 
-- Version: `0.2.35`, unmodified. `index.mjs` SHA-256:
-  `B22D02D8CB0738E0DA228FA4E4104158DA542524C68411515B6FAE4774506748`
+- Version: `0.2.36`, unmodified. `index.mjs` SHA-256:
+  `483C9A9CDCBEA77B492DA9A14B73498E97C42CA749D0FD8EFC7DAF20BCCB0983`
 - License: MIT — see `vendor/workbuddy-auth/LICENSE`
   (Copyright (c) 2026 magpie-community contributors)
 - Upstream: <https://github.com/magpie-community/plugins/tree/main/packages/workbuddy>
@@ -55,8 +55,8 @@ The chat panel renders `$...$` and `$$...$$` math through a copy of KaTeX.
 Lane uses a copy of `@magpie-community/opencode-trae-auth` for Trae CN and
 Trae Global sign-in, model discovery, usage and chat requests.
 
-- Version: `0.2.38`. `index.mjs` SHA-256:
-  `C1EF17D696462AB61B3D5B6330A85F103C49B31282AFA1A2EBFBA4D5FA232986`
+- Version: `0.2.40`. `index.mjs` SHA-256:
+  `C27711F28B736B942E83406D806F933B9FCD3F91A9487FC97C7010783C26EFF3`
 - License: MIT — see `vendor/trae-auth/LICENSE`
   (Copyright (c) 2026 magpie-community contributors)
 - Upstream: <https://github.com/magpie-community/plugins/tree/main/packages/trae>
@@ -70,8 +70,8 @@ Lane uses a copy of `@magpie-community/opencode-qoder-auth` for Qoder and
 Qoder CN sign-in, model discovery, usage, the daily check-in and chat
 requests.
 
-- Version: `0.2.68`. `index.mjs` SHA-256:
-  `73ED46496961CD9C9D11954105D5E492C4D9F646C22C1CA5C45EFF379E76B64E`
+- Version: `0.2.71`. `index.mjs` SHA-256:
+  `3A0EFF3997D17322F430C449256C7BBA0406A5C89DE83DFEEB6E60BABA1F53F2`
 - License: MIT. The package ships `LICENSE-CLIProxyAPI`, kept at
   `vendor/qoder-auth/LICENSE` (Copyright (c) 2025-2005.9 Luis Pater;
   2025.9-present Router-For.ME)
