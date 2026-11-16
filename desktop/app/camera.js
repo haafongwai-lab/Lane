@@ -8,15 +8,20 @@
  * whole point of the local route — a camera on the desk should not imply a
  * stream to somebody's server.
  *
- * The detectors are created lazily and only once: the first visit pays the
- * WASM compile (~1s), later visits reuse the graph. A failure to load is
- * reported as a message on the page, never a silent dead viewfinder.
+ * The detectors are created lazily and cached per delegate (GPU first, CPU as
+ * the working fallback — a machine without working WebGL still gets
+ * detections), and `warmGraph()` lets the page compile the WASM while it is
+ * open, so 开启摄像头 starts detecting on the first frame instead of after a
+ * frozen second.
+ *
+ * Stability is handled where the frames are: the drawn boxes are matched to
+ * the previous frame's and lerped toward the new ones (a model output that
+ * twitches by a few pixels no longer shakes the overlay), the loop schedules
+ * itself after each measured pass (so a slow frame can never pile up), and
+ * repeated inference failures switch the delegate at run time instead of
+ * dying with the GPU graph.
  */
 
-// Two different bases, and mixing them up is silent: the dynamic import below
-// resolves against THIS module (desktop/app/), while the wasm folder and the
-// model paths are handed to fetch/script tags and resolve against the PAGE
-// (desktop/index.html). Hence the extra level in MODULE_VENDOR only.
 const MODULE_VENDOR = "../../vendor/mediapipe";
 const PAGE_VENDOR = "../vendor/mediapipe";
 const MODELS = {
@@ -66,7 +71,8 @@ export function labelZh(name) {
 }
 
 let visionPromise = null;
-let graph = null;
+const graphs = new Map();
+let preferredDelegate = "GPU";
 
 /** Loads the bundle once; a second call shares the first promise. */
 export function loadVision() {
@@ -81,42 +87,49 @@ export function loadVision() {
   return visionPromise;
 }
 
-/**
- * Creates (once) the WASM fileset and both detectors. GPU first, CPU as the
- * fallback: a machine without working WebGL still gets detections, just
- * slower, and a headless CI box has neither.
- */
-async function ensureGraph() {
-  if (graph) return graph;
-  graph = (async () => {
-    const vision = await loadVision();
+function buildGraph(delegate) {
+  return loadVision().then(async (vision) => {
     const fileset = await vision.FilesetResolver.forVisionTasks(`${PAGE_VENDOR}/wasm`);
-    const make = async (delegate, kind) => {
-      const options = {
-        baseOptions: { modelAssetPath: MODELS[kind], delegate },
-        runningMode: "VIDEO",
-        ...(kind === "face"
-          ? { minDetectionConfidence: 0.55 }
-          : { scoreThreshold: 0.35, maxResults: 8 })
-      };
-      return kind === "face"
-        ? vision.FaceDetector.createFromOptions(fileset, options)
-        : vision.ObjectDetector.createFromOptions(fileset, options);
-    };
-    const build = async (kind) => {
-      try {
-        return await make("GPU", kind);
-      } catch {
-        return await make("CPU", kind);
-      }
-    };
-    const [face, object] = await Promise.all([build("face"), build("object")]);
+    const options = (kind) => ({
+      baseOptions: { modelAssetPath: MODELS[kind], delegate },
+      runningMode: "VIDEO",
+      ...(kind === "face"
+        ? { minDetectionConfidence: 0.55 }
+        : { scoreThreshold: 0.35, maxResults: 8 })
+    });
+    const [face, object] = await Promise.all([
+      vision.FaceDetector.createFromOptions(fileset, options("face")),
+      vision.ObjectDetector.createFromOptions(fileset, options("object"))
+    ]);
     return { face, object };
-  })().catch((error) => {
-    graph = null;
+  });
+}
+
+/**
+ * One graph per delegate. Creation tries the requested delegate and falls
+ * back to CPU when the machine cannot build a GPU graph at all; a GPU graph
+ * that builds but fails later, at inference, is switched at run time by the
+ * loop's failure counter.
+ */
+async function ensureGraph(delegate = preferredDelegate) {
+  const cached = graphs.get(delegate);
+  if (cached) return cached;
+  const building = buildGraph(delegate).catch((error) => {
+    graphs.delete(delegate);
     throw new Error(`识别模型加载失败：${error?.message || error}`);
   });
-  return graph;
+  graphs.set(delegate, building);
+  return building;
+}
+
+/**
+ * Compiles the WASM graph while the page is open, before the camera is on —
+ * the first 开启摄像头 press then starts detecting immediately instead of
+ * freezing for the compile. Failures here are silent; the loop reports its
+ * own when it actually runs.
+ */
+export function warmGraph() {
+  ensureGraph().catch(() => {});
 }
 
 /** The cameras this machine reports, for the picker. */
@@ -154,65 +167,124 @@ export function describeCameraError(error) {
 }
 
 /**
- * The detection loop. One frame at a time: `detectForVideo` is synchronous and
- * takes a timestamp that must increase, and skipping a frame is better than
- * queueing them — a lagging viewfinder is worse than a slightly lower rate.
+ * Boxes are matched to the previous frame's by label and nearest centre, and
+ * only moved part of the way toward the new measurement: model output wobbles
+ * a few pixels frame to frame, and drawing it raw shakes the overlay even
+ * when the object has not moved. A match further than 15% of the frame's
+ * diagonal is treated as a new object and drawn as measured.
  */
-export function startDetection({ video, canvas, mode, onResult, onError, fps = 15 }) {
+function smoothBoxes(previous, next, frameW, frameH, alpha = 0.45) {
+  const threshold = Math.hypot(frameW, frameH) * 0.15;
+  const used = new Set();
+  return next.map((box) => {
+    let best = null;
+    let bestDist = Infinity;
+    for (const prev of previous) {
+      if (used.has(prev) || prev.label !== box.label) continue;
+      const dist = Math.hypot(
+        prev.x + prev.w / 2 - (box.x + box.w / 2),
+        prev.y + prev.h / 2 - (box.y + box.h / 2)
+      );
+      if (dist < bestDist) { bestDist = dist; best = prev; }
+    }
+    if (!best || bestDist > threshold) return box;
+    used.add(best);
+    const lerp = (from, to) => from + (to - from) * alpha;
+    return {
+      ...box,
+      x: lerp(best.x, box.x),
+      y: lerp(best.y, box.y),
+      w: lerp(best.w, box.w),
+      h: lerp(best.h, box.h)
+    };
+  });
+}
+
+/**
+ * The detection loop. One frame at a time: `detectForVideo` is synchronous and
+ * takes a timestamp that must increase, and the next pass is scheduled only
+ * after this one measured — a slow frame lowers the cadence instead of
+ * queueing behind itself. Skipping a frame is always better than a lagging
+ * viewfinder.
+ */
+export function startDetection({ video, canvas, mode, onResult, onNotice, onError, fps = 15 }) {
   let stopped = false;
   let lastVideoTime = -1;
   let timer = 0;
-  const interval = 1000 / fps;
+  let interval = Math.round(1000 / fps);
+  let lastBoxes = [];
+  let failures = 0;
+  let delegate = preferredDelegate;
   const ctx = canvas.getContext("2d");
+  const stop = () => { stopped = true; clearTimeout(timer); };
 
   const tick = async () => {
     if (stopped) return;
-    timer = setTimeout(tick, interval);
     const ready = video.readyState >= 2 && video.videoWidth > 0;
-    if (!ready) return;
-    if (video.currentTime === lastVideoTime) return;
-    lastVideoTime = video.currentTime;
-    try {
-      const { face, object } = await ensureGraph();
-      const now = performance.now();
-      const boxes = [];
-      if (mode === "face") {
-        const result = face.detectForVideo(video, now);
-        for (const detection of result.detections || []) {
-          const box = detection.boundingBox;
-          if (!box) continue;
-          boxes.push({
-            x: box.originX, y: box.originY, w: box.width, h: box.height,
-            label: "人脸", score: detection.categories?.[0]?.score ?? 0
-          });
+    const fresh = video.currentTime !== lastVideoTime;
+    let budget = interval;
+    if (ready && fresh) {
+      lastVideoTime = video.currentTime;
+      const started = performance.now();
+      try {
+        const { face, object } = await ensureGraph(delegate);
+        const now = performance.now();
+        const raw = [];
+        if (mode === "face") {
+          const result = face.detectForVideo(video, now);
+          for (const detection of result.detections || []) {
+            const box = detection.boundingBox;
+            if (!box) continue;
+            raw.push({
+              x: box.originX, y: box.originY, w: box.width, h: box.height,
+              label: "人脸", score: detection.categories?.[0]?.score ?? 0
+            });
+          }
+        } else if (mode === "object") {
+          const result = object.detectForVideo(video, now);
+          for (const detection of result.detections || []) {
+            const box = detection.boundingBox;
+            const category = detection.categories?.[0];
+            if (!box) continue;
+            const name = COCO_LABELS[category?.index] || category?.categoryName || "物体";
+            raw.push({
+              x: box.originX, y: box.originY, w: box.width, h: box.height,
+              label: labelZh(name), name, score: category?.score ?? 0
+            });
+          }
         }
-      } else if (mode === "object") {
-        const result = object.detectForVideo(video, now);
-        for (const detection of result.detections || []) {
-          const box = detection.boundingBox;
-          const category = detection.categories?.[0];
-          if (!box) continue;
-          const name = COCO_LABELS[category?.index] || category?.categoryName || "物体";
-          // The model also finds people; that is a useful object, not noise.
-          boxes.push({
-            x: box.originX, y: box.originY, w: box.width, h: box.height,
-            label: labelZh(name), name, score: category?.score ?? 0
-          });
+        const boxes = smoothBoxes(lastBoxes, raw, video.videoWidth, video.videoHeight);
+        lastBoxes = boxes;
+        drawBoxes(ctx, canvas, video, boxes);
+        failures = 0;
+        onResult?.(boxes);
+      } catch (error) {
+        failures += 1;
+        // A GPU graph that builds but fails at inference gets one runtime
+        // switch to CPU — the visible symptom is exactly "识别不稳定". A CPU
+        // graph that keeps failing is a real fault and ends the session.
+        if (failures >= 3 && delegate === "GPU") {
+          delegate = "CPU";
+          preferredDelegate = "CPU";
+          graphs.clear();
+          lastBoxes = [];
+          warmGraph();
+          onNotice?.("GPU 推理不可用，已切换 CPU 继续识别");
+        } else if (failures >= 6) {
+          stop();
+          onError?.(describeCameraError(error));
+          return;
         }
       }
-      drawBoxes(ctx, canvas, video, boxes);
-      onResult?.(boxes);
-    } catch (error) {
-      stopped = true;
-      clearTimeout(timer);
-      onError?.(error?.message || String(error));
+      // The next pass is booked after this one's real duration: detection
+      // that took 90ms waits the full interval on top of it, and the loop
+      // can never run more passes than it has time for.
+      budget = Math.max(interval, Math.round(performance.now() - started) + 12);
     }
+    timer = setTimeout(tick, budget);
   };
   tick();
-  return () => {
-    stopped = true;
-    clearTimeout(timer);
-  };
+  return stop;
 }
 
 /**

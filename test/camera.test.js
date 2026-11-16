@@ -142,6 +142,23 @@ test("detection results are escaped before they reach the DOM", () => {
   assert.match(PANEL, /esc\(row\.label\)/);
 });
 
+test("the loop smooths boxes, self-throttles and degrades; the list holds", () => {
+  // camera.js: per-frame box smoothing, one graph per delegate with a runtime
+  // GPU→CPU switch, the next pass booked after the measured one, and a
+  // prewarm hook so 开启摄像头 never freezes on the compile.
+  for (const needle of ["smoothBoxes", "export function warmGraph", 'delegate = "CPU"',
+    "graphs.clear()", "Math.max(interval, Math.round(performance.now() - started) + 12)"]) {
+    assert.ok(CAMERA.includes(needle), `camera.js does ${needle}`);
+  }
+  // camera-panel: the results list runs on a slow clock with a hold window —
+  // a label hovering at the score threshold cannot row-blink several times a
+  // second, which is exactly the raw feed's "识别不稳定".
+  for (const needle of ["noteTracks", "const HOLD_MS = 700", "const LIST_MS = 250",
+    "renderTracks(true)", "warmGraph();", "fillDevices();"]) {
+    assert.ok(PANEL.includes(needle), `camera-panel.js does ${needle}`);
+  }
+});
+
 test("the results card ends on the stage's bottom line, content centred", () => {
   const CSS = read("desktop/styles.css");
   // The grid stretches both columns to the same height; the results panel

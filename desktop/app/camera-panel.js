@@ -2,17 +2,23 @@ import { $, $$ } from "./util.js";
 import { esc } from "../format.js";
 import { toast } from "./shared.js";
 import { chatAttachImageFile } from "./chat.js";
-import { describeCameraError, listCameras, openStream, startDetection } from "./camera.js";
+import { describeCameraError, listCameras, openStream, startDetection, warmGraph } from "./camera.js";
 
 /**
  * The 摄像头 page: a local viewfinder with boxes drawn over what the model
  * finds. Everything the user sees here is computed on this machine — the page
  * exists to make that visible, not to send frames anywhere.
  *
- * Lifecycle is the whole risk surface for a camera page: a stream left running
- * after the view is left keeps the camera light on and the CPU busy. So the
- * stream and the detection loop are torn down by `stopCamera()`, which runs on
- * the toggle, on a device switch, when the view is left, and on unload.
+ * Stability has two clocks. The boxes in the viewfinder follow every
+ * detection frame; the results LIST follows a slower one — labels are held
+ * for HOLD_MS after their last sighting and the DOM is repainted at most at
+ * LIST_MS and only when its content actually moved. Without that, a label
+ * hovering at the score threshold row-blinks several times a second, which is
+ * exactly the "识别不稳定" the raw feed produces.
+ *
+ * Lifecycle is the other risk surface: a stream left running after the view
+ * is left keeps the camera light on and the CPU busy, so `stopCamera()` runs
+ * on the toggle, on a device switch, when the view is left, and on unload.
  */
 
 const cam = {
@@ -25,8 +31,17 @@ const cam = {
   // boxes rather than an empty list until the next tick.
   boxes: [],
   startedAt: 0,
-  frames: 0
+  frames: 0,
+  // label -> { count, score, lastSeen }: the tracked presence of each label.
+  tracks: new Map(),
+  listTimer: 0,
+  lastListKey: ""
 };
+
+// How long a label stays listed after its last sighting, and how often the
+// results DOM may repaint.
+const HOLD_MS = 700;
+const LIST_MS = 250;
 
 const video = () => $("#camera-video");
 const overlay = () => $("#camera-overlay");
@@ -77,10 +92,49 @@ function captureFrame() {
   });
 }
 
-function renderResults(boxes) {
+/** Folds one frame's detections into the presence tracks. */
+function noteTracks(boxes) {
+  const now = Date.now();
+  const counts = new Map();
+  for (const box of boxes) {
+    counts.set(box.label, (counts.get(box.label) || 0) + 1);
+  }
+  for (const [label, count] of counts) {
+    const sample = boxes.find((box) => box.label === label);
+    const track = cam.tracks.get(label) || { score: 0, count: 0, lastSeen: 0 };
+    // Exponential average smooths the score, so a detection at 0.36 one frame
+    // and 0.34 the next does not drag the displayed figure around.
+    track.score = track.lastSeen ? track.score * 0.7 + (sample?.score || 0) * 0.3 : (sample?.score || 0);
+    track.count = count;
+    track.lastSeen = now;
+    cam.tracks.set(label, track);
+  }
+}
+
+/** Rows currently visible: every label seen within HOLD_MS. */
+function liveRows() {
+  const now = Date.now();
+  for (const [label, track] of cam.tracks) {
+    if (now - track.lastSeen > HOLD_MS) cam.tracks.delete(label);
+  }
+  return [...cam.tracks.entries()]
+    .map(([label, track]) => ({ label, count: track.count, score: track.score }))
+    .sort((a, b) => b.score - a.score);
+}
+
+/**
+ * Repaints the results list from the tracks — called on a slow interval and
+ * forced on state changes. A content key (labels, counts, scores quantised to
+ * 5% steps) keeps a repaint from rewriting identical rows.
+ */
+function renderTracks(force = false) {
   const list = $("#camera-results");
   if (!list) return;
-  if (!boxes.length) {
+  const rows = liveRows();
+  const key = rows.map((row) => `${row.label}:${row.count}:${Math.round(row.score * 20)}`).join("|");
+  if (!force && key === cam.lastListKey) return;
+  cam.lastListKey = key;
+  if (!rows.length) {
     // An empty result is a status, not a list: it sits just below the panel
     // head instead of floating mid-card.
     list.classList.add("empty");
@@ -88,19 +142,6 @@ function renderResults(boxes) {
     return;
   }
   list.classList.remove("empty");
-  // Grouped by label so a scene with three cups reads as one row, not three.
-  const grouped = new Map();
-  for (const box of boxes) {
-    const key = box.label;
-    const row = grouped.get(key);
-    if (row) {
-      row.count += 1;
-      row.score = Math.max(row.score, box.score || 0);
-    } else {
-      grouped.set(key, { label: key, count: 1, score: box.score || 0 });
-    }
-  }
-  const rows = [...grouped.values()].sort((a, b) => b.score - a.score);
   list.innerHTML = rows.map((row) => `
     <li class="camera-result">
       <span class="camera-result-dot"></span>
@@ -110,6 +151,13 @@ function renderResults(boxes) {
         ${Math.round(row.score * 100)}%
       </span>
     </li>`).join("");
+}
+
+/** Clears the tracks and repaints empty — a mode switch or a camera stop. */
+function resetTracks() {
+  cam.tracks.clear();
+  cam.lastListKey = "";
+  renderTracks(true);
 }
 
 function renderFps() {
@@ -196,7 +244,9 @@ export function stopCamera({ keepStatus = false } = {}) {
   setToggleLabel(false);
   setAskEnabled(false);
   if (!keepStatus) setStatus("待机");
-  renderResults([]);
+  clearInterval(cam.listTimer);
+  cam.listTimer = 0;
+  resetTracks();
   const fps = document.querySelector("#camera-fps");
   if (fps) fps.textContent = "";
 }
@@ -230,8 +280,14 @@ async function startCamera() {
       onResult: (boxes) => {
         cam.frames += 1;
         cam.boxes = boxes;
-        renderResults(boxes);
+        noteTracks(boxes);
         renderFps();
+      },
+      onNotice: (text) => {
+        // A delegate switch is rare and worth one glance; the normal status
+        // returns after the toast-length pause.
+        setStatus(text);
+        setTimeout(() => { if (cam.running) setStatus("识别中"); }, 3000);
       },
       onError: (message) => {
         setError(message);
@@ -239,6 +295,9 @@ async function startCamera() {
         stopCamera({ keepStatus: true });
       }
     });
+    // The results list follows its own slow clock (see HOLD_MS/LIST_MS).
+    clearInterval(cam.listTimer);
+    cam.listTimer = setInterval(() => renderTracks(), LIST_MS);
     // The video's own failure (unplugged mid-stream) ends the session rather
     // than leaving a frozen frame pretending to be live.
     cam.stream.getVideoTracks().forEach((track) => {
@@ -264,6 +323,7 @@ async function switchMode(mode) {
   // permission stay, only the model that reads the frames changes.
   if (cam.running) {
     cam.stopLoop?.();
+    resetTracks();
     cam.stopLoop = startDetection({
       video: video(),
       canvas: overlay(),
@@ -271,8 +331,12 @@ async function switchMode(mode) {
       onResult: (boxes) => {
         cam.frames += 1;
         cam.boxes = boxes;
-        renderResults(boxes);
+        noteTracks(boxes);
         renderFps();
+      },
+      onNotice: (text) => {
+        setStatus(text);
+        setTimeout(() => { if (cam.running) setStatus("识别中"); }, 3000);
       },
       onError: (message) => {
         setError(message);
@@ -378,6 +442,9 @@ export function initCamera() {
   // Unloading the page (window close, reload) stops the camera too.
   window.addEventListener("pagehide", () => stopCamera({ keepStatus: true }));
 
-  renderResults([]);
   fillDevices();
+  // The WASM graph compiles while the page is open, not on the first frame
+  // after 开启摄像头 — the one-time freeze read as instability.
+  warmGraph();
+  resetTracks();
 }
