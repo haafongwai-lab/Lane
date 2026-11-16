@@ -549,34 +549,35 @@
           </article>
 
           <aside class="camera-side">
-            <article class="panel">
-              <div class="panel-head"><div><span class="overline">设备</span><h3>输入源</h3></div></div>
-              <div class="dsh-select camera-device-select" id="camera-device" data-value="">
-                <button type="button" class="dsh-select-trigger" id="camera-device-trigger" aria-haspopup="menu" aria-expanded="false">
-                  <span id="camera-device-label">默认摄像头</span>
-                  <svg class="dsh-select-caret" viewBox="0 0 10 6" aria-hidden="true"><path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-                </button>
-                <div class="dsh-menu" id="camera-device-menu" role="menu" hidden></div>
+            <article class="panel camera-side-panel">
+              <div class="camera-section">
+                <div class="panel-head"><div><span class="overline">设备</span><h3>输入源</h3></div></div>
+                <div class="dsh-select camera-device-select" id="camera-device" data-value="">
+                  <button type="button" class="dsh-select-trigger" id="camera-device-trigger" aria-haspopup="menu" aria-expanded="false">
+                    <span id="camera-device-label">默认摄像头</span>
+                    <svg class="dsh-select-caret" viewBox="0 0 10 6" aria-hidden="true"><path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  </button>
+                  <div class="dsh-menu" id="camera-device-menu" role="menu" hidden></div>
+                </div>
+                <p class="camera-hint">外接摄像头接入后点「↻ 设备」重新枚举。</p>
               </div>
-              <p class="camera-hint">外接摄像头接入后点「↻ 设备」重新枚举。</p>
-            </article>
 
-            <article class="panel camera-result-panel">
-              <div class="panel-head"><div><span class="overline">识别结果</span><h3>画面里有什么</h3></div></div>
-              <ul class="camera-results" id="camera-results"></ul>
-            </article>
+              <div class="camera-section camera-result-panel">
+                <div class="panel-head"><div><span class="overline">识别结果</span><h3>画面里有什么</h3></div></div>
+                <ul class="camera-results" id="camera-results"></ul>
+              </div>
 
-            <article class="panel">
-              <div class="panel-head">
-                <div><span class="overline">待机</span><h3>自动唤醒</h3></div>
-                <label class="switch"><input type="checkbox" id="camera-wake"><span></span></label>
+              <div class="camera-section">
+                <div class="panel-head" data-tip="只覆盖屏幕熄灭 / 锁屏（系统仍在运行）；主机真睡眠时摄像头断电，无法唤醒。锁屏只亮屏不解锁。">
+                  <div><span class="overline">待机</span><h3>自动唤醒</h3></div>
+                  <label class="switch"><input type="checkbox" id="camera-wake"><span></span></label>
+                </div>
+                <div id="camera-wake-opts" hidden>
+                  <label class="camera-wake-opt"><input type="checkbox" id="camera-wake-light" checked><span>亮度上升（灯亮 / 天亮）</span></label>
+                  <label class="camera-wake-opt"><input type="checkbox" id="camera-wake-person" checked><span>检测到人（人脸 / 人体 / 人形）</span></label>
+                </div>
+                <p class="camera-hint" id="camera-wake-state">开启摄像头后生效。系统空闲 1 分钟后布防。</p>
               </div>
-              <div id="camera-wake-opts" hidden>
-                <label class="camera-wake-opt"><input type="checkbox" id="camera-wake-light" checked><span>亮度上升（灯亮 / 天亮）</span></label>
-                <label class="camera-wake-opt"><input type="checkbox" id="camera-wake-person" checked><span>检测到人（人脸 / 人体 / 人形）</span></label>
-              </div>
-              <p class="camera-hint" id="camera-wake-state">开启摄像头后生效。系统空闲 1 分钟后布防。</p>
-              <p class="camera-hint">只覆盖屏幕熄灭 / 锁屏（系统仍在运行）；主机真睡眠时摄像头断电，无法唤醒。锁屏只亮屏不解锁。</p>
             </article>
           </aside>
         </div>

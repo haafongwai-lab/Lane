@@ -268,7 +268,7 @@ test("待机唤醒 arms on idle and wakes through the main process", () => {
     "camera-wake-opts", "camera-wake-state"]) {
     assert.ok(HTML.includes(`id="${id}"`), `#${id} exists`);
   }
-  assert.match(HTML, /主机真睡眠时摄像头断电/);
+  assert.match(HTML, /data-tip="只覆盖屏幕熄灭/);
   assert.match(HTML, /锁屏只亮屏不解锁/);
   // The panel: the camera IS the light sensor (32×18 downscale luminance),
   // the triggers are armed by idle time, and prefs persist.
@@ -285,6 +285,18 @@ test("待机唤醒 arms on idle and wakes through the main process", () => {
   const preload = read("desktop/preload.cjs");
   assert.match(preload, /systemState: \(\) => ipcRenderer\.invoke\("lane:system-state"\)/);
   assert.match(preload, /wakeDisplay: \(\) => ipcRenderer\.invoke\("lane:wake-display"\)/);
+});
+
+test("the sidebar is one card with three sections, bottom flush", () => {
+  // Device picker, results, wake controls live in one card; the results
+  // section flexes so the wake section lands on the card's bottom line and
+  // no dead space sits below it. The wake section's honest limits ride its
+  // hover tip instead of permanent small print.
+  assert.match(HTML, /class="panel camera-side-panel"/);
+  const side = HTML.match(/<aside class="camera-side">[\s\S]*?<\/aside>/)[0];
+  assert.equal((side.match(/camera-section/g) || []).length, 3, "three sections in the card");
+  assert.match(side, /data-tip="只覆盖屏幕熄灭/);
+  assert.doesNotMatch(side, /<p class="camera-hint">只覆盖/);
 });
 
 test("the header controls run compact and never overflow the card edge", () => {
