@@ -144,11 +144,12 @@ test("detection results are escaped before they reach the DOM", () => {
 });
 
 test("the loop smooths boxes, self-throttles and degrades; the list holds", () => {
-  // camera.js: per-frame box smoothing, one graph per delegate with a runtime
-  // GPU→CPU switch, the next pass booked after the measured one, and a
-  // prewarm hook so 开启摄像头 never freezes on the compile.
-  for (const needle of ["smoothBoxes", "export function warmGraph", 'delegate = "CPU"',
-    "graphs.clear()", "Math.max(interval, Math.round(performance.now() - started) + 12)"]) {
+  // camera.js: per-object tracking with a settled label, one graph per
+  // delegate with a runtime GPU→CPU switch, the next pass booked after the
+  // measured one, and a prewarm hook so 开启摄像头 never freezes on the compile.
+  for (const needle of ["dedupCrossClass", "matchTracks", "voteLabel", "export function warmGraph",
+    'delegate = "CPU"', "graphs.clear()",
+    "Math.max(interval, Math.round(performance.now() - started) + 12)"]) {
     assert.ok(CAMERA.includes(needle), `camera.js does ${needle}`);
   }
   // camera-panel: the results list runs on a slow clock with a hold window —
@@ -161,12 +162,49 @@ test("the loop smooths boxes, self-throttles and degrades; the list holds", () =
 });
 
 test("object accuracy rides on the bigger model and a raised bar", () => {
-  // Lite0 mislabelled badly in real use; Lite2's larger input plus a 0.45
-  // score bar is the fix. The threshold is a named constant, so tuning it
-  // later means changing one line, not hunting call sites.
+  // Lite0 mislabelled badly in real use; Lite2's larger input plus the score
+  // bar is the fix. The threshold is a named constant, so tuning it later
+  // means changing one line, not hunting call sites.
   assert.match(CAMERA, /efficientdet_lite2\.tflite/);
-  assert.match(CAMERA, /const OBJECT_SCORE_THRESHOLD = 0\.45/);
+  assert.match(CAMERA, /const OBJECT_SCORE_THRESHOLD = 0\.5/);
   assert.match(CAMERA, /scoreThreshold: OBJECT_SCORE_THRESHOLD/);
+});
+
+test("one region never carries two labels, and the vote settles transient misreads", async () => {
+  const mod = await import(pathToFileURL(path.join(ROOT, "desktop/app/camera.js")).href);
+  const { iou, dedupCrossClass, voteLabel, matchTracks } = mod;
+
+  // Overlap math.
+  const half = iou({ x: 0, y: 0, w: 100, h: 100 }, { x: 50, y: 0, w: 100, h: 100 });
+  assert.ok(half > 0.32 && half < 0.34, `half-shift overlap ≈ 0.33, got ${half}`);
+
+  // The model names one glass twice — bottle 0.7 and wine glass 0.5 over the
+  // same region. The lower-scoring label goes; a distant glass stays.
+  const glass = { x: 100, y: 100, w: 120, h: 200, label: "瓶子", score: 0.7 };
+  const glass2 = { x: 104, y: 104, w: 120, h: 200, label: "酒杯", score: 0.5 };
+  const distant = { x: 800, y: 400, w: 120, h: 200, label: "酒杯", score: 0.4 };
+  const kept = dedupCrossClass([glass, glass2, distant], 0.6);
+  assert.deepEqual(kept.map((box) => box.label), ["瓶子", "酒杯"]);
+  // Same-label overlap is the model NMS's business, not ours.
+  const sameLabel = dedupCrossClass([glass, { ...glass, x: 110, score: 0.4 }], 0.6);
+  assert.equal(sameLabel.length, 2);
+
+  // The vote: nine cups and three bowls IS a cup.
+  assert.equal(voteLabel(new Map([["杯子", 9], ["碗", 3]])).label, "杯子");
+  assert.ok(voteLabel(new Map([["杯子", 9], ["碗", 3]])).agreement > 0.7);
+
+  // Track identity survives a label flip, so the transient misread never
+  // surfaces; stale tracks die and cannot come back.
+  const tracks = [];
+  const at = 1000;
+  matchTracks(tracks, [{ x: 100, y: 100, w: 80, h: 80, label: "杯子", score: 0.8 }], 1280, 720, at);
+  assert.equal(tracks.length, 1);
+  const flipped = matchTracks(tracks, [{ x: 104, y: 100, w: 80, h: 80, label: "碗", score: 0.7 }], 1280, 720, at + 80);
+  assert.equal(tracks.length, 1, "same region, same track");
+  assert.equal(flipped[0].label, "杯子", "one bowl vote cannot flip nine cups");
+  // Gone for good after 400ms: nothing to draw, nothing to match again.
+  assert.equal(matchTracks(tracks, [], 1280, 720, at + 1200).length, 0);
+  assert.equal(tracks.length, 0);
 });
 
 test("the label table is the model's own 90-entry map, not the compact guess", async () => {

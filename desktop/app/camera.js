@@ -33,9 +33,12 @@ const MODELS = {
   // ~0.45, so the bar rises there instead of trusting every box.
   object: `${PAGE_VENDOR}/models/efficientdet_lite2.tflite`
 };
-// Objects: the confidence a box must reach to be drawn. Paired with the list's
-// hold-and-average smoothing, this is what keeps 认错率 down.
-const OBJECT_SCORE_THRESHOLD = 0.45;
+// Objects: the confidence a box must reach to be drawn. 0.5 is the MediaPipe
+// default and the sweet spot — the wrong labels cluster below it, and the
+// list's hold-and-average smoothing carries the rest. Paired with the
+// cross-class dedup and per-object label voting, this is what keeps 认错率
+// down.
+const OBJECT_SCORE_THRESHOLD = 0.5;
 
 // The class table EXACTLY as the model's own metadata (labels.txt, 90
 // entries) defines it — read out of the .tflite, not from memory. EfficientDet
@@ -179,38 +182,116 @@ export function describeCameraError(error) {
   return error?.message || String(error);
 }
 
+/** Intersection over union, the overlap measure for same-region boxes. */
+export function iou(a, b) {
+  const x1 = Math.max(a.x, b.x);
+  const y1 = Math.max(a.y, b.y);
+  const x2 = Math.min(a.x + a.w, b.x + b.w);
+  const y2 = Math.min(a.y + a.h, b.y + b.h);
+  const inter = Math.max(0, x2 - x1) * Math.max(0, y2 - y1);
+  if (inter <= 0) return 0;
+  return inter / (a.w * a.h + b.w * b.h - inter);
+}
+
 /**
- * Boxes are matched to the previous frame's by label and nearest centre, and
- * only moved part of the way toward the new measurement: model output wobbles
- * a few pixels frame to frame, and drawing it raw shakes the overlay even
- * when the object has not moved. A match further than 15% of the frame's
- * diagonal is treated as a new object and drawn as measured.
+ * One object, one label. The model regularly names the same region with two
+ * classes — a glass comes back as bottle 0.7 AND wine glass 0.5, and both
+ * boxes drawn over one object read as "识别错了". Among boxes of DIFFERENT
+ * labels overlapping more than `maxIou`, only the highest score survives;
+ * same-label boxes are left to the model's own NMS.
  */
-function smoothBoxes(previous, next, frameW, frameH, alpha = 0.45) {
+export function dedupCrossClass(boxes, maxIou = 0.6) {
+  const sorted = [...boxes].sort((a, b) => (b.score || 0) - (a.score || 0));
+  const kept = [];
+  for (const box of sorted) {
+    if (!kept.some((other) => other.label !== box.label && iou(other, box) > maxIou)) {
+      kept.push(box);
+    }
+  }
+  return kept;
+}
+
+/**
+ * The modal label of a tracked object's history. A cup that the model sees as
+ * cup nine frames and as bowl three frames IS a cup — the transient misread
+ * must not surface just because it happened on the newest frame.
+ */
+export function voteLabel(history) {
+  let best = null;
+  let count = 0;
+  let total = 0;
+  for (const [label, seen] of history) {
+    total += seen;
+    if (seen > count) { count = seen; best = label; }
+  }
+  return { label: best, agreement: total ? count / total : 0 };
+}
+
+/**
+ * The identity that survives label changes: objects are matched to tracks by
+ * position (centre distance against the frame's diagonal), not by label, so a
+ * box that flips cup→bowl keeps its history and the vote settles it. Position
+ * moves only part of the way toward the new measurement — model wobble of a
+ * few pixels must not shake the overlay even when the object has not moved.
+ */
+const TRACK_ALPHA = 0.45;
+const HISTORY_MAX = 20;
+
+export function matchTracks(tracks, candidates, frameW, frameH, now) {
   const threshold = Math.hypot(frameW, frameH) * 0.15;
-  const used = new Set();
-  return next.map((box) => {
+  const usedTracks = new Set();
+  const results = [];
+  for (const det of candidates) {
     let best = null;
     let bestDist = Infinity;
-    for (const prev of previous) {
-      if (used.has(prev) || prev.label !== box.label) continue;
+    for (const track of tracks) {
+      if (usedTracks.has(track)) continue;
       const dist = Math.hypot(
-        prev.x + prev.w / 2 - (box.x + box.w / 2),
-        prev.y + prev.h / 2 - (box.y + box.h / 2)
+        track.x + track.w / 2 - (det.x + det.w / 2),
+        track.y + track.h / 2 - (det.y + det.h / 2)
       );
-      if (dist < bestDist) { bestDist = dist; best = prev; }
+      if (dist < bestDist) { bestDist = dist; best = track; }
     }
-    if (!best || bestDist > threshold) return box;
-    used.add(best);
-    const lerp = (from, to) => from + (to - from) * alpha;
-    return {
-      ...box,
-      x: lerp(best.x, box.x),
-      y: lerp(best.y, box.y),
-      w: lerp(best.w, box.w),
-      h: lerp(best.h, box.h)
-    };
-  });
+    if (best && bestDist <= threshold) {
+      usedTracks.add(best);
+      const lerp = (from, to) => from + (to - from) * TRACK_ALPHA;
+      best.x = lerp(best.x, det.x);
+      best.y = lerp(best.y, det.y);
+      best.w = lerp(best.w, det.w);
+      best.h = lerp(best.h, det.h);
+      const seen = (best.labels.get(det.label) || 0) + 1;
+      best.labels.set(det.label, seen);
+      // The history stays bounded: halving keeps the recent half weighted
+      // without a scan for the oldest entry.
+      let total = 0;
+      for (const seen_ of best.labels.values()) total += seen_;
+      if (total > HISTORY_MAX) {
+        for (const [label, seen_] of best.labels) best.labels.set(label, Math.floor(seen_ / 2) || (seen_ > 1 ? 1 : 0));
+        for (const [label, seen_] of best.labels) if (!seen_) best.labels.delete(label);
+      }
+      best.score = best.score * 0.6 + (det.score || 0) * 0.4;
+      best.lastSeen = now;
+      const { label } = voteLabel(best.labels);
+      results.push({ ...det, x: best.x, y: best.y, w: best.w, h: best.h, label: label || det.label, score: best.score });
+    } else {
+      const track = { x: det.x, y: det.y, w: det.w, h: det.h, labels: new Map([[det.label, 1]]), score: det.score || 0, lastSeen: now };
+      tracks.push(track);
+      results.push({ ...det });
+    }
+  }
+  // A track not matched this frame but seen a moment ago holds its box on
+  // screen for ~200ms — a detection that drops out for a frame or two does
+  // not blink. Older ones are gone; anything past 400ms cannot come back.
+  for (const track of tracks) {
+    if (!usedTracks.has(track) && now - track.lastSeen <= 200) {
+      const { label } = voteLabel(track.labels);
+      if (label) results.push({ x: track.x, y: track.y, w: track.w, h: track.h, label, name: label, score: track.score });
+    }
+  }
+  for (let i = tracks.length - 1; i >= 0; i--) {
+    if (now - tracks[i].lastSeen > 400) tracks.splice(i, 1);
+  }
+  return results;
 }
 
 /**
@@ -225,7 +306,8 @@ export function startDetection({ video, canvas, mode, onResult, onNotice, onErro
   let lastVideoTime = -1;
   let timer = 0;
   let interval = Math.round(1000 / fps);
-  let lastBoxes = [];
+  // Tracked objects: identity by position, label by vote (see matchTracks).
+  let tracks = [];
   let failures = 0;
   let delegate = preferredDelegate;
   const ctx = canvas.getContext("2d");
@@ -270,8 +352,10 @@ export function startDetection({ video, canvas, mode, onResult, onNotice, onErro
             });
           }
         }
-        const boxes = smoothBoxes(lastBoxes, raw, video.videoWidth, video.videoHeight);
-        lastBoxes = boxes;
+        // One object, one box, one settled label: cross-class duplicates are
+        // dropped before matching, and the vote lives on the track.
+        const candidates = mode === "object" ? dedupCrossClass(raw, 0.6) : raw;
+        const boxes = matchTracks(tracks, candidates, video.videoWidth, video.videoHeight, now);
         drawBoxes(ctx, canvas, video, boxes);
         failures = 0;
         onResult?.(boxes);
@@ -284,7 +368,7 @@ export function startDetection({ video, canvas, mode, onResult, onNotice, onErro
           delegate = "CPU";
           preferredDelegate = "CPU";
           graphs.clear();
-          lastBoxes = [];
+          tracks = [];
           warmGraph();
           onNotice?.("GPU 推理不可用，已切换 CPU 继续识别");
         } else if (failures >= 6) {
