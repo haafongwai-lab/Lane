@@ -12,6 +12,7 @@ import { claimOwnership, releaseOwnership } from "../src/owner.js";
 import { readSettings, writeSettings, writeSetting } from "../src/settings.js";
 import { readState, restrictToOwner, writeTextAtomic } from "../src/agents/store.js";
 import { openableUrl } from "./openable.js";
+import { buildTrayMenuData } from "./tray-menu.js";
 import { openMcpSession } from "../src/mcp-session.js";
 import { readServers } from "../src/mcp-servers.js";
 import { readConsolePrefs, writeConsolePrefs } from "../src/console-prefs.js";
@@ -519,22 +520,74 @@ function createWindow() {
   });
 }
 
+async function runTrayAction(item) {
+  if (item.action === "open") { showWindow(); return; }
+  if (item.action === "quit") {
+    quitting = true;
+    await stopGateway().catch(() => {});
+    app.quit();
+    return;
+  }
+  if (!control) return;
+  try {
+    if (item.action === "activate") await control.activate(item.id);
+    if (item.action === "toggleModel") await control.setModelEnabled(item.id, !item.checked, item.provider || "");
+  } catch (error) {
+    // A switch that fails from the tray has no window to toast in; the log is
+    // the record, and the menu's next rebuild shows the unchanged state.
+    console.error(`lane: tray action ${item.action} failed: ${error?.message || error}`);
+  }
+}
+
+/**
+ * The tray menu is rebuilt from the live snapshot every time it opens, so a
+ * right-click always shows the current accounts and model gate without the
+ * window. Left-click and double-click keep opening the window.
+ */
+async function rebuildTrayMenu() {
+  if (!tray) return;
+  let data;
+  try {
+    const status = control ? await control.status().catch(() => null) : null;
+    const accountList = control ? await control.accounts().catch(() => []) : [];
+    data = buildTrayMenuData({
+      accounts: Array.isArray(accountList) ? accountList : [],
+      activeId: status?.activeId || "",
+      catalogue: Array.isArray(status?.catalogue) ? status.catalogue : [],
+      modelGate: status?.modelGate || {}
+    });
+  } catch (error) {
+    // A half-started gateway must still open and quit from the tray.
+    data = buildTrayMenuData();
+  }
+  const menu = Menu.buildFromTemplate(data.map((item) => {
+    if (item.type === "separator") return item;
+    const mapped = { label: item.label, enabled: item.enabled !== false };
+    if (item.type) mapped.type = item.type;
+    if (item.checked != null) mapped.checked = item.checked;
+    if (item.action) mapped.click = () => runTrayAction(item);
+    if (item.submenu) {
+      mapped.submenu = item.submenu.map((entry) => ({
+        label: entry.label,
+        type: entry.type,
+        checked: entry.checked,
+        enabled: entry.enabled !== false,
+        click: () => runTrayAction(entry)
+      }));
+    }
+    return mapped;
+  }));
+  tray.popUpContextMenu(menu);
+}
+
 function createTray() {
   try {
     tray = new Tray(path.join(DESKTOP_DIR, "assets", "tray.ico"));
     tray.setToolTip("Lane · 本地网关");
-    tray.setContextMenu(Menu.buildFromTemplate([
-      { label: "打开 Lane", click: showWindow },
-      { type: "separator" },
-      {
-        label: "退出",
-        click: async () => {
-          quitting = true;
-          await stopGateway().catch(() => {});
-          app.quit();
-        }
-      }
-    ]));
+    // No setContextMenu: the menu is built fresh on every right-click, so a
+    // switch made from the tray is reflected the next time it opens.
+    tray.on("context-menu", () => { rebuildTrayMenu(); });
+    tray.on("click", showWindow);
     tray.on("double-click", showWindow);
   } catch (error) {
     // A missing/corrupt icon or a session without a tray must not silently
