@@ -1,6 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { buildTrayMenuData } from "../desktop/tray-menu.js";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const read = (f) => fs.readFileSync(path.join(HERE, "..", f), "utf8");
 
 /**
  * The tray's quick menu, as data. Every right-click rebuilds it from the
