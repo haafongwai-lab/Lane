@@ -71,8 +71,12 @@ function renderResults(boxes) {
   const rows = [...grouped.values()].sort((a, b) => b.score - a.score);
   list.innerHTML = rows.map((row) => `
     <li class="camera-result">
-      <span class="camera-result-name">${esc(row.label)}${row.count > 1 ? ` ×${row.count}` : ""}</span>
-      <span class="camera-result-score">${Math.round(row.score * 100)}%</span>
+      <span class="camera-result-dot"></span>
+      <span class="camera-result-name">${esc(row.label)}${row.count > 1 ? `<b class="camera-result-count">×${row.count}</b>` : ""}</span>
+      <span class="camera-result-score" data-tip="${esc(row.label)} · 置信度 ${Math.round(row.score * 100)}%">
+        <span class="camera-result-bar"><i style="width:${Math.round(row.score * 100)}%"></i></span>
+        ${Math.round(row.score * 100)}%
+      </span>
     </li>`).join("");
 }
 
@@ -85,19 +89,57 @@ function renderFps() {
 }
 
 async function fillDevices() {
-  const select = $("#camera-device");
-  if (!select) return;
-  const current = select.value;
+  const root = $("#camera-device");
+  const menu = $("#camera-device-menu");
+  if (!root || !menu) return;
+  const current = root.dataset.value || "";
   try {
     const cameras = await listCameras();
-    // Labels are empty until permission is granted once; the option text then
+    // Labels are empty until permission is granted once; the row text then
     // falls back to "摄像头 N", which is what the browser allows.
-    select.innerHTML = `<option value="">默认摄像头</option>`
-      + cameras.map((camera) => `<option value="${esc(camera.id)}">${esc(camera.label)}</option>`).join("");
-    if (cameras.some((camera) => camera.id === current)) select.value = current;
+    const entries = [{ id: "", label: "默认摄像头" }, ...cameras];
+    menu.innerHTML = entries.map((camera) => `
+      <button type="button" role="menuitemradio" data-value="${esc(camera.id)}"
+        data-label="${esc(camera.label)}" aria-checked="${String(camera.id === current)}">${esc(camera.label)}</button>`).join("");
+    // A device that has been unplugged cannot stay selected: fall back to the
+    // default so the next start does not request a missing exact id.
+    if (!entries.some((camera) => camera.id === current)) {
+      root.dataset.value = "";
+      setDeviceLabel("默认摄像头");
+    }
   } catch (error) {
     setError(describeCameraError(error));
   }
+}
+
+function selectedDevice() {
+  return $("#camera-device")?.dataset.value || "";
+}
+
+function setDeviceLabel(label) {
+  const node = $("#camera-device-label");
+  if (node) node.textContent = label || "默认摄像头";
+}
+
+function closeDeviceMenu() {
+  const menu = $("#camera-device-menu");
+  const trigger = $("#camera-device-trigger");
+  if (menu) menu.hidden = true;
+  if (trigger) trigger.setAttribute("aria-expanded", "false");
+}
+
+function openDeviceMenu() {
+  const menu = $("#camera-device-menu");
+  const trigger = $("#camera-device-trigger");
+  if (!menu || !trigger) return;
+  menu.hidden = false;
+  // Same flip rule as the egress menu: measure, and open upward when the
+  // window edge would clip the list.
+  menu.classList.remove("above");
+  const rect = trigger.getBoundingClientRect();
+  if (window.innerHeight - rect.bottom < menu.offsetHeight + 12) menu.classList.add("above");
+  trigger.setAttribute("aria-expanded", "true");
+  menu.querySelector('[aria-checked="true"]')?.focus?.();
 }
 
 /** Stops the loop and every track, and restores the empty state. */
@@ -132,7 +174,7 @@ async function startCamera() {
   setError("");
   setStatus("正在打开摄像头…");
   try {
-    const deviceId = $("#camera-device")?.value || "";
+    const deviceId = selectedDevice();
     cam.stream = await openStream(deviceId);
     const videoNode = video();
     videoNode.srcObject = cam.stream;
@@ -213,7 +255,7 @@ export function cameraOnLeave() {
   if (cam.running) stopCamera();
 }
 
-/** First visit wiring: the mode tabs, the toggle, the device picker. */
+/** First visit wiring: the mode tabs, the toggle, the device picker menu. */
 export function initCamera() {
   if (initCamera.done) return;
   initCamera.done = true;
@@ -232,13 +274,54 @@ export function initCamera() {
     toast("设备列表已刷新");
   });
 
-  $("#camera-device")?.addEventListener("change", () => {
+  // The device picker is the same menu pattern as the egress select: a quiet
+  // trigger, a padded popover, click-outside and Escape to close.
+  $("#camera-device-trigger")?.addEventListener("click", (event) => {
+    event.stopPropagation();
+    const menu = $("#camera-device-menu");
+    if (!menu) return;
+    if (menu.hidden) {
+      openDeviceMenu();
+      // The list refreshes while open, so a device plugged in a moment ago
+      // shows up without closing and reopening the menu.
+      fillDevices();
+    } else {
+      closeDeviceMenu();
+    }
+  });
+
+  $("#camera-device-menu")?.addEventListener("click", (event) => {
+    const item = event.target.closest("[data-value]");
+    if (!item) return;
+    const root = $("#camera-device");
+    if (!root) return;
+    root.dataset.value = item.dataset.value;
+    setDeviceLabel(item.dataset.label);
+    for (const entry of $$("#camera-device-menu [data-value]")) {
+      entry.setAttribute("aria-checked", String(entry.dataset.value === item.dataset.value));
+    }
+    closeDeviceMenu();
     // A device change mid-stream needs the old stream closed first: two open
     // streams can fight for the same device on Windows.
     if (cam.running) {
       stopCamera({ keepStatus: true });
       startCamera();
     }
+  });
+
+  document.addEventListener("click", (event) => {
+    const menu = $("#camera-device-menu");
+    if (!menu || menu.hidden) return;
+    if (event.target.closest("#camera-device")) return;
+    closeDeviceMenu();
+  });
+
+  document.addEventListener("keydown", (event) => {
+    const menu = $("#camera-device-menu");
+    if (!menu || menu.hidden) return;
+    if (event.key !== "Escape") return;
+    closeDeviceMenu();
+    $("#camera-device-trigger")?.focus?.();
   });
 
   // Unloading the page (window close, reload) stops the camera too.

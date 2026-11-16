@@ -106,11 +106,18 @@ test("the camera page exists with its controls and its privacy statement", () =>
   assert.match(HTML, /data-view="camera"/);
   assert.match(HTML, /id="view-camera"/);
   for (const id of ["camera-video", "camera-overlay", "camera-toggle", "camera-device",
-    "camera-results", "camera-error", "camera-status"]) {
+    "camera-device-menu", "camera-results", "camera-error", "camera-status"]) {
     assert.ok(HTML.includes(`id="${id}"`), `#${id} exists`);
   }
   assert.match(HTML, /data-camera-mode="face"/);
   assert.match(HTML, /data-camera-mode="object"/);
+  // The device picker is Lane's own menu (the egress pattern), not a native
+  // <select> whose OS chrome clashes with every other dropdown on the page.
+  assert.doesNotMatch(HTML, /<select/, "the camera page renders no native select");
+  assert.match(HTML, /dsh-select camera-device-select/);
+  // The privacy card is gone; the promise lives in the heading sub, where the
+  // user reads it once without a permanent card taking the column's height.
+  assert.doesNotMatch(HTML, /camera-privacy/);
   // The page has to say the frames stay here, or the feature's own premise is
   // invisible to the user.
   assert.match(HTML, /不上传任何一帧/);

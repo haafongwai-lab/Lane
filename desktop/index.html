@@ -547,10 +547,13 @@
           <aside class="camera-side">
             <article class="panel">
               <div class="panel-head"><div><span class="overline">设备</span><h3>输入源</h3></div></div>
-              <label class="camera-field">
-                <span>摄像头</span>
-                <select id="camera-device"><option value="">默认摄像头</option></select>
-              </label>
+              <div class="dsh-select camera-device-select" id="camera-device" data-value="">
+                <button type="button" class="dsh-select-trigger" id="camera-device-trigger" aria-haspopup="menu" aria-expanded="false">
+                  <span id="camera-device-label">默认摄像头</span>
+                  <svg class="dsh-select-caret" viewBox="0 0 10 6" aria-hidden="true"><path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                </button>
+                <div class="dsh-menu" id="camera-device-menu" role="menu" hidden></div>
+              </div>
               <p class="camera-hint">外接摄像头接入后点「↻ 设备」重新枚举。</p>
             </article>
 
@@ -559,11 +562,6 @@
               <ul class="camera-results" id="camera-results">
                 <li class="camera-results-empty">还没有结果</li>
               </ul>
-            </article>
-
-            <article class="panel camera-privacy">
-              <div class="panel-head"><div><span class="overline">隐私</span><h3>不出机器</h3></div></div>
-              <p>识别由 <code>vendor/mediapipe/</code> 里的 WASM 运行时和本地模型完成。Lane 不打开任何网络连接收发画面，关闭页面即停止取景。</p>
             </article>
           </aside>
         </div>
