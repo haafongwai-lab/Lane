@@ -106,7 +106,7 @@ test("the camera page exists with its controls and its privacy statement", () =>
   assert.match(HTML, /data-view="camera"/);
   assert.match(HTML, /id="view-camera"/);
   for (const id of ["camera-video", "camera-overlay", "camera-toggle", "camera-device",
-    "camera-device-menu", "camera-results", "camera-error", "camera-status"]) {
+    "camera-device-menu", "camera-results", "camera-error", "camera-status", "camera-ask"]) {
     assert.ok(HTML.includes(`id="${id}"`), `#${id} exists`);
   }
   assert.match(HTML, /data-camera-mode="face"/);
@@ -140,4 +140,32 @@ test("detection results are escaped before they reach the DOM", () => {
   // user-editable.
   assert.match(PANEL, /import \{ esc \} from "\.\.\/format\.js"/);
   assert.match(PANEL, /esc\(row\.label\)/);
+});
+
+test("the results card ends on the stage's bottom line, content centred", () => {
+  const CSS = read("desktop/styles.css");
+  // The grid stretches both columns to the same height; the results panel
+  // takes the sidebar's remainder so its bottom edge is the stage's.
+  const gridRule = CSS.match(/\.camera-grid \{[^}]*\}/)[0];
+  assert.match(gridRule, /align-items: stretch/);
+  assert.match(CSS, /\.camera-result-panel \{[^}]*flex: 1/);
+  // A short list sits centred; `safe` keeps the top rows reachable when the
+  // list outgrows the card.
+  assert.match(CSS, /justify-content: safe center/);
+});
+
+test("拍摄提问 hands the captured frame to the chat module", () => {
+  assert.match(HTML, /id="camera-ask"/);
+  // The button is only meaningful with a live frame.
+  assert.match(HTML, /id="camera-ask"[^>]*disabled/);
+  const CHAT = read("desktop/app/chat.js");
+  assert.match(CHAT, /export async function chatAttachImageFile/);
+  assert.match(PANEL, /import \{ chatAttachImageFile \} from "\.\/chat\.js"/);
+  // Leaving to chat goes through the nav's own click, which is also what
+  // stops the camera — one exit path, not two.
+  assert.match(PANEL, /document\.querySelector\('\.nav\[data-view="chat"\]'\)\?\.click\(\)/);
+  // The frame is captured before the view switch, not after.
+  const askHandler = PANEL.match(/\$\("#camera-ask"\)\?\.addEventListener\("click"[\s\S]*?\}\);/)[0];
+  assert.ok(askHandler.indexOf("captureFrame()") < askHandler.indexOf('data-view="chat"'),
+    "capture happens first, then the view switch");
 });

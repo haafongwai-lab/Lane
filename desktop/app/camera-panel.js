@@ -1,6 +1,7 @@
 import { $, $$ } from "./util.js";
 import { esc } from "../format.js";
 import { toast } from "./shared.js";
+import { chatAttachImageFile } from "./chat.js";
 import { describeCameraError, listCameras, openStream, startDetection } from "./camera.js";
 
 /**
@@ -47,6 +48,33 @@ function setToggleLabel(on) {
   if (!button) return;
   button.textContent = on ? "关闭摄像头" : "开启摄像头";
   button.classList.toggle("danger", on);
+}
+
+/** 拍摄提问 needs a live frame; it is meaningless while the camera is off. */
+function setAskEnabled(on) {
+  const button = $("#camera-ask");
+  if (button) button.disabled = !on;
+}
+
+/** The current frame as a JPEG file, or null when nothing is playing. */
+function captureFrame() {
+  const videoNode = $("#camera-video");
+  if (!videoNode || !videoNode.videoWidth) return Promise.resolve(null);
+  const canvas = document.createElement("canvas");
+  canvas.width = videoNode.videoWidth;
+  canvas.height = videoNode.videoHeight;
+  canvas.getContext("2d").drawImage(videoNode, 0, 0);
+  const stamp = new Date();
+  const pad = (value) => String(value).padStart(2, "0");
+  const name = `拍摄-${stamp.getFullYear()}${pad(stamp.getMonth() + 1)}${pad(stamp.getDate())}`
+    + `-${pad(stamp.getHours())}${pad(stamp.getMinutes())}${pad(stamp.getSeconds())}.jpg`;
+  return new Promise((resolve) => {
+    canvas.toBlob(
+      (blob) => resolve(blob ? new File([blob], name, { type: "image/jpeg" }) : null),
+      "image/jpeg",
+      0.92
+    );
+  });
 }
 
 function renderResults(boxes) {
@@ -162,6 +190,7 @@ export function stopCamera({ keepStatus = false } = {}) {
   const empty = document.querySelector("#camera-empty");
   if (empty) empty.hidden = false;
   setToggleLabel(false);
+  setAskEnabled(false);
   if (!keepStatus) setStatus("待机");
   renderResults([]);
   const fps = document.querySelector("#camera-fps");
@@ -185,6 +214,7 @@ async function startCamera() {
     cam.startedAt = Date.now();
     cam.frames = 0;
     setToggleLabel(true);
+    setAskEnabled(true);
     setStatus("识别中");
     // Device labels only become readable after the first successful grant, so
     // the picker is filled again now.
@@ -272,6 +302,23 @@ export function initCamera() {
   $("#camera-refresh")?.addEventListener("click", async () => {
     await fillDevices();
     toast("设备列表已刷新");
+  });
+
+  // 拍摄提问: capture the live frame, walk to the chat view, and land it in
+  // the attachment tray there. The question itself stays with the asker —
+  // the capture costs nothing until a turn is actually sent.
+  $("#camera-ask")?.addEventListener("click", async () => {
+    const file = await captureFrame();
+    if (!file) {
+      toast("当前没有可拍摄的画面", true);
+      return;
+    }
+    // Going through the nav's own click is deliberate: it is also what stops
+    // the stream, so leaving the view never leaves the camera running behind
+    // the chat page.
+    document.querySelector('.nav[data-view="chat"]')?.click();
+    await chatAttachImageFile(file);
+    toast("画面已附到问答，输入你想问的");
   });
 
   // The device picker is the same menu pattern as the egress select: a quiet

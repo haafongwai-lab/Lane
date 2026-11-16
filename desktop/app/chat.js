@@ -899,6 +899,14 @@ async function addChatFiles(fileList) {
   renderChatAttachments();
 }
 
+// Another panel hands one already-built image file here: the camera page's
+// 拍摄提问 captures the current frame into a File and lands it in this tray,
+// and the asker types the question that goes with it.
+export async function chatAttachImageFile(file) {
+  await addChatFiles([file]);
+  $("#chat-input")?.focus?.();
+}
+
 // The message content for one turn: text parts plus image parts, with text
 // files inlined as fenced blocks the model can read as code.
 function chatAttachContent(prompt) {

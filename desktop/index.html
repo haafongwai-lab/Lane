@@ -521,6 +521,7 @@
               <button data-camera-mode="face" class="active" role="tab">人脸</button>
               <button data-camera-mode="object" role="tab">物体</button>
             </div>
+            <button class="ghost" id="camera-ask" data-tip="把当前画面附到问答，由模型分析解答" disabled>拍摄提问</button>
             <button class="ghost" id="camera-refresh">↻ 设备</button>
             <button class="primary" id="camera-toggle">开启摄像头</button>
           </div>
@@ -557,7 +558,7 @@
               <p class="camera-hint">外接摄像头接入后点「↻ 设备」重新枚举。</p>
             </article>
 
-            <article class="panel">
+            <article class="panel camera-result-panel">
               <div class="panel-head"><div><span class="overline">识别结果</span><h3>画面里有什么</h3></div></div>
               <ul class="camera-results" id="camera-results">
                 <li class="camera-results-empty">还没有结果</li>

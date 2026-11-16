@@ -3436,7 +3436,9 @@ main::-webkit-scrollbar-thumb:hover { background: var(--faint); background-clip:
    pixel size (set in JS); CSS only scales it. */
 .camera-grid {
   display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 16px;
-  align-items: start;
+  /* stretch, not start: the results card grows to the stage's height so both
+     columns end on the same line. */
+  align-items: stretch;
 }
 .camera-stage { padding: 16px; }
 .camera-frame {
@@ -3477,12 +3479,15 @@ main::-webkit-scrollbar-thumb:hover { background: var(--faint); background-clip:
 .camera-device-select .dsh-menu { left: 0; right: 0; min-width: 0; max-height: 220px; overflow-y: auto; }
 .camera-device-select .dsh-menu button { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .camera-hint { margin-top: 10px; font-size: 11.5px; line-height: 1.6; color: var(--muted); }
-/* Results: one row per label, a count badge when several share the label, and
-   the confidence as a mini bar with the number beside it. The list scrolls
-   once eight COCO classes crowd it. */
+/* The results card fills the sidebar's remaining height: its bottom edge lands
+   on the stage panel's, and a short result list sits centred in that space —
+   `safe` falls back to start alignment once the list overflows, so the top
+   rows can never clip. */
+.camera-result-panel { flex: 1; display: flex; flex-direction: column; }
 .camera-results {
-  list-style: none; margin-top: 12px; display: flex; flex-direction: column; gap: 8px;
-  max-height: 264px; overflow-y: auto;
+  list-style: none; margin: 0; padding: 12px 0; display: flex; flex: 1 1 auto;
+  min-height: 0; flex-direction: column; justify-content: safe center; gap: 8px;
+  overflow-y: auto;
 }
 .camera-results-empty { font-size: 12.5px; color: var(--muted); }
 .camera-result {
