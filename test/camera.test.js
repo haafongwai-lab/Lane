@@ -310,6 +310,12 @@ test("the header controls run compact and never overflow the card edge", () => {
   const CSS = read("desktop/styles.css");
   const actions = CSS.match(/\.camera-actions \{[^}]*\}/)[0];
   assert.match(actions, /flex-wrap: wrap/);
+  // Wrapped buttons align to the right edge instead of hanging mid-page, and
+  // the whole block drops below the title when even one line cannot fit.
+  assert.match(actions, /justify-content: flex-end/);
+  assert.match(actions, /row-gap: 8px/);
+  assert.match(CSS, /#view-camera \.heading-row \{ flex-wrap: wrap; \}/);
+  assert.match(CSS, /#view-camera \.heading-actions \{ margin-left: auto; \}/);
   assert.match(CSS, /\.camera-actions \.ghost \{ padding: 5px 10px/);
   assert.match(CSS, /\.camera-actions \.primary \{ padding: 6px 12px/);
 });
