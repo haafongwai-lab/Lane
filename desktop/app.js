@@ -10,15 +10,20 @@ import { loadUsage, renderUsageRecent } from "./app/usage.js";
 import { renderChatModels, loadChatPrefs, chatScroll } from "./app/chat.js";
 import { loadPlugins } from "./app/plugins.js";
 import { loadExtensions } from "./app/extensions.js";
+import { initCamera, cameraOnLeave } from "./app/camera-panel.js";
 import { setEgressSelection, renderEgress } from "./app/settings.js";
 
 export function go(view) {
+  // Leaving the camera page must not leave the camera light on: the stream and
+  // its detection loop are torn down before the next view is shown.
+  if (state.activeView === "camera" && view !== "camera") cameraOnLeave();
   state.activeView = view;
   // Entering the page always re-reads it: the status poll is paused while
   // it is open, so the figures would otherwise be as old as the last visit.
   if (view === "activity") loadUsage();
   if (view === "extensions") loadExtensions();
   if (view === "plugins") loadPlugins();
+  if (view === "camera") initCamera();
   if (view === "chat") { renderChatModels(); loadChatPrefs(); chatScroll(true); }
   // The chat view owns the page's bottom edge (its composer is sticky), so the
   // shell's own bottom padding — which would lift the sticky box by that much

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; style-src 'self' 'unsafe-inline'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:">
   <title>Lane</title>
   <script src="theme.js"></script>
   <link rel="stylesheet" href="../vendor/katex/katex.min.css">
@@ -20,6 +20,7 @@
         <button class="nav active" data-view="routing"><span>路由</span></button>
         <button class="nav" data-view="accounts"><span>账号</span></button>
         <button class="nav" data-view="models"><span>模型</span></button>
+        <button class="nav" data-view="camera"><i>◉</i><span>摄像头</span></button>
         <p>系统</p>
         <button class="nav" data-view="extensions"><i>⧉</i><span>扩展</span></button>
       <button class="nav" data-view="plugins"><i>▣</i><span>插件</span></button>
@@ -510,6 +511,62 @@
           <div class="plugin-list" id="plugin-list"><div class="empty">正在读取插件…</div></div>
         </article>
         <p class="models-hint">更新只从 npm 官方 registry 下载并校验 SHA-512。新版会先暂存，显示新增的域名和路径，确认后才替换；旧版本保留，可随时回滚。</p>
+      </section>
+
+      <section class="view" id="view-camera">
+        <div class="heading-row">
+          <div><div class="eyebrow">摄像头</div><h1>本机视觉识别</h1><p class="sub">画面只在内存里流转，模型与推理都在本机，不上传任何一帧。</p></div>
+          <div class="heading-actions">
+            <div class="segmented" id="camera-mode" role="tablist">
+              <button data-camera-mode="face" class="active" role="tab">人脸</button>
+              <button data-camera-mode="object" role="tab">物体</button>
+            </div>
+            <button class="ghost" id="camera-refresh">↻ 设备</button>
+            <button class="primary" id="camera-toggle">开启摄像头</button>
+          </div>
+        </div>
+
+        <div class="camera-grid">
+          <article class="panel camera-stage">
+            <div class="camera-frame" id="camera-frame">
+              <video id="camera-video" playsinline muted></video>
+              <canvas id="camera-overlay"></canvas>
+              <div class="camera-empty" id="camera-empty">
+                <div class="camera-empty-mark">◉</div>
+                <p>摄像头未开启</p>
+                <small>点右上角「开启摄像头」。识别完全在本机进行。</small>
+              </div>
+            </div>
+            <div class="camera-error" id="camera-error" hidden></div>
+            <div class="camera-meta">
+              <span id="camera-status">待机</span>
+              <span id="camera-fps"></span>
+            </div>
+          </article>
+
+          <aside class="camera-side">
+            <article class="panel">
+              <div class="panel-head"><div><span class="overline">设备</span><h3>输入源</h3></div></div>
+              <label class="camera-field">
+                <span>摄像头</span>
+                <select id="camera-device"><option value="">默认摄像头</option></select>
+              </label>
+              <p class="camera-hint">外接摄像头接入后点「↻ 设备」重新枚举。</p>
+            </article>
+
+            <article class="panel">
+              <div class="panel-head"><div><span class="overline">识别结果</span><h3>画面里有什么</h3></div></div>
+              <ul class="camera-results" id="camera-results">
+                <li class="camera-results-empty">还没有结果</li>
+              </ul>
+            </article>
+
+            <article class="panel camera-privacy">
+              <div class="panel-head"><div><span class="overline">隐私</span><h3>不出机器</h3></div></div>
+              <p>识别由 <code>vendor/mediapipe/</code> 里的 WASM 运行时和本地模型完成。Lane 不打开任何网络连接收发画面，关闭页面即停止取景。</p>
+            </article>
+          </aside>
+        </div>
       </section>
 
       <section class="view" id="view-activity">

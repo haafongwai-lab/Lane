@@ -3428,3 +3428,63 @@ main::-webkit-scrollbar-thumb:hover { background: var(--faint); background-clip:
 .chat-proposal-cancelled, .chat-proposal.done { opacity: .75; }
 .chat-proposal.failed .chat-proposal-result { color: #b4483c; }
 .chat-proposal-result { margin-top: 6px; font-size: 12px; color: var(--chat-muted); }
+
+/* ---- 摄像头 --------------------------------------------------------------
+   The viewfinder is the page: the video and the box overlay share one stage,
+   and the overlay is stretched to the video's box so a rectangle stays on its
+   object through any layout change. The overlay canvas keeps the camera's own
+   pixel size (set in JS); CSS only scales it. */
+.camera-grid {
+  display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 16px;
+  align-items: start;
+}
+.camera-stage { padding: 16px; }
+.camera-frame {
+  position: relative; aspect-ratio: 16 / 9; overflow: hidden;
+  border-radius: 12px; background: #0c0f0d;
+  display: grid; place-items: center;
+}
+.camera-frame video, .camera-frame canvas {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+}
+.camera-frame video { object-fit: cover; background: #0c0f0d; }
+.camera-frame canvas { pointer-events: none; }
+.camera-empty {
+  position: relative; text-align: center; color: #8d958f; padding: 24px;
+}
+.camera-empty-mark { font-size: 34px; line-height: 1; opacity: .55; }
+.camera-empty p { margin-top: 10px; font: 500 14px/1.5 var(--font-sans); color: #b9c2bb; }
+.camera-empty small { display: block; margin-top: 6px; font-size: 12px; }
+.camera-error {
+  margin-top: 12px; padding: 10px 12px; border-radius: 9px;
+  background: #fbeceb; color: #8d2f26; font-size: 12.5px; line-height: 1.6;
+}
+:root[data-theme="dark"] .camera-error { background: #3a1f1d; color: #f0b8b2; }
+.camera-meta {
+  display: flex; justify-content: space-between; margin-top: 10px;
+  font: 11.5px/1.5 var(--font-mono); color: var(--muted);
+}
+.camera-side { display: flex; flex-direction: column; gap: 16px; }
+.camera-field { display: block; margin-top: 14px; }
+.camera-field span { display: block; font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+.camera-field select {
+  width: 100%; padding: 8px 10px; border-radius: 8px;
+  border: 1px solid var(--line); background: var(--panel-bg); color: var(--ink);
+  font: 13px/1.4 var(--font-sans);
+}
+.camera-hint { margin-top: 10px; font-size: 11.5px; line-height: 1.6; color: var(--muted); }
+.camera-results { list-style: none; margin-top: 12px; display: flex; flex-direction: column; gap: 8px; }
+.camera-results-empty { font-size: 12.5px; color: var(--muted); }
+.camera-result {
+  display: flex; justify-content: space-between; align-items: baseline; gap: 10px;
+  padding: 7px 10px; border-radius: 8px; background: var(--line-soft);
+  font-size: 13px;
+}
+.camera-result-score { font: 11.5px/1 var(--font-mono); color: var(--muted); }
+.camera-privacy p { margin-top: 10px; font-size: 12px; line-height: 1.7; color: var(--ink-soft); }
+.camera-privacy code { font: 11.5px/1 var(--font-mono); padding: 2px 5px; border-radius: 4px; background: var(--line-soft); }
+.primary.danger { background: #8d2f26; }
+.primary.danger:hover { background: #a3382e; }
+@media (max-width: 1100px) {
+  .camera-grid { grid-template-columns: minmax(0, 1fr); }
+}

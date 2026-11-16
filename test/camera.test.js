@@ -1,0 +1,136 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import crypto from "node:crypto";
+import { fileURLToPath } from "node:url";
+
+/**
+ * The camera page runs a local vision model. Two things must stay true or the
+ * page is either broken or a privacy claim that is not earned:
+ *
+ *  - the vendored runtime and models are the files the NOTICE says they are,
+ *    so "no network" also means "no mystery binary";
+ *  - the module never reaches the network and the app only grants the camera
+ *    to its own page.
+ */
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.join(HERE, "..");
+const read = (p) => fs.readFileSync(path.join(ROOT, p), "utf8");
+const sha256 = (p) => crypto.createHash("sha256").update(fs.readFileSync(path.join(ROOT, p))).digest("hex");
+
+const CAMERA = read("desktop/app/camera.js");
+const PANEL = read("desktop/app/camera-panel.js");
+const HTML = read("desktop/index.html");
+const MAIN = read("desktop/main.js");
+
+test("the vendored runtime and models match their recorded hashes", () => {
+  const expected = {
+    "vendor/mediapipe/vision_bundle.mjs": "fb0c02c296f44ce0cc324ba16bd646d8773eb4a7847db4019cc4d0430db7a9b5",
+    "vendor/mediapipe/wasm/vision_wasm_internal.js": "2aa5fd3fdd3d8208cd7587df0bb19fb6925c4ea16a76dd025aedc1f64d6a6309",
+    "vendor/mediapipe/wasm/vision_wasm_internal.wasm": "225bc06c0f51a9cf31fea0e9e0b0243e9e01fb5ef332cc1a7fa6656dbdfdaabf",
+    "vendor/mediapipe/models/blaze_face_short_range.tflite": "b4578f35940bf5a1a655214a1cce5cab13eba73c1297cd78e1a04c2380b0152f",
+    "vendor/mediapipe/models/efficientdet_lite0.tflite": "4b59100025bea1235a84c1038879a6cccc9f6c49f5e41144e91e74d99e780993"
+  };
+  for (const [file, hash] of Object.entries(expected)) {
+    assert.equal(sha256(file), hash, `${file} is the published file`);
+  }
+  // The notice has to state the same numbers, so a swap cannot update one
+  // without the other.
+  const notice = read("vendor/mediapipe/NOTICE.md");
+  for (const hash of Object.values(expected)) {
+    assert.ok(notice.includes(hash), `NOTICE.md records ${hash.slice(0, 16)}…`);
+  }
+  assert.match(notice, /Apache-2\.0/);
+  assert.match(read("vendor/mediapipe/LICENSE"), /Apache License/);
+});
+
+test("the archived MediaPipe tarball still matches its npm integrity", () => {
+  const tgz = fs.readFileSync(path.join(ROOT, "vendor/originals/mediapipe-tasks-vision-1.2.3.tgz"));
+  assert.equal(
+    "sha512-" + crypto.createHash("sha512").update(tgz).digest("base64"),
+    "sha512-sxJyfhbN+EamexhaaCmUlw7v8vWWMum7VDsORe6d4c8Dk/xlI4qiIgoSw9cE9hpvYhVRRVLIA8y605FbqWkNeQ=="
+  );
+  assert.ok(read("vendor/originals/README.md").includes("mediapipe-tasks-vision-1.2.3.tgz"));
+});
+
+test("the detection module never opens a network connection", () => {
+  // The privacy claim on the page is only true while this stays the case.
+  for (const banned of ["fetch(", "XMLHttpRequest", "WebSocket", "EventSource", "navigator.sendBeacon"]) {
+    assert.ok(!CAMERA.includes(banned), `camera.js must not use ${banned}`);
+  }
+  // Its only external inputs are the vendored bundle and the two local models.
+  assert.match(CAMERA, /import\(`\$\{MODULE_VENDOR\}\/vision_bundle\.mjs`\)/);
+  for (const model of ["blaze_face_short_range.tflite", "efficientdet_lite0.tflite"]) {
+    assert.ok(CAMERA.includes(model), `the model path names ${model}`);
+  }
+});
+
+test("the two path bases are kept apart", () => {
+  // A dynamic import resolves against this module; the wasm folder and model
+  // paths go to fetch and resolve against the page. Pointing them at the same
+  // string silently loads a 404, which is exactly what happened first.
+  assert.match(CAMERA, /const MODULE_VENDOR = "\.\.\/\.\.\/vendor\/mediapipe"/);
+  assert.match(CAMERA, /const PAGE_VENDOR = "\.\.\/vendor\/mediapipe"/);
+  assert.match(CAMERA, /forVisionTasks\(`\$\{PAGE_VENDOR\}\/wasm`\)/);
+  for (const key of ["face", "object"]) {
+    assert.match(CAMERA, new RegExp(`${key}: ` + "`\\$\\{PAGE_VENDOR\\}/models/"));
+  }
+});
+
+test("the app grants the camera to its own page and nothing else", () => {
+  assert.match(MAIN, /setPermissionRequestHandler/);
+  assert.match(MAIN, /setPermissionCheckHandler/);
+  // The guard names the exact webContents and re-checks the rendered URL, so a
+  // navigated or embedded frame gets a denial.
+  assert.match(MAIN, /permission === "media" && ownPage\(contents\)/);
+  assert.match(MAIN, /const ownPage = \(contents\) => contents === window\.webContents && sameRenderer\(contents\.getURL\(\)\)/);
+});
+
+test("the page policy allows WASM compilation without opening the script hole", () => {
+  const csp = HTML.match(/Content-Security-Policy" content="([^"]+)"/)[1];
+  // Only the script directive is inspected: style-src keeps its own
+  // 'unsafe-inline', which is pre-existing and unrelated to code execution.
+  const scriptSrc = csp.split(";").map((part) => part.trim()).find((part) => part.startsWith("script-src ")) || "";
+  assert.match(scriptSrc, /'self'/);
+  assert.match(scriptSrc, /'wasm-unsafe-eval'/, "WASM compilation needs this keyword");
+  // wasm-unsafe-eval is the narrow keyword; the page must still not allow
+  // inline scripts or full eval.
+  assert.doesNotMatch(scriptSrc, /'unsafe-inline'/);
+  assert.doesNotMatch(scriptSrc, /'unsafe-eval'/);
+  assert.doesNotMatch(scriptSrc, /'unsafe-hashes'/);
+});
+
+test("the camera page exists with its controls and its privacy statement", () => {
+  assert.match(HTML, /data-view="camera"/);
+  assert.match(HTML, /id="view-camera"/);
+  for (const id of ["camera-video", "camera-overlay", "camera-toggle", "camera-device",
+    "camera-results", "camera-error", "camera-status"]) {
+    assert.ok(HTML.includes(`id="${id}"`), `#${id} exists`);
+  }
+  assert.match(HTML, /data-camera-mode="face"/);
+  assert.match(HTML, /data-camera-mode="object"/);
+  // The page has to say the frames stay here, or the feature's own premise is
+  // invisible to the user.
+  assert.match(HTML, /不上传任何一帧/);
+});
+
+test("leaving the page stops the camera", () => {
+  // A stream left running keeps the camera light on; every exit path has to
+  // tear it down.
+  assert.match(PANEL, /export function cameraOnLeave/);
+  assert.match(PANEL, /window\.addEventListener\("pagehide", \(\) => stopCamera/);
+  const APP = read("desktop/app.js");
+  assert.match(APP, /if \(state\.activeView === "camera" && view !== "camera"\) cameraOnLeave\(\)/);
+  // And the teardown actually stops the tracks rather than only detaching.
+  assert.match(PANEL, /track\.stop\(\)/);
+});
+
+test("detection results are escaped before they reach the DOM", () => {
+  // The labels come from a model table, but the row is built as HTML: an
+  // unescaped name would be injection surface the moment labels become
+  // user-editable.
+  assert.match(PANEL, /import \{ esc \} from "\.\.\/format\.js"/);
+  assert.match(PANEL, /esc\(row\.label\)/);
+});

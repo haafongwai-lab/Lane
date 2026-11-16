@@ -446,6 +446,19 @@ function createWindow() {
   window.webContents.on("will-navigate", blockNavigation);
   window.webContents.on("will-redirect", blockNavigation);
   window.webContents.on("will-attach-webview", (event) => event.preventDefault());
+  // The camera page needs getUserMedia; nothing else does. Electron denies
+  // every permission by default, and these two handlers keep it that way: only
+  // a media request from Lane's own document is answered yes, and the check
+  // names the exact webContents rather than any frame that inherits the
+  // session. A navigated-away page or an injected iframe gets a denial, so a
+  // pasted document cannot open the camera behind the user.
+  const ownPage = (contents) => contents === window.webContents && sameRenderer(contents.getURL());
+  window.webContents.session.setPermissionRequestHandler((contents, permission, callback) => {
+    callback(permission === "media" && ownPage(contents));
+  });
+  window.webContents.session.setPermissionCheckHandler((contents, permission) => {
+    return permission === "media" && ownPage(contents);
+  });
   // Tell the renderer which platform it is on before the stylesheet lays out:
   // the reserved titlebar strip exists only where the OS draws a titlebar.
   window.webContents.on("dom-ready", () => {
@@ -1647,7 +1660,7 @@ app.whenReady().then(async () => {
           }
         };
         await capture("desktop-preview.png");
-        for (const view of ["chat", "agents", "accounts", "models", "settings", "activity"]) {
+        for (const view of ["chat", "agents", "accounts", "models", "camera", "settings", "activity"]) {
           await window.webContents.executeJavaScript(
             `document.querySelector('.nav[data-view="${view}"]')?.click()`
           );

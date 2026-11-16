@@ -5,6 +5,20 @@ from. They are kept only as provenance evidence (what was published, under
 which license, at which version); Lane does not use them at build or run time,
 and `build.files` excludes this directory from the packaged app.
 
+## `mediapipe-tasks-vision-1.2.3.tgz`
+
+- Package: `@mediapipe/tasks-vision`
+- Downloaded from: `https://registry.npmjs.org/@mediapipe/tasks-vision/-/tasks-vision-1.2.3.tgz`
+- Size: 8,798,983 bytes
+- npm integrity:
+  `sha512-sxJyfhbN+EamexhaaCmUlw7v8vWWMum7VDsORe6d4c8Dk/xlI4qiIgoSw9cE9hpvYhVRRVLIA8y605FbqWkNeQ==`
+- Verified on download: SHA-512 of this file equals the integrity above.
+- License: Apache-2.0 (canonical text copied to `../mediapipe/LICENSE`)
+- Not a chat plugin: this is the vision runtime the 摄像头 page runs. Lane
+  copies its ES-module bundle and WASM backend, plus two `.tflite` models
+  fetched from Google's model storage; the per-file hashes and model URLs are
+  in `../mediapipe/NOTICE.md`.
+
 ## `opencode-workbuddy-auth-0.2.36.tgz`
 
 - Package: `@magpie-community/opencode-workbuddy-auth@0.2.36`

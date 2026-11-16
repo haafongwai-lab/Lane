@@ -24,6 +24,27 @@ without reaching the registry. No modifications have been made yet —
 notice and permission notice are shipped inside the built application because
 `vendor/**/*` is listed in `build.files`.
 
+## MediaPipe Tasks Vision (vendored)
+
+The 摄像头 page recognizes faces and objects on this machine; the runtime and
+the two models it loads are vendored so the page works offline and nothing has
+to be fetched at run time.
+
+- Runtime: `@mediapipe/tasks-vision` `1.2.3`, unmodified. `vision_bundle.mjs`
+  SHA-256 `fb0c02c296f44ce0cc324ba16bd646d8773eb4a7847db4019cc4d0430db7a9b5`,
+  WASM backend `wasm/vision_wasm_internal.wasm` SHA-256
+  `225bc06c0f51a9cf31fea0e9e0b0243e9e01fb5ef332cc1a7fa6656dbdfdaabf`
+- Models: `blaze_face_short_range.tflite` (face, float16) and
+  `efficientdet_lite0.tflite` (COCO objects, float16), Google's published
+  MediaPipe model artifacts
+- License: Apache-2.0 — see `vendor/mediapipe/LICENSE`
+- Upstream: <https://github.com/google-ai-edge/mediapipe>
+- Local copy: `vendor/mediapipe/`; the original npm tarball and every file
+  hash are recorded in `vendor/mediapipe/NOTICE.md`
+- Loaded lazily by `desktop/app/camera.js` on the first visit to 摄像头. No
+  frame is ever sent anywhere: the module has no network call, and the camera
+  permission is granted only to Lane's own page.
+
 ## Mermaid (vendored)
 
 Chat answers may carry ```mermaid fenced blocks; the chat panel renders them
