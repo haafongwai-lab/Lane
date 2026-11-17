@@ -118,6 +118,10 @@
                 <button type="button" class="chat-attach" id="chat-attach" aria-label="添加图片或文件">
                   <span aria-hidden="true">+</span>
                 </button>
+                <button type="button" class="chat-attach chat-mic" id="chat-mic" aria-label="语音输入" data-tip="点击录音，再点转写进输入框">
+                  <span aria-hidden="true">🎙</span>
+                </button>
+                <button type="button" class="chat-attach chat-speech-lang" id="chat-speech-lang" data-tip="语音转写的语言">中</button>
                 <input type="file" id="chat-file" class="chat-file-input" multiple accept="image/*,.txt,.md,.json,.js,.mjs,.cjs,.ts,.tsx,.jsx,.py,.go,.rs,.java,.cs,.c,.h,.cpp,.css,.html,.xml,.yml,.yaml,.toml,.ini,.cfg,.log,.sql,.sh,.ps1,.bat" hidden>
                 <span class="chat-spacer"></span>
                 <div class="chat-effort-picker" id="chat-effort">
@@ -788,6 +792,18 @@
   <div class="toast" id="toast"></div>
   <div class="tooltip" id="tooltip" role="tooltip" hidden></div>
   <script src="boot.js"></script>
+  <!-- The 问答 page's voice input loads @huggingface/transformers from the
+       vendored copy; the bundle imports two bare specifiers, which the import
+       map resolves to the vendored onnxruntime entries. An import map must
+       appear before the first module script. -->
+  <script type="importmap">
+  {
+    "imports": {
+      "onnxruntime-web": "./vendor/whisper/ort/ort.min.mjs",
+      "onnxruntime-common": "./vendor/whisper/ort/onnxruntime-common/index.js"
+    }
+  }
+  </script>
   <script type="module" src="app.js"></script>
 </body>
 </html>
