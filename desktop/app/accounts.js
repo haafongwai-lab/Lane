@@ -399,3 +399,8 @@ async function runCheckin(id) {
     }
   }
 }
+
+// The accounts page's own refresh button. The handler was dropped in the
+// module split and the button has been inert since; every sibling refresh
+// button still works. `refresh` is already imported from ../app.js.
+$("#refresh-accounts")?.addEventListener("click", () => refresh());

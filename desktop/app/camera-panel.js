@@ -35,6 +35,7 @@ const cam = {
   // label -> { count, score, lastSeen }: the tracked presence of each label.
   tracks: new Map(),
   listTimer: 0,
+  statusTimer: 0,
   lastListKey: ""
 };
 
@@ -96,11 +97,15 @@ function captureFrame() {
 function noteTracks(boxes) {
   const now = Date.now();
   const counts = new Map();
+  const sums = new Map();
   for (const box of boxes) {
     counts.set(box.label, (counts.get(box.label) || 0) + 1);
+    sums.set(box.label, (sums.get(box.label) || 0) + (box.score || 0));
   }
   for (const [label, count] of counts) {
-    const sample = boxes.find((box) => box.label === label);
+    // The MEAN of this label's boxes, not the first one seen: with two cups
+    // at 0.9 and 0.1 the averaged figure is what the row claims to show.
+    const sample = { score: (sums.get(label) || 0) / count };
     const track = cam.tracks.get(label) || { score: 0, count: 0, lastSeen: 0 };
     // Exponential average smooths the score, so a detection at 0.36 one frame
     // and 0.34 the next does not drag the displayed figure around.
@@ -247,6 +252,8 @@ export function stopCamera({ keepStatus = false } = {}) {
   if (!keepStatus) setStatus("待机");
   clearInterval(cam.listTimer);
   cam.listTimer = 0;
+  clearTimeout(cam.statusTimer);
+  cam.statusTimer = 0;
   resetTracks();
   const fps = document.querySelector("#camera-fps");
   if (fps) fps.textContent = "";
@@ -288,7 +295,11 @@ async function startCamera() {
         // A delegate switch is rare and worth one glance; the normal status
         // returns after the toast-length pause.
         setStatus(text);
-        setTimeout(() => { if (cam.running) setStatus("识别中"); }, 3000);
+        // One owned timer: switching modes repeatedly within the notice
+        // window used to stack fire-and-forget timers, and the last one to
+        // fire won regardless of what happened since.
+        clearTimeout(cam.statusTimer);
+        cam.statusTimer = setTimeout(() => { if (cam.running) setStatus("识别中"); }, 3000);
       },
       onError: (message) => {
         setError(message);
@@ -340,7 +351,11 @@ async function switchMode(mode) {
       },
       onNotice: (text) => {
         setStatus(text);
-        setTimeout(() => { if (cam.running) setStatus("识别中"); }, 3000);
+        // One owned timer: switching modes repeatedly within the notice
+        // window used to stack fire-and-forget timers, and the last one to
+        // fire won regardless of what happened since.
+        clearTimeout(cam.statusTimer);
+        cam.statusTimer = setTimeout(() => { if (cam.running) setStatus("识别中"); }, 3000);
       },
       onError: (message) => {
         setError(message);

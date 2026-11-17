@@ -248,7 +248,14 @@ export function voteLabel(history) {
   let total = 0;
   for (const [label, seen] of history) {
     total += seen;
-    if (seen > count) { count = seen; best = label; }
+    // Deterministic tie-break: more votes wins, and on an exact tie the
+    // alphabetically first label wins. A Map's insertion order decided this
+    // before, so the same evidence voted differently depending on which
+    // label happened to be seen first.
+    if (seen > count || (seen === count && best !== null && String(label) < String(best))) {
+      count = seen;
+      best = label;
+    }
   }
   return { label: best, agreement: total ? count / total : 0 };
 }
@@ -287,12 +294,19 @@ export function matchTracks(tracks, candidates, frameW, frameH, now) {
       best.h = lerp(best.h, det.h);
       const seen = (best.labels.get(det.label) || 0) + 1;
       best.labels.set(det.label, seen);
-      // The history stays bounded: halving keeps the recent half weighted
-      // without a scan for the oldest entry.
+      // The history stays bounded AND sheds stale labels: halving keeps the
+      // recent half weighted, and anything that would fall to zero is
+      // dropped instead of being floored at 1 — a floored map kept one vote
+      // per class forever, so a long-lived track accumulated a vote for every
+      // label it was ever misread as and could never settle.
       let total = 0;
       for (const count of best.labels.values()) total += count;
       if (total > HISTORY_MAX) {
-        for (const [label, count] of best.labels) best.labels.set(label, Math.floor(count / 2) || 1);
+        for (const [label, count] of [...best.labels]) {
+          const halved = Math.floor(count / 2);
+          if (halved > 0) best.labels.set(label, halved);
+          else best.labels.delete(label);
+        }
       }
       best.score = best.score * 0.6 + (det.score || 0) * 0.4;
       best.lastSeen = now;
@@ -301,6 +315,11 @@ export function matchTracks(tracks, candidates, frameW, frameH, now) {
     } else {
       const track = { x: det.x, y: det.y, w: det.w, h: det.h, labels: new Map([[det.label, 1]]), score: det.score || 0, lastSeen: now };
       tracks.push(track);
+      // The new track is claimed by this detection. Without this it stayed
+      // unmatched, so the hold loop re-emitted it in its own creation frame
+      // (one object drawn twice) and a second object in the same frame could
+      // bind onto it, merging two objects into one track.
+      usedTracks.add(track);
       results.push({ ...det });
     }
   }

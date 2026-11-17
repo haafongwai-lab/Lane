@@ -2264,6 +2264,7 @@ h1 {
 
 .mcp-item-actions { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
 
+.ext-legend[hidden] { display: none; }
 .ext-legend {
   display: flex; gap: 16px; margin-top: 12px; padding-top: 10px;
   border-top: 1px solid var(--line-soft);
@@ -2677,6 +2678,11 @@ body.view-chat .chat-shell { min-height: calc(100vh - 16px); }
 .chat-model-check { flex: 0 0 14px; display: grid; place-items: center; color: var(--chat-ink); }
 .chat-model-none { padding: 8px; color: var(--chat-muted); font-size: 12px; }
 
+/* A `display` rule in an author stylesheet beats the user agent's
+   [hidden] { display: none }, so every element whose visibility is toggled
+   through the attribute needs its own collapse rule — without these the stop
+   button sat beside Send at rest and 回到底部 was always on screen. */
+.chat-send[hidden], .chat-stop[hidden] { display: none; }
 .chat-send, .chat-stop {
   flex: none;
   width: 32px;
@@ -3110,6 +3116,7 @@ body.view-chat .chat-shell { min-height: calc(100vh - 16px); }
    the reader has scrolled away from the end. DSH anchors it to the scroll
    area's bottom-right; here the transcript is the page, so it is fixed to the
    viewport but aligned to the same column edge. */
+.chat-to-bottom[hidden] { display: none; }
 .chat-to-bottom {
   position: fixed;
   right: max(24px, calc((100vw - 218px - 900px) / 2 + 16px));
@@ -3277,6 +3284,7 @@ body.view-chat .chat-shell { min-height: calc(100vh - 16px); }
 .chat-file-input { display: none; }
 
 /* The pending-attachment tray, above the composer card. */
+.chat-attach-tray[hidden] { display: none; }
 .chat-attach-tray {
   display: flex; flex-wrap: wrap; gap: 6px;
   padding: 0 6px 8px;

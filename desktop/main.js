@@ -447,19 +447,32 @@ function createWindow() {
   };
   window.webContents.on("will-navigate", blockNavigation);
   window.webContents.on("will-redirect", blockNavigation);
-  window.webContents.on("will-attach-webview", (event) => event.preventDefault());
-  // The camera page needs getUserMedia; nothing else does. Electron denies
-  // every permission by default, and these two handlers keep it that way: only
-  // a media request from Lane's own document is answered yes, and the check
-  // names the exact webContents rather than any frame that inherits the
-  // session. A navigated-away page or an injected iframe gets a denial, so a
-  // pasted document cannot open the camera behind the user.
-  const ownPage = (contents) => contents === window.webContents && sameRenderer(contents.getURL());
-  window.webContents.session.setPermissionRequestHandler((contents, permission, callback) => {
-    callback(permission === "media" && ownPage(contents));
+  // will-navigate covers the TOP frame only. A subframe is what an injected
+  // <iframe> uses, and it runs under the same session — so the frame-level
+  // event has the same rule applied to it.
+  window.webContents.on("will-frame-navigate", (event) => {
+    if (!sameRenderer(event.url)) event.preventDefault();
   });
-  window.webContents.session.setPermissionCheckHandler((contents, permission) => {
-    return permission === "media" && ownPage(contents);
+  window.webContents.on("will-attach-webview", (event) => event.preventDefault());
+  // The camera page needs getUserMedia; nothing else does.
+  //
+  // contents.getURL() is the TOP frame's URL, so a check built on it alone
+  // answered yes to an iframe nested in the trusted page — verified: a
+  // file:// subframe inside index.html got the camera. The decision therefore
+  // uses the requesting frame: the main frame must be our document (no
+  // subframes at all are allowed to ask), which is stricter than trusting a
+  // same-origin iframe and matches what this page actually needs.
+  const ownMainFrame = (contents, details) => {
+    if (contents !== window.webContents) return false;
+    if (details && details.isMainFrame === false) return false;
+    if (details?.requestingUrl && !sameRenderer(details.requestingUrl)) return false;
+    return sameRenderer(contents.getURL());
+  };
+  window.webContents.session.setPermissionRequestHandler((contents, permission, details, callback) => {
+    callback(permission === "media" && ownMainFrame(contents, details));
+  });
+  window.webContents.session.setPermissionCheckHandler((contents, permission, requestingOrigin, details) => {
+    return permission === "media" && ownMainFrame(contents, details);
   });
   // Tell the renderer which platform it is on before the stylesheet lays out:
   // the reserved titlebar strip exists only where the OS draws a titlebar.
@@ -1028,11 +1041,17 @@ handleIpc("lane:console-cancel", async (_event, { id } = {}) => {
 // the document is built from the answer's Markdown. PDF goes through
 // Electron's own printToPDF on a hidden window, so no PDF library ships.
 async function exportDocument({ format, markdown, title } = {}) {
-  const spec = DOC_FORMATS[String(format || "")];
+  // A plain object literal answers for "constructor"/"toString"/"__proto__"
+  // too; hasOwn keeps the lookup to the five real formats.
+  const wanted = String(format || "");
+  const spec = Object.hasOwn(DOC_FORMATS, wanted) ? DOC_FORMATS[wanted] : undefined;
   if (!spec) throw new Error(`未知的导出格式：${format}`);
   const body = String(markdown || "");
   if (!body.trim()) throw new Error("没有可导出的内容");
-  const safeTitle = String(title || "Lane 文档").replace(/[\/:*?"<>|]/g, "-").slice(0, 60) || "Lane 文档";
+  // The class must include the backslash: without it a model-supplied title
+  // like "..\..\evil" pre-fills a traversal-shaped save path. The poster
+  // sanitizer already carried it.
+  const safeTitle = String(title || "Lane 文档").replace(/[\\/:*?"<>|]/g, "-").slice(0, 60) || "Lane 文档";
   const result = await dialog.showSaveDialog(window, {
     title: `导出为 ${spec.label}`,
     defaultPath: `${safeTitle}.${spec.ext}`,
@@ -1112,10 +1131,11 @@ async function exportPoster({ spec, title } = {}) {
     });
     // Let the font stack resolve and the gradients paint before the snapshot.
     await new Promise((resolve) => setTimeout(resolve, 350));
+    let timer = 0;
     const shot = await Promise.race([
       dbg.sendCommand("Page.captureScreenshot", { format: "png", captureBeyondViewport: true, fromSurface: true }),
-      new Promise((_, reject) => setTimeout(() => reject(new Error("封面渲染超时")), 15_000))
-    ]);
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("封面渲染超时")), 15_000); })
+    ]).finally(() => clearTimeout(timer));
     const png = Buffer.from(String(shot?.data || ""), "base64");
     // A blank page still yields a PNG, so size alone cannot prove success —
     // but a few hundred bytes means the layout never painted.
@@ -1152,29 +1172,56 @@ handleIpc("lane:system-state", async () => ({
   locked: systemLocked
 }));
 
+// One wake nudge at a time, and the child is tracked so quitting kills it:
+// Windows does not reap a child on parent exit, so an Add-Type that stalls
+// under load would otherwise outlive the app.
+let wakeChild = null;
+
 handleIpc("lane:wake-display", async () => {
   // Any synthetic input lights the display back up; a one-pixel nudge and its
-  // undo is the cheapest reliable way without shipping a native helper.
+  // undo is the cheapest reliable way without shipping a native helper. The
+  // script is a constant — nothing from the renderer is interpolated into it.
   const script = `
     Add-Type -Namespace Lane -Name Wake -MemberDefinition '[DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, System.UIntPtr extra);'
     [Lane.Wake]::mouse_event(1, 1, 0, 0, [System.UIntPtr]::Zero)
     Start-Sleep -Milliseconds 40
     [Lane.Wake]::mouse_event(1, 4294967295, 0, 0, [System.UIntPtr]::Zero)
   `;
-  await new Promise((resolve) => {
+  // A second call while one is in flight would spawn a concurrent
+  // PowerShell; the display is already being woken.
+  if (wakeChild) return { ok: true, locked: systemLocked, alreadyRunning: true };
+  const spawned = await new Promise((resolve) => {
+    let child;
+    try {
+      child = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { windowsHide: true });
+    } catch (error) {
+      resolve({ ok: false, error: error?.message || String(error) });
+      return;
+    }
+    wakeChild = child;
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      wakeChild = null;
+      resolve(result);
+    };
     // A spawn that hangs must not wedge the wake path; the timer ends it.
-    const child = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { windowsHide: true });
-    const timer = setTimeout(() => { child.kill(); resolve(); }, 8000);
-    child.on("exit", () => { clearTimeout(timer); resolve(); });
-    child.on("error", () => { clearTimeout(timer); resolve(); });
+    const timer = setTimeout(() => {
+      try { child.kill(); } catch {}
+      finish({ ok: false, error: "唤醒超时" });
+    }, 8000);
+    child.on("exit", (code) => finish({ ok: code === 0, error: code === 0 ? "" : `PowerShell 退出码 ${code}` }));
+    child.on("error", (error) => finish({ ok: false, error: error?.message || String(error) }));
   });
-  // On a locked session the display lights but Lane stays behind the lock —
-  // waking the window over someone else's session is not a thing to do.
+  // The window is raised whether or not the nudge worked: that part is ours
+  // to do, and a failed nudge should not hide the app as well.
   if (!systemLocked && window) {
     if (!window.isVisible()) window.show();
     window.focus();
   }
-  return { ok: true, locked: systemLocked };
+  return { ok: spawned.ok, error: spawned.error || "", locked: systemLocked };
 });
 
 handleIpc("lane:chat-store", async (_event, payload = {}) => {
@@ -1271,7 +1318,16 @@ handleIpc("lane:chat-import", async () => {
 // still governs the whole channel.
 handleIpc("lane:chat-execute", async (_event, { tool, args } = {}) => {
   await startGateway();
-  const prefs = await readConsolePrefs().catch(() => null);
+  // The gate must FAIL CLOSED: readConsolePrefs rethrows anything that is not
+  // a missing/corrupt file, and swallowing that into `null` let an unreadable
+  // prefs file read as "local tools are on". An unreadable file is now a
+  // refusal, not a pass.
+  let prefs;
+  try {
+    prefs = await readConsolePrefs();
+  } catch (error) {
+    throw new Error(`读取本地工具设置失败，写操作暂不可用：${error?.message || error}`);
+  }
   if (prefs?.localTools === false) throw new Error("本地工具已停用，写操作不可用");
   if (!control) throw new Error("控制中心还不可用");
   return executeWriteTool(control, String(tool || ""), args || {}, {
@@ -1815,6 +1871,11 @@ app.whenReady().then(async () => {
 app.on("window-all-closed", () => {});
 app.on("before-quit", async (event) => {
   quitting = true;
+  // A wake nudge still running must not outlive the app.
+  if (wakeChild) {
+    try { wakeChild.kill(); } catch {}
+    wakeChild = null;
+  }
   // Quits that do not go through the tray or lane:quit — Windows session
   // end, a quit asked from elsewhere — would skip the gateway stop and lose
   // the debounced journal tail. Quitting is held until the stop lands, then

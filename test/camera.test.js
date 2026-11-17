@@ -91,8 +91,16 @@ test("the app grants the camera to its own page and nothing else", () => {
   assert.match(MAIN, /setPermissionCheckHandler/);
   // The guard names the exact webContents and re-checks the rendered URL, so a
   // navigated or embedded frame gets a denial.
-  assert.match(MAIN, /permission === "media" && ownPage\(contents\)/);
-  assert.match(MAIN, /const ownPage = \(contents\) => contents === window\.webContents && sameRenderer\(contents\.getURL\(\)\)/);
+  // The decision is about the REQUESTING frame, not the top document: a
+  // check on contents.getURL() alone said yes to an iframe nested in the
+  // trusted page (verified), so subframes are refused outright and the
+  // requesting URL is re-checked.
+  assert.match(MAIN, /permission === "media" && ownMainFrame\(contents, details\)/);
+  assert.match(MAIN, /if \(details && details\.isMainFrame === false\) return false/);
+  assert.match(MAIN, /details\?\.requestingUrl && !sameRenderer\(details\.requestingUrl\)/);
+  // Subframe navigation is guarded too — it is how an iframe would load a
+  // document of its own under the same session.
+  assert.match(MAIN, /will-frame-navigate/);
 });
 
 test("the page policy allows WASM compilation without opening the script hole", () => {

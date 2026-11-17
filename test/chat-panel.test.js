@@ -93,8 +93,15 @@ test("a failed turn is not carried into the next question", () => {
   assert.match(body, /dropTurn\(record\)/, "the failed turn leaves the tree again");
   assert.match(body, /answer\.classList\.add\("error"\)/, "a failure is shown, not silently retried");
   const drop = APP.slice(APP.indexOf("function dropTurn"), APP.indexOf("function autoTitleMaybe"));
-  assert.match(drop, /msg !== record && msg !== question/,
-    "the question and its empty answer are both gone from the context");
+  // The question is removed only when the failed record was its ONLY child.
+  // A failed regeneration or edit has a successful sibling under the same
+  // question, and deleting the shared parent there destroyed the surviving
+  // turn (its answer was left orphaned and the question never came back).
+  assert.match(drop, /const removable = new Set\(\[record\]\)/);
+  assert.match(drop, /if \(question && siblings\.length === 0\) removable\.add\(question\)/);
+  assert.match(drop, /!removable\.has\(msg\)/);
+  assert.match(drop, /selectedChildId = alive\[0\]\.id/,
+    "the surviving sibling becomes the selected child");
 });
 
 test("write tools propose and wait for the user's confirm", () => {

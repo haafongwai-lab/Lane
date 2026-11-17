@@ -332,7 +332,9 @@ function renderChatMcp() {
   const master = $("#chat-mcp-enabled");
   const localBox = $("#chat-local-tools");
   const list = $("#chat-mcp-servers");
-  const count = $("#chat-mcp-count");
+  // #chat-mcp-count was removed from the page when the 工具 count chip went;
+  // the hint is the only count surface now. Keeping the dead lookup meant a
+  // silent no-op block nobody would notice was unreachable.
   const hint = $("#chat-mcp-enabled-hint");
   if (!master || !list) return;
 
@@ -370,11 +372,6 @@ function renderChatMcp() {
   }
 
   if (hint) hint.textContent = master.checked ? `${picked}/${usable.length}` : "已关闭";
-  if (count) {
-    const n = (master.checked ? chosen.length : 0) + (chatPrefs?.localTools !== false ? 1 : 0);
-    count.hidden = n === 0;
-    count.textContent = n ? String(n) : "";
-  }
 }
 
 // The reasoning level, shaped after dsh-effort-switcher (the plugin this was
@@ -1102,9 +1099,34 @@ async function runStreamingTurn({ model, messages, answer, record }) {
 function dropTurn(record) {
   if (!session || !record) return;
   const question = getMessage(session, record.parentId);
-  session.messages = session.messages.filter((msg) => msg !== record && msg !== question);
-  if (session.rootMessageId === record.id || session.rootMessageId === question?.id) {
+  // A failed REGENERATION or EDIT appends a sibling answer under a question
+  // that already has a successful answer. Deleting "the question too" there
+  // destroyed the surviving turn — the original answer became an orphan and
+  // the question never came back on reload. The question goes only when this
+  // record was its ONLY child.
+  const siblings = session.messages.filter(
+    (msg) => msg.id !== record.id && msg.parentId === record.parentId
+  );
+  const removable = new Set([record]);
+  if (question && siblings.length === 0) removable.add(question);
+  session.messages = session.messages.filter((msg) => !removable.has(msg));
+  if (session.rootMessageId === record.id || (question && session.rootMessageId === question.id)) {
     session.rootMessageId = session.messages.find((msg) => msg.parentId === null)?.id ?? null;
+  }
+  // The parent's selectedChildId may still point at the record that just
+  // went; put it back on a surviving sibling so the visible path resolves.
+  if (question) {
+    const alive = session.messages.filter((msg) => msg.parentId === question.id);
+    if (alive.length) {
+      if (!alive.some((msg) => msg.id === question.selectedChildId)) {
+        question.selectedChildId = alive[0].id;
+      }
+    } else {
+      session.messages = session.messages.filter((msg) => msg !== question);
+      if (session.rootMessageId === question.id) {
+        session.rootMessageId = session.messages.find((msg) => msg.parentId === null)?.id ?? null;
+      }
+    }
   }
   touchSession(session);
 }
