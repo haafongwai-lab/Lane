@@ -87,7 +87,6 @@
     }
   },
   "dependencies": {
-    "@huggingface/transformers": "^3.8.1",
     "pptxgenjs": "^4.0.1"
   }
 }

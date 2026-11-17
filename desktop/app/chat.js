@@ -1,5 +1,4 @@
 import { $ } from "./util.js";
-import { startRecording, transcribe, SPEECH_LANGUAGES } from "./speech.js";
 import { esc } from "../format.js";
 import { compact, toast } from "./shared.js";
 import { state } from "./state.js";
@@ -751,11 +750,6 @@ export function chatSetBusy(busy) {
   const send = $("#chat-send");
   const stop = $("#chat-stop");
   const input = $("#chat-input");
-  const mic = $("#chat-mic");
-  // The mic follows the composer's other controls: no new recording while an
-  // answer streams. An active recording is not interrupted — its text simply
-  // lands after.
-  if (mic && !recordingHandle) mic.disabled = busy;
   if (send) send.hidden = busy;
   if (send) send.disabled = busy || !chatModelList().length;
   if (stop) stop.hidden = !busy;
@@ -1442,110 +1436,6 @@ function chatQuickCommand(text) {
 
 $("#chat-attach")?.addEventListener("click", () => $("#chat-file")?.click());
 
-// ---- 语音输入 --------------------------------------------------------------
-// The mic button records, and on the second click the recording is
-// transcribed by the vendored Whisper model on this machine (speech.js). The
-// text lands in the input box as a draft to edit — voice never fills a
-// message and sends it, because a transcription the asker cannot read first
-// is not a prompt they wrote.
-let recordingHandle = null;
-let recordingTimer = 0;
-// The transcription language: Chinese by default, one click to flip. It
-// rides localStorage because it is a preference, not session state.
-let speechLang = localStorage.getItem("lane.speech.lang") || "chinese";
-
-function micSetState(state, detail = "") {
-  const mic = $("#chat-mic");
-  if (!mic) return;
-  const span = mic.querySelector("span");
-  mic.classList.toggle("recording", state === "recording");
-  mic.classList.toggle("busy", state === "transcribing");
-  if (state === "idle") {
-    if (span) span.textContent = "🎙";
-    mic.setAttribute("aria-label", "语音输入");
-    mic.setAttribute("data-tip", "点击录音，再点转写进输入框");
-  } else if (state === "recording") {
-    if (span) span.textContent = "■";
-    mic.setAttribute("aria-label", "停止并转写");
-    mic.setAttribute("data-tip", `停止并转写 ${detail}`);
-  } else if (state === "transcribing") {
-    if (span) span.textContent = "…";
-    mic.setAttribute("aria-label", "转写中");
-    mic.setAttribute("data-tip", "转写中…");
-  }
-}
-
-$("#chat-mic")?.addEventListener("click", async () => {
-  if (recordingHandle) {
-    recordingHandle.stop();
-    return;
-  }
-  try {
-    recordingHandle = await startRecording();
-    micSetState("recording", "0s");
-    let seconds = 0;
-    clearInterval(recordingTimer);
-    recordingTimer = setInterval(() => {
-      seconds += 1;
-      micSetState("recording", `${seconds}s`);
-    }, 1000);
-    recordingHandle.done.then(async (pcm) => {
-      // The recorder finished (stop or the 60s cap): hand the clip to the
-      // transcription through the same event the second listener serves.
-      $("#chat-mic")?.dispatchEvent(new CustomEvent("recordingDone", { detail: pcm }));
-    }).catch((error) => {
-      clearInterval(recordingTimer);
-      recordingHandle = null;
-      if (!error?.cancelled) toast(error?.message || "录音失败", true);
-      micSetState("idle");
-    });
-  } catch (error) {
-    recordingHandle = null;
-    clearInterval(recordingTimer);
-    toast(error?.message || "无法开始录音", true);
-  }
-});
-
-$("#chat-mic")?.addEventListener("recordingDone", async (event) => {
-  const pcm = event.detail;
-  clearInterval(recordingTimer);
-  recordingHandle = null;
-  micSetState("transcribing");
-  try {
-    const text = await transcribe(pcm, speechLang);
-    if (!text) {
-      toast("没有听清内容，再试一次", true);
-    } else {
-      const input = $("#chat-input");
-      if (input) {
-        input.value = input.value ? `${input.value} ${text}` : text;
-        input.dispatchEvent(new Event("input", { bubbles: true }));
-        input.focus();
-      }
-    }
-  } catch (error) {
-    if (!error?.cancelled) toast(error?.message || "转写失败", true);
-  } finally {
-    micSetState("idle");
-  }
-});
-
-$("#chat-speech-lang")?.addEventListener("click", () => {
-  const index = SPEECH_LANGUAGES.findIndex((lang) => lang.code === speechLang);
-  const next = SPEECH_LANGUAGES[(index + 1) % SPEECH_LANGUAGES.length] || SPEECH_LANGUAGES[0];
-  speechLang = next.code;
-  localStorage.setItem("lane.speech.lang", speechLang);
-  const button = $("#chat-speech-lang");
-  if (button) button.textContent = next.label;
-  toast(`语音转写语言：${speechLang === "chinese" ? "中文" : "English"}`);
-});
-
-// Restore the language label from storage on load.
-{
-  const lang = SPEECH_LANGUAGES.find((item) => item.code === speechLang) || SPEECH_LANGUAGES[0];
-  const button = $("#chat-speech-lang");
-  if (button) button.textContent = lang.label;
-}
 $("#chat-file")?.addEventListener("change", async (event) => {
   await addChatFiles(event.target.files);
   // Reset so picking the same file twice still fires.
