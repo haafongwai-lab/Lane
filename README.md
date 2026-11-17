@@ -304,6 +304,35 @@ timeout as the same `AbortError`. Before it existed, an outage produced rows
 indistinguishable from ordinary failures.
 
 
+### Why the Codex catalog carries its own instructions
+
+Codex replaces its built-in system prompt with a model catalogue's
+`base_instructions`; it does not append to it. Lane used to put
+`"You are a helpful coding agent."` there, which removed every behavioural
+rule Codex relies on — the visible symptom was an agent that ran tool after
+tool without saying what it was doing, because the "send a preamble before
+tool calls" rule lived in the text that had been replaced. Codex 0.162.1
+was measured against a loopback recorder: with the placeholder, the first
+developer message was that one sentence.
+
+The replacement is short and product-neutral on purpose. Codex's real
+prompt cannot be copied in: it contains lines this upstream refuses as
+11128 "unapproved channel" (see `src/sanitize.js` and the vendored
+plugin's `FLAGGED` table). The catalogue entry stays, because dropping it
+would lose the per-model effort list, context window and
+reasoning-summary flags — unknown models fall back to Codex's defaults.
+The text names no vendor, and Lane's own preparation leaves it
+byte-for-byte unchanged; both are asserted in `test/agents.test.js`.
+
+One wording in there is load-bearing and was fixed after measuring the
+first version. Telling the model "do not stay silent for more than about a
+minute" gave it a reason to *end the turn* on a status note: three turns in
+one session stopped after a 37–55 character update with no further tool
+call, which reads as the agent quitting mid-task. The rule is now explicit —
+an update is a status note, never the end of the turn; end only when the
+work is finished, a real blocker needs a decision, or the user asks to stop.
+That distinction is asserted in the same test.
+
 ## Known limits
 
 - The Codex Responses WebSocket is not implemented. Lane wires Codex to HTTP

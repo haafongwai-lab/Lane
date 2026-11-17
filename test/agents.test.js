@@ -129,6 +129,56 @@ test("a quoted [model_providers.\"lane\"] table is replaced, not duplicated", as
   assert.equal(restored, original, "the quoted table comes back on disconnect");
 });
 
+test("the Codex catalog tells the model how to stay legible, without naming a vendor", async () => {
+  // The catalog's base_instructions REPLACES Codex's own prompt, so a
+  // placeholder here silently deletes every behavioural rule -- measured:
+  // the model then ran tool after tool without explaining itself.
+  const root = await temp();
+  const env = {
+    LANE_DATA_DIR: path.join(root, "data"),
+    LANE_CODEX_CONFIG: path.join(root, "codex", "config.toml")
+  };
+  await fs.mkdir(path.dirname(env.LANE_CODEX_CONFIG), { recursive: true });
+  await connectCodex({
+    env,
+    gateway: "http://127.0.0.1:3426",
+    providerModels: async () => [{ id: "auto", name: "Auto", context: 168000, efforts: ["low", "high"] }]
+  });
+  const catalog = JSON.parse(await fs.readFile(path.join(root, "codex", "lane-models.json"), "utf8"));
+  const text = catalog.models[0].base_instructions;
+
+  // It has to say the thing that was missing.
+  assert.match(text, /before a group of related tool calls/i);
+  assert.match(text, /final answer/i);
+  // An update must not be read as the end of the turn: three turns in one
+  // session ended after a 37-55 character status note, with no further tool
+  // call, because the earlier wording ("do not stay silent for more than
+  // about a minute") gave the model a reason to stop and report.
+  assert.match(text, /update is a status note, never the end of the turn/i);
+  assert.match(text, /after writing one,\s*continue with the next tool call/i);
+  assert.match(text, /running\s*long is not a reason to end it/i);
+  assert.doesNotMatch(text, /do not stay silent for more than about a minute/i);
+  // It must not be the placeholder that caused the silence.
+  assert.notEqual(text, "You are a helpful coding agent.");
+  assert.ok(text.length > 400, "long enough to carry rules, short enough to stay a persona layer");
+
+  // WorkBuddy refuses chats that name another product, matching whole lines.
+  // This text must carry none of those names at all, so no wording change
+  // here can start tripping that filter.
+  for (const name of ["Codex", "OpenAI", "DeepSeek", "Claude", "Anthropic", "Harness", "Gemini", "Copilot"]) {
+    assert.doesNotMatch(text, new RegExp(name, "i"), `base_instructions must not name ${name}`);
+  }
+
+  // And Lane's own preparation must leave it untouched: a prompt that gets
+  // rewritten here would mean a refused line slipped in.
+  const { prepareChat } = await import("../src/sanitize.js");
+  const { body } = await prepareChat({
+    model: "hy3",
+    messages: [{ role: "developer", content: text }, { role: "user", content: "hi" }]
+  });
+  assert.equal(body.messages[0].content, text, "the prompt survives preparation verbatim");
+});
+
 test("Codex connect refreshes an existing Lane provider table", async () => {
   const root = await temp();
   const env = {
