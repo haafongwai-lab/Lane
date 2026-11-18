@@ -91,7 +91,26 @@ test("the palette defines dark values for every base surface token", () => {
   assert.match(block, /--surface-raised: #353638/);
   assert.match(block, /--ink: #f9fafb/);
   assert.match(block, /--green: #22c55e/);
+  // Green surfaces carry a tint rather than an opaque block, and the text on
+  // them is lifted; the same two values in light mode are #e6f1e9 / #23764d.
+  assert.match(block, /--green-bg: rgba\(34, 197, 94, \.16\)/);
+  assert.match(block, /--green-ink: #86efac/);
+  assert.match(block, /--switch-on: #3f7d59/);
+  assert.match(block, /--switch-on-knob: #86efac/);
   assert.match(block, /--link: #7aaaff/);
+});
+
+test("green text keeps its contrast on every green surface", () => {
+  // #49785a was the last literal green used as text; on the dark green tint it
+  // measured 2.35:1 — the health badge and soft labels were barely readable.
+  assert.doesNotMatch(CSS, /color: #49785a/);
+  assert.match(CSS, /\.health-badge, \.soft-label \{[^}]*color: var\(--green-ink\)/);
+  assert.match(CSS, /\.pool-chip\.on b \{ color: var\(--green-ink\); \}/);
+  assert.match(CSS, /\.account-chip\.ok \{ color: var\(--green-ink\); background: var\(--green-bg\); \}/);
+  // Switches carry the same soft green: the checked track uses the palette
+  // token, so light gets the deep green and dark gets the pale mint.
+  assert.match(CSS, /\.switch input:checked \+ span \{ background: var\(--switch-on\); \}/);
+  assert.match(CSS, /\.model-switch input:checked \+ span \{ background: var\(--switch-on\); \}/);
 });
 
 test("component surfaces use the tokens instead of literal light colours", () => {

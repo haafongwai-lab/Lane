@@ -12,6 +12,14 @@
   --line-soft: #e9e8e3;
   --green: #23764d;
   --green-bg: #e6f1e9;
+  /* Green text drawn on a green surface (success chips, selected filters).
+     Light mode is the same ink as the accent; dark mode lifts it, because
+     #23764d on a dark green tint is unreadable. */
+  --green-ink: #23764d;
+  /* The checked switch follows the same soft green as the icons; light stays
+     deep enough for its white thumb, dark lifts to the pale mint. */
+  --switch-on: #63c78e;
+  --switch-on-knob: #ffffff;
   --red: #a64b3c;
   --red-bg: #f7e9e5;
   --blue: #3f7fb8;
@@ -88,7 +96,13 @@
   --line: #ffffff1f;
   --line-soft: #ffffff0f;
   --green: #22c55e;
-  --green-bg: #233c2c;
+  /* A translucent tint instead of the opaque #233c2c: on the dark surfaces
+     a solid green block read as a different material from every other chip,
+     and green-on-green text lost its edge. */
+  --green-bg: rgba(34, 197, 94, .16);
+  --green-ink: #86efac;
+  --switch-on: #3f7d59;
+  --switch-on-knob: #86efac;
   --red: #f25a5a;
   /* A red that reads as red, not as black with a red label: the old #3c1f1b
      was so dark the badge looked like a hole in the panel. */
@@ -210,7 +224,7 @@ nav p {
 .nav.active { color: var(--ink); background: var(--surface); font-weight: 650; box-shadow: 0 1px 2px rgba(25,27,25,.04); }
 .nav.active i { color: var(--green); }
 .dot { width: 7px; height: 7px; display: inline-block; flex: 0 0 7px; border-radius: 50%; background: var(--faint); }
-.dot.ok { background: #2d9861; box-shadow: 0 0 0 3px rgba(45,152,97,.12); }
+.dot.ok { background: var(--green); box-shadow: 0 0 0 3px rgba(45,152,97,.12); }
 .dot.bad { background: var(--red); box-shadow: 0 0 0 3px rgba(166,75,60,.11); }
 
 /* The card. Its 8px canvas-coloured border is the gap that lets all four
@@ -649,7 +663,7 @@ h1 {
 /* The chip the card is describing: filled rather than outlined, so "which
    account is this balance" needs no reading. */
 .pool-chip.on { border-color: var(--green-bg); background: var(--green-bg); }
-.pool-chip.on b { color: var(--green); }
+.pool-chip.on b { color: var(--green-ink); }
 .pool-chip img { width: 12px; height: 12px; flex: 0 0 auto; object-fit: contain; }
 .pool-chip b {
   min-width: 0;
@@ -660,6 +674,7 @@ h1 {
   white-space: nowrap;
 }
 .pool-chip small { flex: 0 0 auto; color: var(--faint); }
+.pool-chip.on small { color: var(--ink-soft); }
 
 /* The quota card's account switch: one upstream allowance per account, and
    comparing them is why this page is open. Drawn as the same button-plus-menu
@@ -747,7 +762,7 @@ h1 {
 .health-badge, .soft-label {
   padding: 4px 8px;
   border-radius: 5px;
-  color: #49785a;
+  color: var(--green-ink);
   background: var(--green-bg);
   font-size: 11px;
   font-weight: 650;
@@ -840,7 +855,7 @@ h1 {
   font-size: 10px;
   white-space: nowrap;
 }
-.connection-state.on { border-color: var(--green-bg); color: var(--green); background: var(--green-bg); }
+.connection-state.on { border-color: var(--green-bg); color: var(--green-ink); background: var(--green-bg); }
 /* The head names the column, so a row carries only the value. A row's cells
    align on one baseline: with a protocol line under the name, centring the
    short values keeps them level with the name rather than the note. */
@@ -974,7 +989,8 @@ h1 {
 /* The same muted green the account switches use: the model list is a list of
    preferences, not a call to action, so it must not shout brighter than the
    rest of the page. */
-.model-switch input:checked + span { background: #2d6f4a; }
+.model-switch input:checked + span { background: var(--switch-on); }
+.model-switch input:checked + span:after { background: var(--switch-on-knob); }
 .model-switch input:checked + span:after { left: 18px; }
 .models-tools {
   display: flex;
@@ -1016,7 +1032,7 @@ h1 {
 .plugin-meta { margin-top: 6px; color: var(--faint); font-size: 10.5px; font-variant-numeric: tabular-nums; }
 .plugin-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 .plugin-actions .mini:disabled { opacity: .45; cursor: default; }
-.plugin-badge { display: inline-block; padding: 2px 7px; border-radius: 999px; background: var(--green-bg); color: var(--green); font-size: 10px; }
+.plugin-badge { display: inline-block; padding: 2px 7px; border-radius: 999px; background: var(--green-bg); color: var(--green-ink); font-size: 10px; }
 .plugin-badge.warn { background: var(--red-bg); color: var(--red); }
 .plugin-diff {
   grid-column: 1 / -1;
@@ -1288,8 +1304,8 @@ h1 {
 .switch input { display: none; }
 .switch span { position: relative; display: block; width: 35px; height: 20px; border-radius: 20px; background: var(--switch-track); transition: .18s; }
 .switch span:after { content: ""; position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; border-radius: 50%; background: var(--switch-knob); box-shadow: 0 1px 3px rgba(0,0,0,.14); transition: .18s; }
-.switch input:checked + span { background: #2d6f4a; }
-.switch input:checked + span:after { left: 18px; }
+.switch input:checked + span { background: var(--switch-on); }
+.switch input:checked + span:after { left: 18px; background: var(--switch-on-knob); }
 .account-avatar {
   width: 33px;
   height: 33px;
@@ -1866,7 +1882,7 @@ h1 {
    quiet until the user wants it, then filled in to say it is on. */
 .account-tools { display: flex; align-items: center; gap: 10px; }
 .account-tools .text-button { padding: 2px 7px; border-radius: 6px; border: 1px solid transparent; }
-.account-tools .text-button.on { color: var(--green); border-color: var(--green-bg); background: var(--green-bg); text-decoration: none; }
+.account-tools .text-button.on { color: var(--green-ink); border-color: var(--green-bg); background: var(--green-bg); text-decoration: none; }
 .account-tools .soft-label:empty { display: none; }
 /* The daily check-in, as the head of the account list: one row that carries
    the switch, today's progress and the schedule, separated from the rows
@@ -2011,7 +2027,7 @@ h1 {
 .mini:hover:not([disabled]) { border-color: var(--line-strong); color: var(--ink); }
 .mini[disabled] { border-color: var(--line-soft); background: transparent; color: var(--faint); cursor: default; opacity: 1; }
 .mini.quiet { border-color: transparent; background: transparent; color: var(--link); }
-.mini.quiet:hover { border-color: transparent; background: var(--green-bg); color: var(--green); }
+.mini.quiet:hover { border-color: transparent; background: var(--green-bg); color: var(--green-ink); }
 .icon-mini {
   border: 0;
   background: transparent;
@@ -2041,7 +2057,7 @@ h1 {
   font: 600 11px/1.6 var(--font-sans);
   white-space: nowrap;
 }
-.account-chip.ok { color: var(--green); background: var(--green-bg); }
+.account-chip.ok { color: var(--green-ink); background: var(--green-bg); }
 .account-chip.warn { color: var(--red); background: var(--red-bg); }
 .account-chip.idle { color: var(--muted); background: var(--chip-bg); }
 
@@ -2206,7 +2222,7 @@ h1 {
   transition: .15s; cursor: pointer;
 }
 .mcp-chip input:checked + b {
-  border-color: var(--green-bg); background: var(--green-bg); color: var(--green);
+  border-color: var(--green-bg); background: var(--green-bg); color: var(--green-ink);
 }
 .mcp-chip input:focus-visible + b { outline: 2px solid var(--green); outline-offset: 2px; }
 
@@ -2257,7 +2273,7 @@ h1 {
   background: #dcdbd4; transition: .18s;
 }
 .mcp-lamp.on { color: var(--green); }
-.mcp-lamp.on i { background: #2d9861; box-shadow: 0 0 0 3px rgba(45,152,97,.13); }
+.mcp-lamp.on i { background: var(--green); box-shadow: 0 0 0 3px rgba(45,152,97,.13); }
 .mcp-lamp.blocked { color: var(--red); cursor: not-allowed; }
 .mcp-lamp.blocked i { background: #e5cdc6; }
 .mcp-lamp:hover:not(.blocked) i { transform: scale(1.25); }
@@ -2310,7 +2326,7 @@ h1 {
   padding: 1px 6px;
   border: 1px solid var(--green-bg);
   border-radius: 4px;
-  color: var(--green);
+  color: var(--green-ink);
   background: var(--green-bg);
   font: 600 9.5px/1.7 var(--font-sans);
   letter-spacing: .4px;
@@ -2340,7 +2356,7 @@ h1 {
   color: var(--faint); font-size: 9px; font-weight: 700; line-height: 1;
   cursor: pointer; transition: .15s;
 }
-.skill-pip.on { border-color: var(--green-bg); background: var(--green-bg); color: var(--green); }
+.skill-pip.on { border-color: var(--green-bg); background: var(--green-bg); color: var(--green-ink); }
 .skill-pip.on:hover { border-color: #d9b6ad; background: var(--red-bg); color: var(--red); }
 .skill-pip:hover { border-color: var(--line-strong); color: var(--ink); }
 /* The name is taken by something Lane did not install (another tool's junction
@@ -2367,7 +2383,7 @@ h1 {
   overflow-wrap: anywhere;
 }
 .mcp-test.running { color: var(--muted); }
-.mcp-test.ok { background: var(--green-bg); color: var(--green); }
+.mcp-test.ok { background: var(--green-bg); color: var(--green-ink); }
 .mcp-test.bad { background: var(--red-bg); color: var(--red); }
 
 /* A single request whose cost stands out: the flag rides the cost cell. */
@@ -3317,7 +3333,7 @@ body.view-chat .chat-shell { min-height: calc(100vh - 16px); }
 /* Plugin check results. 可更新 already used the attention colour; a failed
    check needs its own, because "there is an update" and "the registry could
    not be reached" are different facts and must not look alike. */
-.plugin-badge.good { background: var(--green-bg); color: var(--green); }
+.plugin-badge.good { background: var(--green-bg); color: var(--green-ink); }
 .plugin-badge.error { background: var(--red-bg); color: var(--red); }
 /* The reason sits under the row's buttons, quiet but legible, and wraps
    rather than truncating: a host name or a timeout is the whole point. */
