@@ -468,7 +468,11 @@ function createWindow() {
     if (details?.requestingUrl && !sameRenderer(details.requestingUrl)) return false;
     return sameRenderer(contents.getURL());
   };
-  window.webContents.session.setPermissionRequestHandler((contents, permission, details, callback) => {
+  // Electron's request signature is (webContents, permission, callback, details).
+  // The callback must come third: declaring details third made `callback` the
+  // details object, so every getUserMedia request died in the main process with
+  // "callback is not a function" and the camera never opened.
+  window.webContents.session.setPermissionRequestHandler((contents, permission, callback, details) => {
     callback(permission === "media" && ownMainFrame(contents, details));
   });
   window.webContents.session.setPermissionCheckHandler((contents, permission, requestingOrigin, details) => {

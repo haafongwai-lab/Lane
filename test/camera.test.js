@@ -89,6 +89,18 @@ test("the two path bases are kept apart", () => {
 test("the app grants the camera to its own page and nothing else", () => {
   assert.match(MAIN, /setPermissionRequestHandler/);
   assert.match(MAIN, /setPermissionCheckHandler/);
+  // Electron's request signature is (webContents, permission, callback, details).
+  // With the last two swapped, `callback` receives the details object and every
+  // camera open throws "callback is not a function" in the main process — the
+  // exact dialog this test exists to keep from coming back.
+  const requestHandler = MAIN.match(/setPermissionRequestHandler\(\(([^)]*)\)/);
+  assert.ok(requestHandler, "the permission request handler is a function");
+  assert.deepEqual(
+    requestHandler[1].split(",").map((part) => part.trim()),
+    ["contents", "permission", "callback", "details"],
+    "the permission request handler uses Electron's argument order"
+  );
+  assert.match(MAIN, /callback\(permission === "media" && ownMainFrame\(contents, details\)\)/);
   // The guard names the exact webContents and re-checks the rendered URL, so a
   // navigated or embedded frame gets a denial.
   // The decision is about the REQUESTING frame, not the top document: a
