@@ -19,6 +19,30 @@ and `build.files` excludes this directory from the packaged app.
   fetched from Google's model storage; the per-file hashes and model URLs are
   in `../mediapipe/NOTICE.md`.
 
+## `opencode-workbuddy-auth-0.2.37.tgz`
+
+- Package: `@magpie-community/opencode-workbuddy-auth@0.2.37`
+- Downloaded from: `https://registry.npmmirror.com/@magpie-community/opencode-workbuddy-auth/-/opencode-workbuddy-auth-0.2.37.tgz`
+- Size: 102,072 bytes
+- npm integrity:
+  `sha512-z2rue4cQ01AkXHnC6K1DX8F2ygxKJO+Mb6Uiqgjl0Cy8+k3CyI0UyJWo3Wcfy1rhqZVVYhVm7gq+aV5Yeclnmw==`
+- Verified on download: SHA-512 of this file equals the integrity above.
+- License: MIT (upstream `LICENSE` copied to `../workbuddy-auth/LICENSE`)
+- The copy Lane ships: fixes a `kimi-k3.1-pro` call-only turn, which
+  WorkBuddy refused with `400 Invalid request parameters`.
+
+## `opencode-trae-auth-0.2.44.tgz`
+
+- Package: `@magpie-community/opencode-trae-auth@0.2.44`
+- Downloaded from: `https://registry.npmmirror.com/@magpie-community/opencode-trae-auth/-/opencode-trae-auth-0.2.44.tgz`
+- Size: 89,018 bytes
+- npm integrity:
+  `sha512-Ceo8177Z0KAA+3OaR9t6NWWQ3hHB9wMmiwLJORm8eCJAxep/YcBXEJ4UwyjtsRaf8J6CUhAA0x7KiI+igRTIcQ==`
+- Verified on download: SHA-512 of this file equals the integrity above.
+- License: MIT (upstream `LICENSE` copied to `../trae-auth/LICENSE`)
+- The copy Lane ships: the enterprise-seat fixes of 0.2.41–0.2.44
+  (upstream #1258).
+
 ## `opencode-workbuddy-auth-0.2.36.tgz`
 
 - Package: `@magpie-community/opencode-workbuddy-auth@0.2.36`

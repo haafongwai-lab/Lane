@@ -349,13 +349,13 @@ That distinction is asserted in the same test.
 ## Upstream plugins
 
 The WorkBuddy adapter uses a vendored copy of
-`@magpie-community/opencode-workbuddy-auth` `0.2.36` (MIT), kept at
+`@magpie-community/opencode-workbuddy-auth` `0.2.37` (MIT), kept at
 `vendor/workbuddy-auth/`. WorkBuddy-specific sign-in, refresh, model
 discovery, headers, and request fixes live in that one file; Lane imports it
 directly by path from `src/workbuddy.js` and `src/sanitize.js`.
 
 The Trae adapter uses a vendored copy of
-`@magpie-community/opencode-trae-auth` `0.2.40` (MIT), kept at
+`@magpie-community/opencode-trae-auth` `0.2.44` (MIT), kept at
 `vendor/trae-auth/`. Trae-specific sign-in, model discovery, usage and request
 handling live in that file; Lane imports it directly by path from
 `src/trae.js`.

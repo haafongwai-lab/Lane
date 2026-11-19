@@ -9,8 +9,8 @@ with them.
 Lane uses a copy of `@magpie-community/opencode-workbuddy-auth` for WorkBuddy
 sign-in, token refresh, model discovery and request handling.
 
-- Version: `0.2.36`, unmodified. `index.mjs` SHA-256:
-  `483C9A9CDCBEA77B492DA9A14B73498E97C42CA749D0FD8EFC7DAF20BCCB0983`
+- Version: `0.2.37`, unmodified. `index.mjs` SHA-256:
+  `3B44D8BAD00B855C6001BC6EC37D69340F62C3A323DE7A2037A59607C1C0471E`
 - License: MIT — see `vendor/workbuddy-auth/LICENSE`
   (Copyright (c) 2026 magpie-community contributors)
 - Upstream: <https://github.com/magpie-community/plugins/tree/main/packages/workbuddy>
@@ -76,8 +76,8 @@ The chat panel renders `$...$` and `$$...$$` math through a copy of KaTeX.
 Lane uses a copy of `@magpie-community/opencode-trae-auth` for Trae CN and
 Trae Global sign-in, model discovery, usage and chat requests.
 
-- Version: `0.2.40`. `index.mjs` SHA-256:
-  `C27711F28B736B942E83406D806F933B9FCD3F91A9487FC97C7010783C26EFF3`
+- Version: `0.2.44`. `index.mjs` SHA-256:
+  `860A23F8F3A45D7DAC258ABD32E6685E51FB75880845C22429A41F2FFA329EB8`
 - License: MIT — see `vendor/trae-auth/LICENSE`
   (Copyright (c) 2026 magpie-community contributors)
 - Upstream: <https://github.com/magpie-community/plugins/tree/main/packages/trae>

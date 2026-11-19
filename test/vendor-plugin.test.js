@@ -27,8 +27,8 @@ const SANITIZE = read(path.join(ROOT, "src/sanitize.js"));
 const TRAE = read(path.join(ROOT, "src/trae.js"));
 const PKG = JSON.parse(read(path.join(ROOT, "package.json")));
 const LOCK = JSON.parse(read(path.join(ROOT, "package-lock.json")));
-const INTEGRITY = "sha512-C6VIlWPB0pQlz0Hk7hZxpdohGHXn2m+jHWVWrosH2ZKcDVE21dxk0Ra8ZiPxc2DKeXX3+QD1MMLQJFtK1dosYg==";
-const TRAE_INTEGRITY = "sha512-uwfdg9BdCfj1J3pTJpGUGnzgru0Mmg/kcklEiCrhMAtkdg4/ltuMyNMnQcTWISNqK9ui07AimCxiIMPVzUZpJg==";
+const INTEGRITY = "sha512-z2rue4cQ01AkXHnC6K1DX8F2ygxKJO+Mb6Uiqgjl0Cy8+k3CyI0UyJWo3Wcfy1rhqZVVYhVm7gq+aV5Yeclnmw==";
+const TRAE_INTEGRITY = "sha512-Ceo8177Z0KAA+3OaR9t6NWWQ3hHB9wMmiwLJORm8eCJAxep/YcBXEJ4UwyjtsRaf8J6CUhAA0x7KiI+igRTIcQ==";
 const QODER_INTEGRITY = "sha512-g0o64YB6fhyDCcXi4abfXl7sypwwnGJRBhrwUIo0vW5eSVMevh+gcrFUaye+TlCQ9GZn5QgeKdOBwy4aPaLmPw==";
 
 /** Pull one file out of a gzip tarball without a tar dependency. */
@@ -49,7 +49,7 @@ function untarOne(gz, wanted) {
 
 test("the copy is traceable, and any local change is recorded", () => {
   const copy = fs.readFileSync(path.join(VENDOR, "index.mjs"));
-  const tgz = fs.readFileSync(path.join(ORIGINALS, "opencode-workbuddy-auth-0.2.36.tgz"));
+  const tgz = fs.readFileSync(path.join(ORIGINALS, "opencode-workbuddy-auth-0.2.37.tgz"));
   assert.equal(
     "sha512-" + crypto.createHash("sha512").update(tgz).digest("base64"),
     INTEGRITY,
@@ -77,7 +77,7 @@ test("the copy is traceable, and any local change is recorded", () => {
 
 test("the Trae copy is traceable, and any local change is recorded", () => {
   const copy = fs.readFileSync(path.join(TRAE_VENDOR, "index.mjs"));
-  const tgz = fs.readFileSync(path.join(ORIGINALS, "opencode-trae-auth-0.2.40.tgz"));
+  const tgz = fs.readFileSync(path.join(ORIGINALS, "opencode-trae-auth-0.2.44.tgz"));
   assert.equal(
     "sha512-" + crypto.createHash("sha512").update(tgz).digest("base64"),
     TRAE_INTEGRITY,

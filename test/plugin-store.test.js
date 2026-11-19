@@ -52,7 +52,7 @@ test("a provider loads the built-in copy until an external install exists", asyn
 });
 
 test("the archived npm tarball still yields the vendored file", async () => {
-  const tgz = await fs.readFile(path.join(ROOT, "vendor/originals/opencode-trae-auth-0.2.40.tgz"));
+  const tgz = await fs.readFile(path.join(ROOT, "vendor/originals/opencode-trae-auth-0.2.44.tgz"));
   const files = untar(tgz);
   const index = files.get("package/index.mjs");
   assert.ok(index, "package/index.mjs is in the tarball");
