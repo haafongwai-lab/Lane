@@ -1412,6 +1412,41 @@ h1 {
   stroke: #4f7d60;
   stroke-width: 1.8;
 }
+/* Token consumption, drawn as a second series on its own axis. Amber reads as
+   a different measure from the credits' green in both themes; dashed, so the
+   two lines stay distinguishable where they cross. */
+.trend-token-line {
+  fill: none;
+  stroke: #c47a1f;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 6 4;
+}
+.trend-token-dot {
+  fill: #fff;
+  stroke: #c47a1f;
+  stroke-width: 1.8;
+}
+.trend-token-axis { fill: #c47a1f; }
+.usage-legend {
+  display: flex;
+  gap: 16px;
+  margin-top: 6px;
+  color: var(--faint);
+  font-size: 11px;
+}
+.legend-swatch {
+  display: inline-block;
+  width: 14px;
+  height: 3px;
+  margin-right: 5px;
+  vertical-align: middle;
+  border-radius: 2px;
+}
+.legend-credit { background: #4f7d60; }
+.legend-token { background: #c47a1f; }
+:root[data-theme="dark"] .trend-token-dot { fill: var(--surface-raised); }
 .trend-peak {
   fill: var(--ink-soft);
   font: 600 10.5px var(--font-sans);

@@ -168,28 +168,32 @@ function renderUsageChart(series) {
     node.innerHTML = '<div class="empty">所选区间内还没有请求。</div>';
     return;
   }
-  // An upstream that bills by cycle (Trae) reports tokens, not a per-request
-  // charge. A flat zero line would look like nothing happened; say what the
-  // chart cannot draw and point at the token figures that do exist.
   const billedPeak = Math.max(...series.map((item) => Number(item.credits) || 0), 0);
   const estimatedPeak = Math.max(...series.map((item) => Number(item.estimatedCredits) || 0), 0);
-  if (!(billedPeak > 0)) {
-    node.innerHTML = estimatedPeak > 0
-      ? '<div class="empty">本区间只有按 token 估算的积分，没有上游逐请求扣费；token 用量见模型与请求列表。</div>'
-      : '<div class="empty">本区间上游按周期额度结算，未逐请求返回扣费，积分趋势无数据；token 用量见模型与请求列表。</div>';
+  // Token consumption is drawn as a second series on its own axis. Credits and
+  // tokens have different units and magnitudes, so sharing one scale would
+  // flatten whichever is smaller into a straight line.
+  const tokenPeak = Math.max(...series.map((item) => Number(item.totalTokens) || 0), 0);
+  const hasTokens = tokenPeak > 0;
+  if (!(billedPeak > 0) && !hasTokens) {
+    node.innerHTML = '<div class="empty">本区间上游按周期额度结算，未逐请求返回扣费，积分趋势无数据；token 用量见模型与请求列表。</div>';
     return;
   }
   const W = 720;
   const H = 236;
-  const pad = { top: 26, right: 16, bottom: 30, left: 48 };
+  // The token axis needs its own gutter on the right, matching the credits
+  // axis on the left. Without it the right-hand labels would sit on the plot.
+  const pad = { top: 26, right: hasTokens ? 62 : 16, bottom: 30, left: 48 };
   const plotW = W - pad.left - pad.right;
   const plotH = H - pad.top - pad.bottom;
   const maxCredits = Math.max(...series.map((item) => Number(item.credits) || 0), 0);
   // A little headroom above the peak keeps its label inside the plot.
   const yMax = niceCeil(maxCredits * 1.12 || 1);
+  const tokenMax = niceCeil(tokenPeak * 1.12 || 1);
   const n = series.length;
   const xAt = (i) => (n === 1 ? pad.left + plotW / 2 : pad.left + (plotW * i) / (n - 1));
   const yAt = (v) => pad.top + plotH - (Math.max(0, Number(v) || 0) / yMax) * plotH;
+  const yToken = (v) => pad.top + plotH - (Math.max(0, Number(v) || 0) / tokenMax) * plotH;
   const today = new Date();
   const pad2 = (v) => String(v).padStart(2, "0");
   const todayKey = `${today.getFullYear()}-${pad2(today.getMonth() + 1)}-${pad2(today.getDate())}`;
@@ -200,6 +204,12 @@ function renderUsageChart(series) {
   const area = points.length > 1
     ? `${line} L${points[n - 1].x.toFixed(2)},${baseline} L${points[0].x.toFixed(2)},${baseline} Z`
     : "";
+  // The token series reuses the same monotone curve and x positions, but is
+  // scaled to its own ceiling so a quiet day is visible against a busy one.
+  const tokenPoints = hasTokens
+    ? series.map((item, i) => ({ x: xAt(i), y: yToken(item.totalTokens), item }))
+    : [];
+  const tokenLine = hasTokens && tokenPoints.length > 1 ? trendPath(tokenPoints) : "";
 
   // Horizontal guides at 0, half and full scale, labelled on the left gutter.
   const grid = [0, 0.5, 1].map((t) => {
@@ -207,6 +217,11 @@ function renderUsageChart(series) {
     return `<line class="trend-grid" x1="${pad.left}" y1="${y.toFixed(1)}" x2="${W - pad.right}" y2="${y.toFixed(1)}"></line>` +
       `<text class="trend-axis" x="${pad.left - 10}" y="${(y + 3.5).toFixed(1)}" text-anchor="end">${credits(yMax * t)}</text>`;
   }).join("");
+  // The token axis on the right, in the same three steps as the credits axis.
+  const tokenGrid = hasTokens ? [0, 0.5, 1].map((t) => {
+    const y = pad.top + plotH * (1 - t);
+    return `<text class="trend-axis trend-token-axis" x="${W - pad.right + 10}" y="${(y + 3.5).toFixed(1)}" text-anchor="start">${compact(tokenMax * t)}</text>`;
+  }).join("") : "";
 
   // One label per point while they fit; a 15-day range thins to every other
   // date plus the last one so labels never touch.
@@ -229,16 +244,22 @@ function renderUsageChart(series) {
       `${item.date}`,
       `积分 ${credits(item.credits)}`,
       ...(dayCredits > 0 ? [`折合 ¥${rmb(dayCredits)}`] : []),
+      `Token ${compact(item.totalTokens)}`,
       `请求 ${item.requests} 次`
     ].join("\n");
     const x = xAt(i);
     const dot = dayCredits > 0
       ? `<circle class="trend-dot" cx="${x.toFixed(1)}" cy="${yAt(dayCredits).toFixed(1)}" r="3.2"></circle>`
       : "";
+    // A hollow marker for the token series, so a day whose two values coincide
+    // still shows both lines rather than hiding the token under the credit dot.
+    const tokenDot = hasTokens && Number(item.totalTokens) > 0
+      ? `<circle class="trend-token-dot" cx="${x.toFixed(1)}" cy="${yToken(item.totalTokens).toFixed(1)}" r="3.2"></circle>`
+      : "";
     return `<g class="usage-day" data-tip="${esc(detail)}">` +
       `<rect x="${(x - slot / 2).toFixed(1)}" y="${pad.top}" width="${Math.max(slot, 8).toFixed(1)}" height="${plotH}" fill="transparent"></rect>` +
       `<line class="day-line" x1="${x.toFixed(1)}" y1="${pad.top}" x2="${x.toFixed(1)}" y2="${baseline}"></line>` +
-      dot +
+      dot + tokenDot +
       `</g>`;
   }).join("");
 
@@ -254,6 +275,11 @@ function renderUsageChart(series) {
     ? `<rect class="trend-single" x="${(xAt(0) - 17).toFixed(1)}" y="${yAt(peak.credits).toFixed(1)}" width="34" height="${Math.max(2, baseline - yAt(peak.credits)).toFixed(1)}" rx="7"></rect>`
     : `<path class="trend-area" d="${area}"></path>` +
       `<path class="trend-line" d="${line}" pathLength="1"></path>`;
+  // The token line is dashed so it stays readable where it crosses the credit
+  // line, and has no area fill of its own.
+  const tokenSeries = hasTokens && tokenPoints.length > 1
+    ? `<path class="trend-token-line" d="${tokenLine}" pathLength="1"></path>`
+    : "";
 
   node.innerHTML = `
     <div class="usage-trend">
@@ -265,11 +291,17 @@ function renderUsageChart(series) {
           </linearGradient>
         </defs>
         ${grid}
+        ${tokenGrid}
         ${single}
+        ${tokenSeries}
         ${days}
         ${xlabels}
         ${peakLabel}
       </svg>
+    </div>
+    <div class="usage-legend">
+      <span><i class="legend-swatch legend-credit"></i>积分</span>
+      ${hasTokens ? '<span><i class="legend-swatch legend-token"></i>Token</span>' : ""}
     </div>
     <p class="usage-chart-note">${esc(peak.date)} 消耗最高 · 积分 ${credits(peak.credits)}（¥${rmb(peak.credits)}） · 请求 ${peak.requests} 次</p>`;
 }
