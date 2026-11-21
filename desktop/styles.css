@@ -1407,6 +1407,17 @@ h1 {
   opacity: 0;
   animation: trend-fade .9s ease .25s forwards;
 }
+.trend-account-line {
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.trend-account-dot {
+  fill: #fff;
+  stroke-width: 1.8;
+}
+:root[data-theme="dark"] .trend-account-dot { fill: var(--surface-raised); }
 .trend-dot {
   fill: #fff;
   stroke: #4f7d60;
@@ -1431,6 +1442,7 @@ h1 {
 .trend-token-axis { fill: #c47a1f; }
 .usage-legend {
   display: flex;
+  flex-wrap: wrap;
   gap: 16px;
   margin-top: 6px;
   color: var(--faint);

@@ -63,32 +63,24 @@ export async function loadUsage() {
 
 function renderUsage() {
   if (!usage) return;
-  const { totals, series, models, quota } = usage;
+  const { totals, series, models, quota, accountConsumption } = usage;
 
-  // One line of headline figures replaces the four metric cards: the totals
-  // still read at a glance, and the chart below carries the detail. The
-  // credits figure is what the upstream charged (its own `credit` report); the
-  // money line under it converts that same figure at the plan's rate.
+  // The headline and the trend use the account's own credit meter, so every
+  // provider is counted in real credits. Token counts never stand in for a
+  // charge, and there is no estimated-credit total to misread as billed spend.
+  const consumed = Number(accountConsumption?.total) || 0;
   $("#usage-summary").innerHTML = [
-    `<b>${credits(totals.credits)}</b> 积分`,
+    `<b>${credits(consumed)}</b> 积分`,
     `<b>${totals.requests}</b> 次请求`
   ].join(" · ");
   const money = $("#usage-estimate");
-  // Trae and other cycle-billed upstreams report token counts but no
-  // per-request charge, so their rows carry credits: null. Saying nothing
-  // made those requests look untracked; name the upstream's billing model
-  // and show the tokens Lane did count, and point at the cycle quota card.
   const unbilled = Number(totals.unbilledRequests) || 0;
-  const unbilledTokens = Number(totals.unbilledTokens) || 0;
-  if (unbilled > 0) {
-    money.hidden = false;
-    money.textContent = `其中 ${unbilled} 次请求上游未逐请求计费（按周期额度结算），本机统计 ${compact(unbilledTokens)} tokens；周期额度见右侧卡片`;
-  } else {
-    money.hidden = !(totals.credits > 0);
-    money.textContent = totals.credits > 0
-      ? `折合 ¥${rmb(totals.credits)} · 按 10 元 = 200 积分换算`
-      : "";
-  }
+  money.hidden = false;
+  money.textContent = unbilled > 0
+    ? `其中 ${unbilled} 次请求上游未逐请求计费（按周期额度结算）；积分按各账号额度窗口的实际扣减统计`
+    : consumed > 0
+      ? "按各账号上游额度窗口的实际扣减汇总；不同供应商不统一折算人民币"
+      : "还没有记录到账号积分扣减";
 
   // The range control comes back with the report, so a stale tab can't
   // leave the page showing one range and offering another.
@@ -102,7 +94,7 @@ function renderUsage() {
   const stamp = usage.at ? new Date(usage.at).toLocaleTimeString("zh-CN", { hour12: false }) : "";
   $("#usage-updated").textContent = stamp ? `更新于 ${stamp}` : "";
 
-  renderUsageChart(series);
+  renderUsageChart(series, accountConsumption);
   renderUsageQuota(quota);
   renderUsageModels(models, totals);
   renderUsageRecent();
@@ -161,55 +153,31 @@ function trendPath(points) {
   return d;
 }
 
-function renderUsageChart(series) {
+const ACCOUNT_COLORS = ["#4f7d60", "#3b6f9e", "#6d5bd0", "#c47a1f", "#2f8f8a", "#a8503f", "#8b5f8f", "#65752f"];
+
+function renderUsageChart(series, consumption = { dates: [], accounts: [], total: 0 }) {
   const node = $("#usage-chart");
-  const active = series.filter((item) => (item.requests || 0) > 0);
-  if (!active.length) {
-    node.innerHTML = '<div class="empty">所选区间内还没有请求。</div>';
+  const accounts = consumption.accounts || [];
+  if (!accounts.length) {
+    node.innerHTML = '<div class="empty">所选区间内还没有账号积分消耗记录。</div>';
     return;
   }
-  const billedPeak = Math.max(...series.map((item) => Number(item.credits) || 0), 0);
-  const estimatedPeak = Math.max(...series.map((item) => Number(item.estimatedCredits) || 0), 0);
-  // Token consumption is drawn as a second series on its own axis. Credits and
-  // tokens have different units and magnitudes, so sharing one scale would
-  // flatten whichever is smaller into a straight line.
-  const tokenPeak = Math.max(...series.map((item) => Number(item.totalTokens) || 0), 0);
-  const hasTokens = tokenPeak > 0;
-  if (!(billedPeak > 0) && !hasTokens) {
-    node.innerHTML = '<div class="empty">本区间上游按周期额度结算，未逐请求返回扣费，积分趋势无数据；token 用量见模型与请求列表。</div>';
-    return;
-  }
+  const dates = consumption.dates?.length ? consumption.dates : series.map((item) => item.date);
   const W = 720;
   const H = 236;
-  // The token axis needs its own gutter on the right, matching the credits
-  // axis on the left. Without it the right-hand labels would sit on the plot.
-  const pad = { top: 26, right: hasTokens ? 62 : 16, bottom: 30, left: 48 };
+  const pad = { top: 26, right: 16, bottom: 30, left: 48 };
   const plotW = W - pad.left - pad.right;
   const plotH = H - pad.top - pad.bottom;
-  const maxCredits = Math.max(...series.map((item) => Number(item.credits) || 0), 0);
-  // A little headroom above the peak keeps its label inside the plot.
+  const maxCredits = Math.max(...accounts.flatMap((account) => account.values.map((item) => Number(item.credits) || 0)), 0);
   const yMax = niceCeil(maxCredits * 1.12 || 1);
-  const tokenMax = niceCeil(tokenPeak * 1.12 || 1);
-  const n = series.length;
+  const n = dates.length;
   const xAt = (i) => (n === 1 ? pad.left + plotW / 2 : pad.left + (plotW * i) / (n - 1));
   const yAt = (v) => pad.top + plotH - (Math.max(0, Number(v) || 0) / yMax) * plotH;
-  const yToken = (v) => pad.top + plotH - (Math.max(0, Number(v) || 0) / tokenMax) * plotH;
+  const baseline = pad.top + plotH;
   const today = new Date();
   const pad2 = (v) => String(v).padStart(2, "0");
   const todayKey = `${today.getFullYear()}-${pad2(today.getMonth() + 1)}-${pad2(today.getDate())}`;
-
-  const points = series.map((item, i) => ({ x: xAt(i), y: yAt(item.credits), item }));
-  const line = trendPath(points);
-  const baseline = pad.top + plotH;
-  const area = points.length > 1
-    ? `${line} L${points[n - 1].x.toFixed(2)},${baseline} L${points[0].x.toFixed(2)},${baseline} Z`
-    : "";
-  // The token series reuses the same monotone curve and x positions, but is
-  // scaled to its own ceiling so a quiet day is visible against a busy one.
-  const tokenPoints = hasTokens
-    ? series.map((item, i) => ({ x: xAt(i), y: yToken(item.totalTokens), item }))
-    : [];
-  const tokenLine = hasTokens && tokenPoints.length > 1 ? trendPath(tokenPoints) : "";
+  const nameOf = (account) => state.accountMasked ? maskName(account.label) : account.label;
 
   // Horizontal guides at 0, half and full scale, labelled on the left gutter.
   const grid = [0, 0.5, 1].map((t) => {
@@ -217,11 +185,6 @@ function renderUsageChart(series) {
     return `<line class="trend-grid" x1="${pad.left}" y1="${y.toFixed(1)}" x2="${W - pad.right}" y2="${y.toFixed(1)}"></line>` +
       `<text class="trend-axis" x="${pad.left - 10}" y="${(y + 3.5).toFixed(1)}" text-anchor="end">${credits(yMax * t)}</text>`;
   }).join("");
-  // The token axis on the right, in the same three steps as the credits axis.
-  const tokenGrid = hasTokens ? [0, 0.5, 1].map((t) => {
-    const y = pad.top + plotH * (1 - t);
-    return `<text class="trend-axis trend-token-axis" x="${W - pad.right + 10}" y="${(y + 3.5).toFixed(1)}" text-anchor="start">${compact(tokenMax * t)}</text>`;
-  }).join("") : "";
 
   // One label per point while they fit; a 15-day range thins to every other
   // date plus the last one so labels never touch.
@@ -230,80 +193,79 @@ function renderUsageChart(series) {
   for (let i = 0; i < n; i += step) ticks.add(i);
   ticks.add(n - 1);
   const xlabels = [...ticks].sort((a, b) => a - b).map((i) => {
-    const item = series[i];
-    const label = item.date === todayKey
+    const date = dates[i];
+    const label = date === todayKey
       ? "今天"
-      : new Date(`${item.date}T00:00:00`).toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" });
+      : new Date(`${date}T00:00:00`).toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" });
     return `<text class="trend-axis trend-x" x="${xAt(i).toFixed(1)}" y="${H - 8}" text-anchor="middle">${esc(label)}</text>`;
   }).join("");
 
+  // Each account gets its own colour and its own actual-credit series. No
+  // token line and no estimate is mixed into this chart.
+  const lines = accounts.map((account, index) => {
+    const color = ACCOUNT_COLORS[index % ACCOUNT_COLORS.length];
+    const points = account.values.map((item, i) => ({ x: xAt(i), y: yAt(item.credits), item }));
+    const path = points.length > 1 ? trendPath(points) : "";
+    const dots = account.values.map((item, i) => item.credits > 0
+      ? `<circle class="trend-account-dot" data-account="${esc(account.id)}" cx="${xAt(i).toFixed(1)}" cy="${yAt(item.credits).toFixed(1)}" r="3.2" stroke="${color}"></circle>`
+      : "").join("");
+    return {
+      account,
+      color,
+      svg: (path ? `<path class="trend-account-line" data-account="${esc(account.id)}" d="${path}" stroke="${color}" pathLength="1"></path>` : "") + dots
+    };
+  });
+
   const slot = n === 1 ? plotW : plotW / (n - 1);
-  const days = series.map((item, i) => {
-    const dayCredits = Number(item.credits) || 0;
+  const days = dates.map((date, i) => {
+    const parts = accounts.map((account, index) => ({
+      account,
+      color: ACCOUNT_COLORS[index % ACCOUNT_COLORS.length],
+      credits: Number(account.values[i]?.credits) || 0
+    }));
+    const total = parts.reduce((sum, item) => sum + item.credits, 0);
     const detail = [
-      `${item.date}`,
-      `积分 ${credits(item.credits)}`,
-      ...(dayCredits > 0 ? [`折合 ¥${rmb(dayCredits)}`] : []),
-      `Token ${compact(item.totalTokens)}`,
-      `请求 ${item.requests} 次`
+      date,
+      `当日合计 ${credits(total)} 积分`,
+      ...parts.filter((item) => item.credits > 0).map((item) => `${nameOf(item.account)} ${credits(item.credits)}`),
+      `请求 ${series[i]?.requests || 0} 次`
     ].join("\n");
     const x = xAt(i);
-    const dot = dayCredits > 0
-      ? `<circle class="trend-dot" cx="${x.toFixed(1)}" cy="${yAt(dayCredits).toFixed(1)}" r="3.2"></circle>`
-      : "";
-    // A hollow marker for the token series, so a day whose two values coincide
-    // still shows both lines rather than hiding the token under the credit dot.
-    const tokenDot = hasTokens && Number(item.totalTokens) > 0
-      ? `<circle class="trend-token-dot" cx="${x.toFixed(1)}" cy="${yToken(item.totalTokens).toFixed(1)}" r="3.2"></circle>`
-      : "";
     return `<g class="usage-day" data-tip="${esc(detail)}">` +
       `<rect x="${(x - slot / 2).toFixed(1)}" y="${pad.top}" width="${Math.max(slot, 8).toFixed(1)}" height="${plotH}" fill="transparent"></rect>` +
       `<line class="day-line" x1="${x.toFixed(1)}" y1="${pad.top}" x2="${x.toFixed(1)}" y2="${baseline}"></line>` +
-      dot + tokenDot +
       `</g>`;
   }).join("");
 
-  const peak = series.reduce((best, item) => (
-    (Number(item.credits) || 0) > (Number(best.credits) || 0) ? item : best
-  ), series[0]);
-  const peakIndex = series.indexOf(peak);
-  const peakLabel = Number(peak.credits) > 0
+  // The note names the biggest single account-day, while the legend carries
+  // each account's total over the selected range.
+  let peak = null;
+  for (const account of accounts) {
+    for (const item of account.values) {
+      if (!peak || item.credits > peak.credits) peak = { account, ...item };
+    }
+  }
+  const peakIndex = peak ? dates.indexOf(peak.date) : -1;
+  const peakLabel = peak && peak.credits > 0
     ? `<text class="trend-peak" x="${xAt(peakIndex).toFixed(1)}" y="${(yAt(peak.credits) - 11).toFixed(1)}" text-anchor="middle">${credits(peak.credits)}</text>`
-    : "";
-
-  const single = n === 1
-    ? `<rect class="trend-single" x="${(xAt(0) - 17).toFixed(1)}" y="${yAt(peak.credits).toFixed(1)}" width="34" height="${Math.max(2, baseline - yAt(peak.credits)).toFixed(1)}" rx="7"></rect>`
-    : `<path class="trend-area" d="${area}"></path>` +
-      `<path class="trend-line" d="${line}" pathLength="1"></path>`;
-  // The token line is dashed so it stays readable where it crosses the credit
-  // line, and has no area fill of its own.
-  const tokenSeries = hasTokens && tokenPoints.length > 1
-    ? `<path class="trend-token-line" d="${tokenLine}" pathLength="1"></path>`
     : "";
 
   node.innerHTML = `
     <div class="usage-trend">
-      <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="每日消耗趋势">
-        <defs>
-          <linearGradient id="usageTrendFill" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="#4f7d60" stop-opacity="0.22"></stop>
-            <stop offset="100%" stop-color="#4f7d60" stop-opacity="0.02"></stop>
-          </linearGradient>
-        </defs>
+      <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="各账号每日实际积分消耗">
         ${grid}
-        ${tokenGrid}
-        ${single}
-        ${tokenSeries}
+        ${lines.map((line) => line.svg).join("")}
         ${days}
         ${xlabels}
         ${peakLabel}
       </svg>
     </div>
     <div class="usage-legend">
-      <span><i class="legend-swatch legend-credit"></i>积分</span>
-      ${hasTokens ? '<span><i class="legend-swatch legend-token"></i>Token</span>' : ""}
+      ${lines.map((line) => `<span><i class="legend-swatch" style="background:${line.color}"></i>${esc(nameOf(line.account))} ${credits(line.account.total)}</span>`).join("")}
     </div>
-    <p class="usage-chart-note">${esc(peak.date)} 消耗最高 · 积分 ${credits(peak.credits)}（¥${rmb(peak.credits)}） · 请求 ${peak.requests} 次</p>`;
+    <p class="usage-chart-note">${peak && peak.credits > 0
+      ? `${esc(peak.date)} ${esc(nameOf(peak.account))} 单日消耗最高 · ${credits(peak.credits)} 积分`
+      : "各账号按上游额度窗口的实际扣减绘制"}</p>`;
 }
 
 // The free-model allowance card used to sit here. It restated the credit

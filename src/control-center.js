@@ -16,6 +16,7 @@ import { installWindowsTask, uninstallWindowsTask, startupDir } from "./windows-
 import { checkinOverview, forgetCheckinAccount, runCheckins, startCheckinScheduler, updateSettings } from "./checkin.js";
 import { applyUpdate, autoUpdate, checkUpdates, listPlugins, rollbackPlugin, stageUpdate } from "./plugin-store.js";
 import { summary as usageSummary, RANGES, billedRates, rangeStart, rangeEnd } from "./usage.js";
+import { recordConsumption, consumptionSeries } from "./credit-ledger.js";
 import * as mcpServers from "./mcp-servers.js";
 import * as mcpDeploy from "./mcp-deploy.js";
 import * as skills from "./skills.js";
@@ -93,6 +94,13 @@ export function createControlCenter({
       const value = typeof instance.accountUsage === "function"
         ? await instance.accountUsage(id || undefined)
         : await instance.usage(id || undefined);
+      // The account's own credit meter is the only source that covers every
+      // provider. Record its delta as actual consumption, without turning a
+      // token count into a made-up credit charge. A read-only window never
+      // writes a second copy of the owner's ledger.
+      if (id && !journal.shared) {
+        recordConsumption({ env, accountId: id, usage: value }).catch(() => {});
+      }
       return { at: Date.now(), ttl: USAGE_TTL_MS, value };
     } catch (error) {
       return { at: Date.now(), ttl: USAGE_ERROR_TTL_MS, value: { error: error?.message || "usage is unknown" } };
@@ -883,6 +891,16 @@ export function createControlCenter({
       });
       report.ranges = RANGES.map(({ key, label, days }) => ({ key, label, days }));
       report.at = Date.now();
+      // The trend is grouped by account, in the account's own real credits.
+      // Journal-backed WorkBuddy history is included by consumptionSeries;
+      // estimates and token counts are deliberately not part of this figure.
+      const consumptionAccounts = await instance.accounts().catch(() => []);
+      report.accountConsumption = await consumptionSeries({
+        env,
+        accounts: consumptionAccounts,
+        rows,
+        dates: report.series.map((item) => item.date)
+      });
       // The account's own credits ride along as `quota`, so the page never
       // has to merge two payloads to draw one card. An explicit account lets
       // the card show any account's allowance, not only the route's.

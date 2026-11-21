@@ -7,10 +7,9 @@ import { credits, rmb } from "../desktop/format.js";
 import { rendererSource } from "./renderer-source.js";
 
 /**
- * The daily spend chart: a full-width smooth area instead of the old centred
- * bars that left most of the card blank. These drive the real renderer with
- * fixed series and pin the shape, the thinning of x labels, and the
- * single-day fallback.
+ * The daily consumption chart: one coloured line per account, using the
+ * account's own real credit meter. Token counts and estimated credits are not
+ * part of this chart.
  */
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -18,33 +17,38 @@ const APP = rendererSource();
 const CSS = fs.readFileSync(path.join(HERE, "..", "desktop", "styles.css"), "utf8");
 
 const from = APP.indexOf("function niceCeil(");
-// The chart section runs up to the quota card's renderer. This used to stop
-// at the removed free-model card's comment; the quota renderer is the next
-// top-level function and is stable.
 const to = APP.indexOf("function renderUsageQuota(", from);
 const body = APP.slice(from, to);
 const esc = (v) => String(v ?? "");
-const compact = (number) => {
-  const value = Number(number || 0);
-  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(value >= 10_000_000 ? 0 : 1)}M`;
-  if (value >= 1000) return `${(value / 1000).toFixed(value >= 100_000 ? 0 : 1)}K`;
-  return String(Math.round(value));
-};
-const make = (fnName) => new Function("$", "credits", "rmb", "compact", "esc", body + `\nreturn ${fnName};`)(
-  null, credits, rmb, compact, esc
-);
+const compact = (number) => String(Math.round(Number(number) || 0));
+const maskName = (value) => `mask:${value}`;
+const state = { accountMasked: false };
 const niceCeil = new Function(body + "\nreturn niceCeil;")();
 const trendPath = new Function(body + "\nreturn trendPath;")();
 
-const day = (d, c, r, t = 0) => ({ date: `2026-11-${String(d).padStart(2, "0")}`, credits: c, requests: r, totalTokens: t });
+function consumption(accounts, dates) {
+  const rows = accounts.map((account) => ({
+    ...account,
+    values: dates.map((date, index) => ({ date, credits: account.values[index] || 0 })),
+    total: account.values.reduce((sum, value) => sum + (value || 0), 0)
+  }));
+  return { dates, accounts: rows, total: rows.reduce((sum, account) => sum + account.total, 0) };
+}
 
-function render(series) {
+function render(series, report) {
   const node = { innerHTML: "" };
-  new Function("$", "credits", "rmb", "compact", "esc", body + "\nreturn renderUsageChart;")(
-    () => node, credits, rmb, compact, esc
-  )(series);
+  new Function("$", "credits", "rmb", "compact", "esc", "state", "maskName", body + "\nreturn renderUsageChart;")(
+    () => node, credits, rmb, compact, esc, state, maskName
+  )(series, report);
   return node.innerHTML;
 }
+
+const dates = ["2026-11-01", "2026-11-02", "2026-11-03"];
+const series = dates.map((date, index) => ({ date, requests: index + 1, credits: 0, totalTokens: 1000 }));
+const accounts = [
+  { id: "wb", label: "WorkBuddy 账号", provider: "workbuddy", values: [10, 20, 30] },
+  { id: "ca", label: "CodeArts 账号", provider: "codearts", values: [5, 0, 15] }
+];
 
 test("the scale rounds up to a tight, readable ceiling", () => {
   assert.equal(niceCeil(337.8), 400);
@@ -58,103 +62,53 @@ test("the curve touches every point without overshooting it", () => {
   const d = trendPath(points);
   assert.match(d, /^M0\.00,100\.00/);
   assert.equal((d.match(/ C/g) || []).length, 3, "one cubic per segment");
-  // Every segment's control points stay within the two endpoint values, so a
-  // smooth curve can never invent a negative dip or a peak between days.
   const numbers = d.match(/-?\d+\.\d+/g).map(Number);
   assert.ok(numbers.every((value) => value >= 0 && value <= 100));
 });
 
-test("a week is drawn as one full-width area with a dot per spending day", () => {
-  const series = [day(1, 128.4, 12), day(2, 86.2, 9), day(3, 0, 0), day(4, 242.8, 21), day(5, 164.5, 15), day(6, 58.3, 6), day(7, 301.6, 26)];
-  const html = render(series);
-  assert.match(html, /class="usage-trend"/);
-  assert.match(html, /class="trend-line"/);
-  assert.match(html, /class="trend-area"/);
-  assert.equal((html.match(/class="usage-day"/g) || []).length, 7, "one hover column per day");
-  assert.equal((html.match(/class="trend-dot"/g) || []).length, 6, "dots only on days that spent");
-  assert.match(html, /class="trend-peak"[^>]*>301\.6</);
-  assert.doesNotMatch(html, /usage-bars|usage-bar-track/, "the old bar markup is gone");
-  // Every hover card has the full daily detail.
-  assert.equal((html.match(/data-tip="/g) || []).length, 7);
-  assert.match(html, /积分 301\.6/);
+test("each account gets its own coloured actual-credit line", () => {
+  const html = render(series, consumption(accounts, dates));
+  const lines = [...html.matchAll(/class="trend-account-line" data-account="([^"]+)"[^>]*stroke="([^"]+)"/g)];
+  assert.equal(lines.length, 2, "one line per account");
+  assert.deepEqual(lines.map((match) => match[1]), ["wb", "ca"]);
+  assert.notEqual(lines[0][2], lines[1][2], "the accounts use different colours");
+  assert.match(html, /WorkBuddy 账号 60/);
+  assert.match(html, /CodeArts 账号 20/);
+  assert.doesNotMatch(html, /trend-token-line|trend-token-axis|legend-token/, "no token series remains");
+  assert.doesNotMatch(html, /含估算|估算积分/, "no estimated credits are drawn");
+});
+
+test("the daily hover lists every account's actual consumption and the total", () => {
+  const html = render(series, consumption(accounts, dates));
+  assert.match(html, /当日合计 45 积分/);
+  assert.match(html, /WorkBuddy 账号 30/);
+  assert.match(html, /CodeArts 账号 15/);
+  assert.match(html, /2026-11-03 WorkBuddy 账号 单日消耗最高 · 30 积分/);
 });
 
 test("a 15-day range thins its x labels instead of crowding them", () => {
-  const series = Array.from({ length: 15 }, (_, i) => day(i + 1, 10 + i, 1));
-  const html = render(series);
+  const manyDates = Array.from({ length: 15 }, (_, i) => `2026-11-${String(i + 1).padStart(2, "0")}`);
+  const manySeries = manyDates.map((date) => ({ date, requests: 1, credits: 0, totalTokens: 0 }));
+  const html = render(manySeries, consumption([{ id: "a", label: "A", provider: "codearts", values: manyDates.map(() => 1) }], manyDates));
   const labels = (html.match(/class="trend-axis trend-x"/g) || []).length;
   assert.ok(labels >= 5 && labels <= 8, `expected 5-8 x labels, got ${labels}`);
 });
 
-test("a single day becomes one centred column, not a broken line", () => {
-  const html = render([day(7, 301.6, 26)]);
-  assert.match(html, /class="trend-single"/);
-  assert.doesNotMatch(html, /class="trend-line"/);
-  assert.equal((html.match(/class="trend-dot"/g) || []).length, 1);
+test("a single day draws markers without inventing a line", () => {
+  const oneDate = ["2026-11-07"];
+  const oneSeries = [{ date: oneDate[0], requests: 3, credits: 0, totalTokens: 500 }];
+  const html = render(oneSeries, consumption([{ id: "a", label: "A", provider: "codearts", values: [12] }], oneDate));
+  assert.equal((html.match(/class="trend-account-dot"/g) || []).length, 1);
+  assert.doesNotMatch(html, /class="trend-account-line"/);
 });
 
-test("the chart styles own the width and animate without moving the layout", () => {
-  assert.match(CSS, /\.usage-trend svg \{[^}]*width: 100%/);
-  assert.match(CSS, /\.trend-line \{[^}]*stroke-dasharray: 1/);
-  assert.match(CSS, /@keyframes trend-draw/);
-  assert.match(CSS, /prefers-reduced-motion: reduce[\s\S]{0,160}trend-line/);
+test("an empty account series says there is no recorded consumption", () => {
+  const html = render(series, { dates, accounts: [], total: 0 });
+  assert.match(html, /还没有账号积分消耗记录/);
 });
 
-/**
- * Token consumption is a second series, not a relabelled credit line: the two
- * have different units and magnitudes, so it gets its own axis and scale. A
- * range with no per-request charge used to show only an empty card, which is
- * exactly the range where token traffic is the whole story.
- */
-test("a token line is drawn alongside the credits, on its own axis", () => {
-  const series = [day(1, 128.4, 12, 120000), day(2, 86.2, 9, 95000), day(3, 242.8, 21, 210000)];
-  const html = render(series);
-  assert.match(html, /class="trend-line"/, "the credit line is still there");
-  assert.match(html, /class="trend-token-line"/, "the token line is drawn too");
-  // Three right-hand labels (0, half, full), mirroring the credit axis.
-  assert.equal((html.match(/class="trend-axis trend-token-axis"/g) || []).length, 3);
-  // One hollow token marker per day that consumed tokens.
-  assert.equal((html.match(/class="trend-token-dot"/g) || []).length, 3);
-  // The legend names both series.
-  assert.match(html, /legend-credit/);
-  assert.match(html, /legend-token/);
-});
-
-test("the token line has no area fill and is dashed to read through the credit line", () => {
-  const html = render([day(1, 128.4, 12, 120000), day(2, 86.2, 9, 95000)]);
-  // Only the credit series fills an area; a second fill would hide it.
-  assert.equal((html.match(/class="trend-area"/g) || []).length, 1);
-  assert.match(CSS, /\.trend-token-line \{[^}]*stroke-dasharray: 6 4/);
-  assert.match(CSS, /\.trend-token-line \{[^}]*stroke: #c47a1f/);
-});
-
-test("the daily hover detail names the day's token count", () => {
-  const html = render([day(7, 301.6, 26, 260000)]);
-  assert.match(html, /Token 260K/);
-});
-
-test("a range with tokens but no per-request charge still draws a chart", () => {
-  // A cycle-billed upstream reports no credits at all. This used to fall
-  // through to the empty card even though there was traffic to show.
-  const html = render([day(1, 0, 12, 120000), day(2, 0, 9, 95000)]);
-  assert.doesNotMatch(html, /class="empty"/);
-  assert.match(html, /class="trend-token-line"/);
-});
-
-test("a range with nothing at all still says so instead of drawing", () => {
-  const html = render([day(1, 0, 0, 0)]);
-  assert.match(html, /class="empty"/);
-});
-
-test("a single day draws a token marker without inventing a line", () => {
-  const html = render([day(7, 301.6, 26, 260000)]);
-  assert.match(html, /class="trend-single"/);
-  assert.match(html, /class="trend-token-dot"/);
-  // A path needs two points; a lone day gets the marker, not a broken curve.
-  assert.doesNotMatch(html, /class="trend-token-line"/);
-});
-
-test("a range with no token figures draws no token series or axis", () => {
-  const html = render([day(1, 128.4, 12), day(2, 86.2, 9)]);
-  assert.doesNotMatch(html, /trend-token-line|trend-token-axis|legend-token/);
+test("account line styles keep the markers readable in both themes", () => {
+  assert.match(CSS, /\.trend-account-line \{[^}]*fill: none/);
+  assert.match(CSS, /\.trend-account-dot \{/);
+  assert.match(CSS, /:root\[data-theme="dark"\] \.trend-account-dot/);
 });
