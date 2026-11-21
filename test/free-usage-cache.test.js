@@ -43,6 +43,37 @@ test("a billed account's figure goes stale; the others keep theirs", () => {
   assert.doesNotMatch(invalidate, /freeUsageCache\.delete\(/);
 });
 
+test("an invalidation cannot be swallowed by a read already in flight", () => {
+  // A billed request invalidates while a poll's billing read is still in
+  // flight. Without a generation guard, that read lands with the pre-billing
+  // balance and re-seeds a fresh TTL, so the stale figure is served for a
+  // whole TTL. Both refreshes capture the generation at read start and only
+  // write a fresh at/ttl when it still matches on landing.
+  const refreshUsage = SOURCE.slice(
+    SOURCE.indexOf("const refreshUsage"),
+    SOURCE.indexOf("const cachedUsage")
+  );
+  assert.match(refreshUsage, /const startedGen = hit\?\.gen \?\? 0/);
+  assert.match(refreshUsage, /current\?\.gen \?\? startedGen\) !== startedGen/,
+    "a generation bumped mid-read marks the landing snapshot stale");
+  assert.match(refreshUsage, /at: stale \? 0 : entry\.at/);
+  assert.match(refreshUsage, /ttl: stale \? 0 : entry\.ttl/);
+
+  const cachedAccountUsage = SOURCE.slice(
+    SOURCE.indexOf("const cachedAccountUsage"),
+    SOURCE.indexOf("const withCredits")
+  );
+  assert.match(cachedAccountUsage, /const startedGen = entry\?\.gen \?\? 0/);
+  assert.match(cachedAccountUsage, /at: stale \? 0 : Date\.now\(\)/);
+
+  const invalidate = SOURCE.slice(
+    SOURCE.indexOf("const invalidateUsage"),
+    SOURCE.indexOf("const forgetUsage")
+  );
+  assert.match(invalidate, /for \(const entry of usageCache\.values\(\)\) entry\.gen = \(entry\.gen \?\? 0\) \+ 1/);
+  assert.match(invalidate, /entry\.gen = \(entry\.gen \?\? 0\) \+ 1/);
+});
+
 test("the quota card's read never blocks its caller either", () => {
   // Stale-while-revalidate, the same shape the per-account cache uses: a
   // chat followed by a page visit used to wait seconds on a fresh billing

@@ -693,11 +693,20 @@ export class RequestJournal {
       || usage.prompt_cache_hit_tokens != null
       || usage.cache_read_input_tokens != null
       || usage.cached_tokens != null;
-    request.cacheUnknown = usage.magpie_cache_unknown === true
+    const unknownNow = usage.magpie_cache_unknown === true
       || (!namedCache && !(Number(cached) > 0));
-    // A hit can never exceed the input it came from; the field that says so
-    // outranks a stale one left from an earlier chunk.
-    request.cachedTokens = Math.min(cached, request.inputTokens || cached);
+    // A cache figure named by an earlier chunk is knowledge we keep: a later
+    // ping that reports no cache fields must not turn a known hit back into
+    // the "—" an unknown cache renders as.
+    request.cacheUnknown = request.cacheUnknown === false ? false : unknownNow;
+    // A hit can never exceed the input it came from. The count is cumulative
+    // within a request and normally arrives in the final chunk, so a later
+    // chunk carrying only this build's known-stale `cached_tokens: 0` must not
+    // erase a real hit an earlier chunk reported. Keep the largest figure
+    // seen, still clamped to the input it came from.
+    const clamped = Math.min(cached, request.inputTokens || cached);
+    const previous = Number.isFinite(request.cachedTokens) ? request.cachedTokens : 0;
+    request.cachedTokens = Math.max(previous, clamped);
     const billed = credited(usage);
     if (billed !== undefined) {
       request.credits = billed;

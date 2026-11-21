@@ -113,11 +113,27 @@ export function createControlCenter({
   const refreshUsage = (instance, id) => {
     const hit = usageCache.get(id);
     if (hit?.refreshing) return hit.refreshing;
+    // Capture the invalidation generation when the read starts. A request
+    // that bills this account mid-flight bumps the generation while the read
+    // is still carrying the pre-billing balance; that snapshot must not be
+    // re-seeded with a fresh TTL when it lands, or the invalidation is lost
+    // and the stale figure is served for another minute.
+    const startedGen = hit?.gen ?? 0;
     const refreshing = readUsage(instance, id).then((entry) => {
-      usageCache.set(id, { ...entry, refreshing: null });
+      const current = usageCache.get(id);
+      const stale = (current?.gen ?? startedGen) !== startedGen;
+      usageCache.set(id, {
+        ...entry,
+        // Billed while reading: keep the figure on screen (stale-while-
+        // revalidate) but leave the entry stale so the next poll revalidates.
+        at: stale ? 0 : entry.at,
+        ttl: stale ? 0 : entry.ttl,
+        refreshing: null,
+        gen: current?.gen ?? startedGen
+      });
       return entry.value;
     });
-    usageCache.set(id, { at: hit?.at ?? 0, ttl: 0, value: hit?.value ?? null, refreshing });
+    usageCache.set(id, { at: hit?.at ?? 0, ttl: 0, value: hit?.value ?? null, refreshing, gen: startedGen });
     return refreshing;
   };
 
@@ -167,7 +183,20 @@ export function createControlCenter({
     const now = Date.now();
     if (entry && now - entry.at < FREE_TTL_MS) return Promise.resolve(entry.value);
     if (!entry?.refreshing) {
-      freeUsageCache.set(key, { at: entry?.at ?? 0, value: entry?.value ?? null, refreshing: true });
+      // Same generation guard as usageCache: a read carrying the pre-billing
+      // balance must not hand a fresh 5-minute TTL to an entry that was
+      // invalidated while the read was in flight.
+      const startedGen = entry?.gen ?? 0;
+      freeUsageCache.set(key, { at: entry?.at ?? 0, value: entry?.value ?? null, refreshing: true, gen: startedGen });
+      const land = (value) => {
+        const current = freeUsageCache.get(key);
+        const stale = (current?.gen ?? startedGen) !== startedGen;
+        freeUsageCache.set(key, {
+          at: stale ? 0 : Date.now(),
+          value,
+          gen: current?.gen ?? startedGen
+        });
+      };
       // A Trae account's billing read can say "expired" while its chat keeps
       // working; the chip must not claim the whole account is logged out
       // over a billing-page hiccup, so the read goes through accountUsage().
@@ -175,12 +204,8 @@ export function createControlCenter({
         ? instance.accountUsage(id)
         : instance.usage(id);
       read
-        .then((value) => {
-          freeUsageCache.set(key, { at: Date.now(), value });
-        })
-        .catch(() => {
-          freeUsageCache.set(key, { at: Date.now(), value: { error: "usage is unknown" } });
-        });
+        .then((value) => land(value))
+        .catch(() => land({ error: "usage is unknown" }));
     }
     return Promise.resolve(freeUsageCache.get(key)?.value ?? null);
   };
@@ -253,11 +278,18 @@ export function createControlCenter({
   // marks all of them).
   const invalidateUsage = (accountId = "") => {
     for (const entry of usageCache.values()) entry.ttl = 0;
+    // Bump the generation so a read already in flight cannot re-seed an entry
+    // with a fresh TTL when it lands with the pre-billing balance.
+    for (const entry of usageCache.values()) entry.gen = (entry.gen ?? 0) + 1;
     if (accountId) {
       const entry = freeUsageCache.get(String(accountId));
-      if (entry) entry.at = 0;
+      if (entry) {
+        entry.at = 0;
+        entry.gen = (entry.gen ?? 0) + 1;
+      }
     } else {
       for (const entry of freeUsageCache.values()) entry.at = 0;
+      for (const entry of freeUsageCache.values()) entry.gen = (entry.gen ?? 0) + 1;
     }
   };
   // Switching, switching off or removing the route invalidates every entry:

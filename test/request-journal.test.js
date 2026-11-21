@@ -250,6 +250,31 @@ test("a cache hit larger than its input is clamped to the input", async (t) => {
   await journal.flush();
 });
 
+test("a later chunk with no cache figure does not erase a cache hit already seen", async (t) => {
+  const dir = tempDir(t);
+  const journal = new RequestJournal({ dir });
+  const record = journal.start({ agent: "codex", endpoint: "/v1/responses", model: "hy3", rate: 0 });
+  // The final chunk carries the real hit; a late ping or a retry then reports
+  // only this build's known-stale `cached_tokens: 0`. The hit must survive: a
+  // count that arrived once is knowledge, and 0 here is not a real miss.
+  journal.usage(record.id, {
+    prompt_tokens: 20_000,
+    completion_tokens: 50,
+    total_tokens: 20_050,
+    prompt_tokens_details: { cached_tokens: 19_840 }
+  });
+  journal.usage(record.id, {
+    prompt_tokens: 20_000,
+    completion_tokens: 50,
+    total_tokens: 20_050,
+    cached_tokens: 0
+  });
+  const row = journal.list()[0];
+  assert.equal(row.cachedTokens, 19_840, "the later zero must not erase the named hit");
+  assert.equal(row.cacheUnknown, false, "a cache figure named earlier stays known");
+  await journal.flush();
+});
+
 test("a request the upstream does not cost is an estimate at the calibrated price", async (t) => {
   const dir = tempDir(t);
   const journal = new RequestJournal({ dir });
