@@ -25,13 +25,15 @@ test("the account page and status chrome speak of an upstream, not one vendor", 
   assert.doesNotMatch(html, /登录 WorkBuddy/);
 });
 
-test("every upstream choice carries an icon, Qoder included", () => {
+test("every upstream choice carries an icon, Qoder and CodeArts included", () => {
   const menu = html.slice(html.indexOf('id="add-menu"'), html.indexOf("</div>", html.indexOf('id="add-menu"')));
-  assert.equal((menu.match(/data-site=/g) || []).length, 6, "WorkBuddy CN/AI, Trae CN/Global and Qoder CN/International");
+  assert.equal((menu.match(/data-site=/g) || []).length, 8, "WorkBuddy CN/AI, Trae CN/Global, Qoder CN/International and CodeArts mainland/International");
   assert.match(menu, /data-site="trae-cn"[^>]*>[\s\S]*?trae-official-256\.png/);
   assert.match(menu, /data-site="trae-global"[^>]*>[\s\S]*?trae-official-256\.png/);
   assert.match(menu, /data-site="qoder"[^>]*>[\s\S]*?qoder-official-256\.png/);
   assert.match(menu, /data-site="qoder-cn"[^>]*>[\s\S]*?qoder-official-256\.png/);
+  assert.match(menu, /data-site="codearts"[^>]*>[\s\S]*?codearts-official\.svg/);
+  assert.match(menu, /data-site="codearts-intl"[^>]*>[\s\S]*?codearts-official\.svg/);
   // The route node's logo follows the active upstream instead of staying a
   // fixed WorkBuddy mark.
   assert.match(html, /id="provider-logo"/);

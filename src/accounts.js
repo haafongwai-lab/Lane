@@ -393,6 +393,7 @@ export function providerOfSite(site) {
   const value = normalizeSite(site);
   if (value.startsWith("trae")) return "trae";
   if (value.startsWith("qoder")) return "qoder";
+  if (value.startsWith("codearts")) return "codearts";
   return "workbuddy";
 }
 
@@ -453,7 +454,8 @@ export function publicAccount(account) {
 /**
  * Each provider keeps its realm in the site field. WorkBuddy ships as two
  * builds (domestic and international); Trae likewise has trae-cn and
- * trae-global. Anything written before this existed is domestic WorkBuddy.
+ * trae-global; CodeArts has a mainland station and an international one.
+ * Anything written before this existed is domestic WorkBuddy.
  */
 export const SITES = [
   "workbuddy",
@@ -461,7 +463,9 @@ export const SITES = [
   "trae-cn",
   "trae-global",
   "qoder",
-  "qoder-cn"
+  "qoder-cn",
+  "codearts",
+  "codearts-intl"
 ];
 
 export function normalizeSite(site) {

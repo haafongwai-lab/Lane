@@ -38,9 +38,9 @@ function fakeProvider(name, accounts, models) {
   };
 }
 
-test("the router knows three providers and maps both Qoder sites to one", () => {
+test("the router knows four providers and maps both Qoder sites to one", () => {
   assert.deepEqual(Object.keys(SITE_PROVIDER).sort(), [
-    "qoder", "qoder-cn", "trae-cn", "trae-global", "workbuddy", "workbuddy-ai"
+    "codearts", "codearts-intl", "qoder", "qoder-cn", "trae-cn", "trae-global", "workbuddy", "workbuddy-ai"
   ]);
   assert.equal(providerOfSiteName("qoder"), "qoder");
   assert.equal(providerOfSiteName("qoder-cn"), "qoder");

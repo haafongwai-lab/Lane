@@ -6,10 +6,11 @@ import { openableUrl, openableHosts } from "../desktop/openable.js";
  * The shell's one security decision, held by a test.
  *
  * The hosts below are measured, not guessed: the plugins' authorize() calls
- * return WorkBuddy's two sign-in pages, Trae's two authorization pages and
- * Qoder's two device pages, while API traffic goes to the providers' own
- * gateways. A host added here without a reason, or a loosened comparison,
- * would widen what a compromised renderer can make the shell open.
+ * return WorkBuddy's two sign-in pages, Trae's two authorization pages,
+ * Qoder's two device pages and CodeArts' Huawei Cloud portal pages, while API
+ * traffic goes to the providers' own gateways. A host added here without a
+ * reason, or a loosened comparison, would widen what a compromised renderer
+ * can make the shell open.
  */
 
 test("the sign-in pages the plugins actually return are openable", () => {
@@ -21,6 +22,11 @@ test("the sign-in pages the plugins actually return are openable", () => {
     "https://www.trae.ai/authorization?login_version=1",
     "https://qoder.com/device/selectAccounts?challenge=abc",
     "https://qoder.cn/device/selectAccounts?challenge=abc",
+    // CodeArts: the mainland portal's authorize page, and the international
+    // one, which goes through Huawei Cloud's international login first.
+    "https://codearts.huaweicloud.com/portal/authorize?client_id=codearts-agent",
+    "https://codearts.ap-southeast-1.huaweicloud.com/portal/authorize?client_id=codearts-agent",
+    "https://auth.huaweicloud.com/authui/login?site=intl",
     "https://copilot.tencent.com/"
   ]) {
     assert.equal(openableUrl(url), new URL(url).href, url);
@@ -71,10 +77,13 @@ test("junk input is refused rather than thrown on", () => {
   }
 });
 
-test("the allowlist is exactly the eight hosts", () => {
+test("the allowlist is exactly the eleven hosts", () => {
   assert.deepEqual(
     [...openableHosts].sort(),
     [
+      "auth.huaweicloud.com",
+      "codearts.ap-southeast-1.huaweicloud.com",
+      "codearts.huaweicloud.com",
       "copilot.tencent.com",
       "github.com",
       "qoder.cn",

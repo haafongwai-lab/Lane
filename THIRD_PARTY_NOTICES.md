@@ -105,11 +105,39 @@ Only the package's two Qoder factories are registered. Its QwenWork and
 QwenWork-enterprise sites are present in the file but never wired, so no
 QwenWork account can be created or routed.
 
+## @magpie-community/opencode-codearts-auth (vendored)
+
+Lane uses a copy of `@magpie-community/opencode-codearts-auth` for Huawei Cloud
+CodeArts (码道) sign-in, model discovery, credit usage, the daily 每日领取 and
+chat requests, on both the mainland and the international station.
+
+- Version: `0.3.22`. `index.mjs` SHA-256:
+  `2694a27fd3c78635d57806786d539610782bc4e63b7d32d1ee62608b2b44042d`
+- License: MIT — see `vendor/codearts-auth/LICENSE`
+  (Copyright (c) 2026 yuweihao17; Copyright (c) 2026 Sakura-Natsu)
+- Upstream: <https://github.com/magpie-community/plugins/tree/main/packages/codearts>
+  at commit `4e0cdabbbae17eaab9d62b2995f90033362b92b9`
+- Local copy: `vendor/codearts-auth/` (`index.mjs`, `opencode.mjs`,
+  `opencode2.mjs`, `README.md`, `LICENSE`, `NOTICE.md`)
+- Loaded directly by `src/codearts.js`; the MIT notice and permission text ship
+  in the built application through the same `vendor/**/*` rule.
+
+The package is **not published on npm** (both `registry.npmjs.org` and
+`registry.npmmirror.com` answer 404), so there is no tarball or npm integrity to
+archive. The copy is pinned to the upstream commit above, and every shipped file
+is recorded by its own SHA-256 in `vendor/codearts-auth/NOTICE.md`.
+
+Only the package's CodeArts factory is registered. Its second provider,
+OfficeAce (华为云 AgentArts / MaaS), is present in the file — including its hosts
+and endpoints — but never wired, so no OfficeAce account can be created or
+routed. The plugin is unofficial and not affiliated with Huawei; see the
+upstream README's disclaimer.
+
 ## Trademarks
 
 Lane is an independent project and is not affiliated with, endorsed by, or
-sponsored by Tencent, ByteDance, Alibaba, Anthropic, OpenAI, or any upstream
-provider.
+sponsored by Tencent, ByteDance, Alibaba, Huawei, Anthropic, OpenAI, or any
+upstream provider.
 All product names and logos remain the trademarks of their respective owners;
 the MIT license does not grant any right to use those marks.
 

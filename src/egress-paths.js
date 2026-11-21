@@ -60,6 +60,28 @@ export const KNOWN_PATHS = new Map([
   ["/api/v1/me/jobToken", "job token read"],
   ["/api/v1/userinfo", "account profile"],
   ["/api/v1/adapter/user/wallets", "QwenWork wallets (bundle only)"],
+  // ---- CodeArts (华为云码道) ----
+  ["/api/v2/chat/completions", "chat completion (always streamed upstream)"],
+  ["/v1/model/builtin", "model catalogue"],
+  ["/v1/ops/delivery", "daily claim campaign list"],
+  ["/v1/ops/claim", "daily claim"],
+  ["/v1/ops/confirm", "daily claim confirmation"],
+  ["/v1/ops/credit/overview", "credit batches: when they lapse"],
+  ["/snap-manager/v1/statistics/plugin", "credits usage"],
+  ["/snap-manager/v1/package/credit/page", "credit batches"],
+  ["/api/v1/gateway/config", "free-model list and gateway config"],
+  ["/api/v1/benefit/claim", "daily free-benefit claim"],
+  ["/api/v1/user/tokens/balance", "free token pool balance"],
+  ["/oauth/callback", "loopback callback for the browser sign-in"],
+  ["/v3.0/OS-USER/users/", "account phone number (prefix: the path carries the user id)"],
+  // OfficeAce, the package's second provider. Lane does not register it, so
+  // these are named by the bundle and never reached; they are listed so the
+  // audit describes what the file contains.
+  ["/v1/subscription", "OfficeAce plan buckets (bundle only)"],
+  ["/v1/subscription/bonus/claim", "OfficeAce daily bonus (bundle only)"],
+  ["/v1/model-token-rates", "OfficeAce billable model list (bundle only)"],
+  ["/v1/claw/client-permission-validate", "OfficeAce CLAW permission check (bundle only)"],
+  ["/v2/models", "OfficeAce MaaS model registry (bundle only)"],
   // ---- OpenAI-shaped loader surface ----
   ["/v1/chat/completions", "chat completion through the plugin loader"],
   ["/v1/models", "model list through the plugin loader"]

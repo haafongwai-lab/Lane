@@ -564,7 +564,7 @@ export function createControlCenter({
      * one joins the list. It becomes the route only when nothing else is.
      */
     async signIn(options = {}) {
-      const site = ["workbuddy-ai", "trae-cn", "trae-global", "qoder", "qoder-cn"].includes(options.site)
+      const site = ["workbuddy-ai", "trae-cn", "trae-global", "qoder", "qoder-cn", "codearts", "codearts-intl"].includes(options.site)
         ? options.site
         : "workbuddy";
       // One sign-in per build. A pending domestic sign-in used to swallow an

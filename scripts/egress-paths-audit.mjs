@@ -25,7 +25,8 @@ const BASELINE = path.join(ROOT, "docs/egress-paths-baseline.txt");
 const PLUGINS = [
   path.join(ROOT, "vendor/workbuddy-auth/index.mjs"),
   path.join(ROOT, "vendor/trae-auth/index.mjs"),
-  path.join(ROOT, "vendor/qoder-auth/index.mjs")
+  path.join(ROOT, "vendor/qoder-auth/index.mjs"),
+  path.join(ROOT, "vendor/codearts-auth/index.mjs")
 ];
 
 export function pluginPaths(files = PLUGINS) {

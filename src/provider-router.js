@@ -5,7 +5,8 @@ import { writeTextAtomic } from "./agents/store.js";
 import { WorkBuddyProvider } from "./workbuddy.js";
 import { TraeProvider } from "./trae.js";
 import { QoderProvider } from "./qoder.js";
-import { restrictModels } from "./model-gate.js";
+import { CodeArtsProvider } from "./codearts.js";
+import { restrictModels, PROVIDER_PREFIXES } from "./model-gate.js";
 
 /** The upstream a site belongs to. One provider can serve several sites. */
 export const SITE_PROVIDER = {
@@ -14,7 +15,9 @@ export const SITE_PROVIDER = {
   "trae-cn": "trae",
   "trae-global": "trae",
   qoder: "qoder",
-  "qoder-cn": "qoder"
+  "qoder-cn": "qoder",
+  codearts: "codearts",
+  "codearts-intl": "codearts"
 };
 
 export function providerOfSiteName(site) {
@@ -32,17 +35,19 @@ export function providerOfSiteName(site) {
  * WorkBuddy-only install behaves exactly as before.
  */
 export class ProviderRouter {
-  constructor({ env = process.env, workbuddy = null, trae = null, qoder = null } = {}) {
+  constructor({ env = process.env, workbuddy = null, trae = null, qoder = null, codearts = null } = {}) {
     this.env = env;
     this.providers = {
       workbuddy: workbuddy || new WorkBuddyProvider({ env }),
       trae: trae || new TraeProvider({ env }),
-      qoder: qoder || new QoderProvider({ env })
+      qoder: qoder || new QoderProvider({ env }),
+      codearts: codearts || new CodeArtsProvider({ env })
     };
     // Named handles kept for callers that already reach for one provider.
     this.workbuddy = this.providers.workbuddy;
     this.trae = this.providers.trae;
     this.qoder = this.providers.qoder;
+    this.codearts = this.providers.codearts;
     this.routeFile = path.join(dataDir(env), "provider-route.json");
     this.ready = false;
     this.route = null;
@@ -60,12 +65,13 @@ export class ProviderRouter {
   async init() {
     if (this.ready) return this;
     // A broken optional upstream must not take the primary one down: a
-    // truncated Trae or Qoder account file is that provider's problem, not a
-    // WorkBuddy outage.
+    // truncated Trae, Qoder or CodeArts account file is that provider's
+    // problem, not a WorkBuddy outage.
     await Promise.all([
       this.workbuddy.init(),
       this.trae.init().catch(() => null),
-      this.qoder.init().catch(() => null)
+      this.qoder.init().catch(() => null),
+      this.codearts.init().catch(() => null)
     ]);
     this.route = await this.readRoute();
     this.ready = true;
@@ -279,7 +285,7 @@ export class ProviderRouter {
     // allowlist entry read back through a provider that kept it). Strip it
     // first, or the prefix doubles into `trae:trae:…`.
     let name = String(id);
-    for (const known of ["workbuddy", "trae", "qoder"]) {
+    for (const known of PROVIDER_PREFIXES) {
       if (name.startsWith(`${known}:`)) {
         name = name.slice(known.length + 1);
         break;

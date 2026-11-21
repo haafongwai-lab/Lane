@@ -125,6 +125,95 @@ test("a token window is never part of the credit breakdown", () => {
   assert.ok(rows.every((row) => row.kind === "plan" || row.kind === "extra"));
 });
 
+/**
+ * CodeArts is the fourth upstream and names its buckets in Chinese. A name the
+ * credits rule did not know would leave a CodeArts account with no credits card
+ * at all — the card would read "—" beside a funded plan.
+ */
+function codeartsUsage() {
+  return {
+    plan: "CodeArts 体验版",
+    windows: [
+      {
+        name: "总积分",
+        used: 20,
+        amount: 200,
+        limit: 1000,
+        unit: "credits",
+        resetsAt: "2026-12-01T00:00:00.000Z",
+        runsOutAt: "2026-11-22T00:00:00.000Z",
+        runsOut: 50
+      },
+      { name: "基础积分包", used: 20, amount: 200, limit: 1000, unit: "credits", aside: true, resetsAt: "2026-12-01T00:00:00.000Z" },
+      { name: "按需积分包", used: 50, amount: 50, limit: 100, unit: "credits", aside: true, runsOutAt: "2026-11-22T00:00:00.000Z" },
+      { name: "赠送积分包", used: 10, amount: 10, limit: 100, unit: "credits", aside: true, runsOutAt: "2026-11-28T00:00:00.000Z" },
+      {
+        name: "免费额度",
+        used: 5,
+        amount: 5_000_000,
+        limit: 100_000_000,
+        unit: "tokens",
+        aside: true,
+        models: ["deepseek-v4.1-flash"]
+      }
+    ]
+  };
+}
+
+test("CodeArts' Chinese window names are recognised", () => {
+  const view = creditWindowOf(codeartsUsage());
+  assert.equal(view.name, "总积分", "the account's own total is the headline");
+  assert.equal(view.limit, 1000);
+  assert.equal(view.runsOutAt, "2026-11-22T00:00:00.000Z");
+  // The free daily pool is tokens, not credits: it must not become the card.
+  assert.equal(isTokenWindow(codeartsUsage().windows[4]), true);
+});
+
+test("CodeArts' buckets are listed apart, each with its own lapse date", () => {
+  const rows = creditBreakdown(codeartsUsage());
+  assert.equal(rows.length, 3, "the plan and both extra pools");
+  // Each bucket keeps the vendor's own name: "基础积分包" is the plan's grant,
+  // not a reward, and calling it 赠送积分 would misdescribe where it came from.
+  assert.deepEqual(rows.map((row) => row.label), ["基础积分包", "按需积分包", "赠送积分包"]);
+  assert.equal(rows[0].kind, "plan");
+  assert.equal(rows[0].resetsAt, "2026-12-01T00:00:00.000Z", "the plan renews, it does not lapse");
+  assert.equal(rows[0].lapsesAt, "");
+  assert.equal(rows[1].lapsesAt, "2026-11-22T00:00:00.000Z");
+  assert.equal(rows[1].first, true, "the on-demand pool lapses first");
+  assert.equal(rows[2].lapsesAt, "2026-11-28T00:00:00.000Z");
+});
+
+test("a CodeArts build without the total sums the plan and both pools", () => {
+  const data = codeartsUsage();
+  data.windows = data.windows.filter((window) => window.name !== "总积分");
+  const view = creditWindowOf(data);
+  assert.equal(view.name, "Total credits", "a derived total, in Lane's own words");
+  // 200 + 50 + 10 used of 1000 + 100 + 100.
+  assert.equal(view.amount, 260);
+  assert.equal(view.limit, 1200);
+  assert.equal(view.runsOutAt, "2026-11-22T00:00:00.000Z");
+});
+
+test("the gateway and the renderer read the same credit rule", async () => {
+  // The renderer cannot import from src/, so the rule is written twice. These
+  // two must answer the same thing for the same input, or the account chip and
+  // the usage card would disagree about the balance.
+  const gateway = await import("../src/credit-window.js");
+  for (const sample of [usage(), codeartsUsage(), { windows: [{ name: "Credits", amount: 1, limit: 10 }] }]) {
+    const renderer = creditWindowOf(sample);
+    const server = gateway.creditWindowOf(sample);
+    assert.equal(renderer?.name, server?.name, "same window chosen");
+    assert.equal(renderer?.limit, server?.limit, "same limit");
+    assert.equal(renderer?.amount, server?.amount, "same used amount");
+    assert.equal(renderer?.runsOutAt, server?.runsOutAt, "same lapse date");
+    assert.equal(renderer?.runsOut, server?.runsOut, "same lapsed amount");
+  }
+  assert.ok(gateway.CREDIT_WINDOW_NAMES.total.includes("总积分"));
+  assert.ok(gateway.CREDIT_WINDOW_NAMES.plan.includes("基础积分包"));
+  assert.ok(gateway.CREDIT_WINDOW_NAMES.extra.includes("按需积分包"));
+  assert.ok(gateway.CREDIT_WINDOW_NAMES.extra.includes("赠送积分包"));
+});
+
 test("the free-model card is gone from the page and the renderer", () => {
   const html = fs.readFileSync(path.join(ROOT, "desktop/index.html"), "utf8");
   const app = rendererSource();

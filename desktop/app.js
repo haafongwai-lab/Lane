@@ -158,8 +158,10 @@ function render() {
   $("#provider-logo").src = upstreamIcon(shownMark);
   // Qoder ships a rounded-square tile; clipping it into the circular slot
   // the other upstreams use would cut its corners off, so the node swaps to
-  // the same rounded-square box for that provider.
-  $("#provider-logo").parentElement?.classList.toggle("tile", shownMark?.provider === "qoder");
+  // the same rounded-square box for that provider. CodeArts' mark is Huawei's
+  // flat logo on a transparent square, which wants the same square slot.
+  $("#provider-logo").parentElement?.classList.toggle("tile",
+    shownMark?.provider === "qoder" || shownMark?.provider === "codearts");
   $("#account-plan").textContent = view?.domain || state.snapshot.domain || upstreamName;
   renderAccountIdentity();
   $("#health-domain").textContent = state.snapshot.domain || upstreamName;

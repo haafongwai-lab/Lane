@@ -67,12 +67,12 @@ export function renderAccounts() {
     const tags = [
       account.enterpriseId ? '<em class="tag-soft">企业</em>' : "",
       account.site === "workbuddy-ai" ? '<em class="tag-soft">海外</em>' : "",
-      (account.provider === "trae" || account.provider === "qoder") ? `<em class="tag-soft">${upstreamLabel(account)}</em>` : "",
+      (account.provider === "trae" || account.provider === "qoder" || account.provider === "codearts") ? `<em class="tag-soft">${upstreamLabel(account)}</em>` : "",
       routable ? "" : '<em class="tag-soft">不供模型</em>'
     ].filter(Boolean).join("");
     return `
     <div class="account-row" data-id="${esc(account.id)}">
-      <div class="account-avatar${account.provider === "qoder" ? " tile" : ""}"><img src="${upstreamIcon(account)}" alt=""></div>
+      <div class="account-avatar${account.provider === "qoder" || account.provider === "codearts" ? " tile" : ""}"><img src="${upstreamIcon(account)}" alt=""></div>
       <div class="account-main">
         <div class="account-title"><b>${esc(shownName(account))}</b>${tags}</div>
         <div class="account-meta">
@@ -232,7 +232,7 @@ async function accountAction(action, id, options = {}) {
 }
 
 async function signIn(site = "workbuddy") {
-  const siteNames = { "workbuddy": "WorkBuddy", "workbuddy-ai": "WorkBuddy AI", "trae-cn": "Trae CN", "trae-global": "Trae Global", "qoder": "Qoder", "qoder-cn": "Qoder CN" };
+  const siteNames = { "workbuddy": "WorkBuddy", "workbuddy-ai": "WorkBuddy AI", "trae-cn": "Trae CN", "trae-global": "Trae Global", "qoder": "Qoder", "qoder-cn": "Qoder CN", "codearts": "CodeArts", "codearts-intl": "CodeArts 国际站" };
   try {
     const result = await window.lane.signIn({ site });
     if (result.url) await window.lane.openURL(result.url);

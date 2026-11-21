@@ -10,6 +10,9 @@ function pluginBadge(plugin, check) {
   // A failed check is a result too: reporting nothing left the user staring
   // at an unchanged row after pressing 检查更新.
   if (check?.error) return '<span class="plugin-badge error">检查失败</span>';
+  // A package the registry does not carry has no release to compare with.
+  // Saying "已是最新" would claim a check that never happened.
+  if (check?.unpublished) return '<span class="plugin-badge">源码内置</span>';
   if (check?.updateAvailable) return '<span class="plugin-badge warn">可更新 v' + esc(check.latestVersion) + '</span>';
   if (check && check.latestVersion && !check.updateAvailable) return '<span class="plugin-badge good">已是最新</span>';
   if (plugin.installed) return '<span class="plugin-badge">已安装</span>';
@@ -141,12 +144,17 @@ $("#plugin-list").addEventListener("click", async (event) => {
       // so a fully failed check cannot pass for a quiet success.
       const failed = rows.filter((row) => row.error);
       const behind = rows.filter((row) => row.updateAvailable);
+      const unpublished = rows.filter((row) => row.unpublished);
       if (failed.length === rows.length) {
         toast(`检查更新失败：${failed[0].error}`, true);
       } else if (failed.length) {
         toast(`${rows.length - failed.length} 个插件已查询，${failed.length} 个失败`, true);
       } else if (behind.length) {
         toast(`${behind.length} 个插件有新版本`);
+      } else if (unpublished.length) {
+        // Naming them keeps "全部已是最新版本" from reading as a claim about a
+        // package that was never checked.
+        toast(`${rows.length - unpublished.length} 个插件已是最新版本，${unpublished.length} 个源码内置、不在 npm`);
       } else {
         toast("全部已是最新版本");
       }

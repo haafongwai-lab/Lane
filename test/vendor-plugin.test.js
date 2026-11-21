@@ -119,6 +119,55 @@ test("the Qoder copy exports the two factories Lane registers", async () => {
   assert.doesNotMatch(qoder, /QwenWorkAuthPlugin|QwenWorkEnterpriseAuthPlugin/);
 });
 
+test("the CodeArts copy is traceable to its upstream commit", () => {
+  // This package is not on npm, so there is no tarball to archive and no
+  // integrity to pin: NOTICE.md carries the upstream commit and a per-file
+  // SHA-256 instead, and this holds the two together.
+  const vendor = path.join(ROOT, "vendor/codearts-auth");
+  const notice = read(path.join(vendor, "NOTICE.md"));
+  assert.match(notice, /0\.3\.22/);
+  assert.match(notice, /4e0cdabbbae17eaab9d62b2995f90033362b92b9/);
+  assert.match(notice, /not published on npm/);
+  assert.match(notice, /Local modifications/);
+  assert.match(notice, /None\./);
+  for (const name of ["index.mjs", "opencode.mjs", "opencode2.mjs", "README.md", "LICENSE"]) {
+    const sha = sha256(fs.readFileSync(path.join(vendor, name)));
+    assert.ok(notice.includes(sha), `${name}'s SHA-256 is recorded in NOTICE.md`);
+  }
+  const pkg = JSON.parse(read(path.join(vendor, "package.json")));
+  assert.equal(pkg.version, "0.3.22");
+  assert.equal(pkg.license, "MIT");
+  // The CodeArts package carries its own authors' MIT text, not the
+  // magpie-community notice the other three copies ship.
+  const license = read(path.join(vendor, "LICENSE"));
+  assert.match(license, /MIT License/);
+  assert.match(license, /Copyright \(c\) 2026 yuweihao17/);
+  assert.match(license, /Permission is hereby granted/);
+  assert.match(notice, /yuweihao17/);
+  // The consolidated notice names it, and the app ships vendor/**.
+  assert.match(read(path.join(ROOT, "THIRD_PARTY_NOTICES.md")), /opencode-codearts-auth/);
+});
+
+test("the CodeArts copy exports the factory Lane registers, and only that one", async () => {
+  const mod = await import(pathToFileURL(path.join(ROOT, "vendor/codearts-auth/index.mjs")).href);
+  for (const name of ["CodeArtsAuthPlugin", "OfficeAceAuthPlugin"]) {
+    assert.equal(typeof mod[name], "function", name);
+  }
+  // OfficeAce is the bundle's second provider. Lane's router, sites and store
+  // know nothing about it, so registering it would create accounts nothing
+  // could route.
+  const source = read(path.join(ROOT, "src/codearts.js"));
+  assert.doesNotMatch(source, /OfficeAceAuthPlugin/);
+  assert.match(source, /CodeArtsAuthPlugin/);
+});
+
+test("Lane loads the CodeArts copy by path, not from node_modules", () => {
+  const source = read(path.join(ROOT, "src/codearts.js"));
+  assert.match(source, /pluginEntryUrl\("codearts-auth", this\.env\)/);
+  assert.doesNotMatch(source, /node_modules/);
+  assert.doesNotMatch(source, /@magpie-community\/opencode-codearts-auth/);
+});
+
 test("Lane loads the Qoder copy by path, not from node_modules", () => {
   const qoder = read(path.join(ROOT, "src/qoder.js"));
   assert.match(qoder, /pluginEntryUrl\("qoder-auth", this\.env\)/);
@@ -170,6 +219,9 @@ test("MIT notice and provenance travel with the copy", () => {
   assert.match(read(path.join(TRAE_VENDOR, "LICENSE")), /MIT License/);
   assert.match(read(path.join(TRAE_VENDOR, "NOTICE.md")), /Local modifications/);
   assert.ok(read(path.join(ORIGINALS, "README.md")).includes(TRAE_INTEGRITY.slice(0, 24)));
+  // CodeArts has no npm integrity to archive; its NOTICE carries the commit.
+  assert.match(read(path.join(ROOT, "vendor/codearts-auth/LICENSE")), /MIT License/);
+  assert.match(read(path.join(ROOT, "vendor/codearts-auth/NOTICE.md")), /Local modifications/);
   assert.match(read(path.join(ROOT, "THIRD_PARTY_NOTICES.md")), /vendored/);
   assert.match(read(path.join(ROOT, "README.md")), /vendored copy/);
   assert.match(read(path.join(ROOT, "LICENSE")), /MIT License/);

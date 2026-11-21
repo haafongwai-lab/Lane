@@ -6,7 +6,9 @@ Lane is a small, Windows-local desktop gateway for multiple upstreams and four a
   international build (www.workbuddy.ai), signed in side by side; Trae CN
   (trae.cn) and Trae Global (trae.ai) as a second upstream via the community
   Trae auth plugin; Qoder (qoder.com) and Qoder CN (qoder.cn) as a third
-  upstream via the community Qoder auth plugin
+  upstream via the community Qoder auth plugin; Huawei Cloud CodeArts (码道) as
+  a fourth, with its mainland and international stations, via the community
+  CodeArts auth plugin
 - Agents: Claude Desktop, Codex, ZCode and VS Code Chat (local)
 
 It is intentionally independent from magpie. It does not read magpie's data
@@ -21,6 +23,13 @@ Qoder support covers the two Qoder sites (qoder.com and qoder.cn) through the
 same community plugin family. Qoder CN's enterprise VPC and dedicated-domain
 sign-in methods are present in the plugin but not exposed by Lane yet, and
 QwenWork is not wired at all.
+
+CodeArts support covers Huawei Cloud's mainland station and its international
+one (ap-southeast-1). The plugin's other provider, OfficeAce (华为云 AgentArts),
+is not wired: its models, credits and check-in are out of scope, exactly as
+QwenWork is for the Qoder bundle. The package is also not published on npm, so
+the plugin updater reports it as 源码内置 and never claims a version check it
+cannot make.
 
 ## What is implemented
 
@@ -38,6 +47,9 @@ QwenWork is not wired at all.
   through the vendored Trae community plugin
 - Qoder / Qoder CN sign-in, model discovery, token refresh, chat and the
   daily check-in through the vendored Qoder community plugin
+- CodeArts (mainland and international) sign-in, model discovery, credential
+  refresh, chat and the daily 每日领取 through the vendored CodeArts community
+  plugin
 - Reversible Claude Desktop, Codex, ZCode and VS Code Chat wiring
 
 The desktop app keeps the scope intentionally small. It does not implement a
@@ -367,21 +379,35 @@ daily check-in and request handling live in that file; Lane imports it
 directly by path from `src/qoder.js`. Only the package's two Qoder factories
 are registered — its QwenWork and QwenWork-enterprise sites are not wired.
 
-All three copies are byte-identical to their published packages, so a fresh
-clone builds and runs without the npm registry. Their original tarballs and
-integrity records are archived in `vendor/originals/`, the upstream MIT
+The CodeArts adapter uses a vendored copy of
+`@magpie-community/opencode-codearts-auth` `0.3.22` (MIT, © yuweihao17 and
+Sakura-Natsu — the package carries its own authors' MIT text rather than the
+magpie-community notice), kept at
+`vendor/codearts-auth/`. CodeArts-specific sign-in (Huawei Cloud OAuth with
+PKCE + DPoP), model discovery, credit usage, the daily 每日领取 and
+SDK-HMAC-SHA256 request signing live in that file; Lane imports it directly by
+path from `src/codearts.js`. Only the package's CodeArts factory is
+registered — its second provider, OfficeAce (华为云 AgentArts), is not wired.
+
+All four copies are byte-identical to their upstream sources, so a fresh clone
+builds and runs without the npm registry. The three published ones have their
+original tarballs and integrity records archived in `vendor/originals/`;
+CodeArts is not published on npm, so its copy is pinned to the upstream commit
+and per-file SHA-256s in `vendor/codearts-auth/NOTICE.md`. The upstream MIT
 licenses are at `vendor/*/LICENSE`, and any local changes are recorded in
 `vendor/*/NOTICE.md`. See `THIRD_PARTY_NOTICES.md` for the consolidated notice.
 
 ### Plugin updates
 
-The desktop app's **插件** page lists both plugins with their installed
-version, license and SHA-256. Checking for updates reads the npm registry only
-when asked; an update is downloaded from `registry.npmjs.org`, verified against
-the release's SHA-512 integrity, and unpacked into
+The desktop app's **插件** page lists every plugin with its installed version,
+license and SHA-256. Checking for updates reads the npm registry only when
+asked; an update is downloaded from `registry.npmjs.org`, verified against the
+release's SHA-512 integrity, and unpacked into
 `%LOCALAPPDATA%\lane\plugins\<key>\`. The vendored copy remains the fallback,
 so an unreadable or failed update falls back instead of leaving Lane without a
-plugin.
+plugin. A package the registry does not carry (CodeArts) is reported as
+**源码内置** rather than checked, so the page never claims a comparison it
+could not make.
 
 Before anything is replaced, the page shows the hosts and paths the new
 version names that the installed copy did not. Installing keeps the previous

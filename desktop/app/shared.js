@@ -164,7 +164,7 @@ export function agentIcon(agent) {
   return AGENT_ICONS[agent] || "";
 }
 
-// Three upstreams now, each with its own sites. The label and the mark live
+// Four upstreams now, each with its own sites. The label and the mark live
 // here so every card, row and picker names and draws the same account the
 // same way, instead of each call site repeating a two-way branch.
 const UPSTREAM_LABELS = {
@@ -173,7 +173,9 @@ const UPSTREAM_LABELS = {
   "trae-cn": "Trae CN",
   "trae-global": "Trae Global",
   qoder: "Qoder",
-  "qoder-cn": "Qoder CN"
+  "qoder-cn": "Qoder CN",
+  codearts: "CodeArts",
+  "codearts-intl": "CodeArts 国际站"
 };
 export function upstreamLabel(account) {
   const site = String(account?.site || "");
@@ -181,11 +183,13 @@ export function upstreamLabel(account) {
   const provider = String(account?.provider || "");
   if (provider === "trae") return "Trae";
   if (provider === "qoder") return "Qoder";
+  if (provider === "codearts") return "CodeArts";
   return "WorkBuddy";
 }
 export function upstreamIcon(account) {
   const provider = String(account?.provider || "");
   if (provider === "trae") return "assets/trae-official-256.png";
   if (provider === "qoder") return "assets/qoder-official-256.png";
+  if (provider === "codearts") return "assets/codearts-official.svg";
   return "assets/workbuddy-official.svg";
 }

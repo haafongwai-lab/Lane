@@ -22,6 +22,11 @@ import { crossProcessLock } from "./accounts.js";
  */
 
 const FILE = "models.json";
+// The providers whose ids are namespaced. One list, because the allowlist, the
+// router's id builder and the migration of old entries must agree on it: two
+// copies drift, and a provider missing from one of them either stacks its
+// prefix or serves a model nobody added.
+export const PROVIDER_PREFIXES = ["workbuddy", "trae", "qoder", "codearts"];
 // Last successfully parsed selection per data directory. A transient read or
 // parse failure (an antivirus rename, a half-written hand edit) must not
 // silently disable every model until the next successful write.
@@ -37,7 +42,7 @@ function providerOf(model) {
 // "enabled" while every request for it was refused.
 function bareOf(id) {
   const name = String(id);
-  for (const known of ["workbuddy", "trae", "qoder"]) {
+  for (const known of PROVIDER_PREFIXES) {
     if (name.startsWith(`${known}:`)) return name.slice(known.length + 1);
   }
   return name;
@@ -129,7 +134,7 @@ export function normaliseIds(ids = []) {
     const name = String(raw || "");
     if (!name) continue;
     // A stacked prefix names nothing; drop it instead of guessing.
-    if (/^(workbuddy|trae|qoder):(workbuddy|trae|qoder):/.test(name)) continue;
+    if (new RegExp(`^(${PROVIDER_PREFIXES.join("|")}):(${PROVIDER_PREFIXES.join("|")}):`).test(name)) continue;
     if (seen.has(name)) continue;
     seen.add(name);
     out.push(name);

@@ -66,6 +66,17 @@ export const PLUGINS = {
     packageName: "@magpie-community/opencode-qoder-auth",
     builtin: "qoder-auth",
     description: "Qoder 国际版 / 国内版的登录、模型与请求适配"
+  },
+  "codearts-auth": {
+    title: "CodeArts Auth",
+    packageName: "@magpie-community/opencode-codearts-auth",
+    builtin: "codearts-auth",
+    description: "华为云码道（CodeArts）的登录、模型与请求适配",
+    // The package lives in the upstream repository but is not on npm (both
+    // registries answer 404), so there is no release to check for and no
+    // tarball to verify. The vendored copy is the only source; saying so is
+    // better than a row that reports "检查失败" every time it is asked.
+    published: false
   }
 };
 
@@ -152,6 +163,9 @@ export async function pluginInfo(key, env = process.env) {
     license: pkg?.license || "",
     sha,
     path: installed ? external : "内置",
+    // A package the registry does not carry has no release to compare with:
+    // the page says so instead of reporting a failed check on every press.
+    published: spec.published !== false,
     // Even a first external install can be rolled back: removing it returns
     // the provider to the built-in copy that shipped with Lane.
     canRollback: installed || (await exists(backupDir(key, env)))
@@ -243,6 +257,11 @@ function reasonOf(error) {
 export async function latestInfo(key, env = process.env) {
   const spec = PLUGINS[key];
   if (!spec) throw new Error(`unknown plugin: ${key}`);
+  // A package the registry never carried cannot have a "latest": asking would
+  // be a guaranteed 404 reported as a failed check on every press.
+  if (spec.published === false) {
+    return { version: "", tarball: "", integrity: "", publishedAt: "", unpublished: true };
+  }
   const cacheKey = `${dataDir(env)}:${key}`;
   const hit = metaCache.get(cacheKey);
   if (hit && Date.now() - hit.at < META_TTL_MS) return hit.value;
@@ -271,6 +290,9 @@ export async function checkUpdates(env = process.env) {
         latestVersion: latest.version,
         updateAvailable: Boolean(latest.version && latest.version !== local.version),
         integrity: latest.integrity,
+        // Not on the registry: the row says "源码内置" rather than "已是最新",
+        // which would claim a check that never happened.
+        unpublished: latest.unpublished === true,
         error: ""
       });
     } catch (error) {

@@ -34,8 +34,15 @@
 /trae/gtm/tob/api/v1/config/get_personal_core_data
 /trae/gtm/tob/api/v1/config/get_personal_quota
 /trae/gtm/tob/api/v1/config/get_user_model_usage
+/v1/claw/client-permission-validate
+/v1/model-token-rates
+/v1/ops/delivery
+/v1/subscription
+/v1/subscription/bonus/claim
 /v2/billing/meter/checkin-activity-status
 /v2/billing/meter/daily-checkin
+/v2/chat/completions
+/v2/models
 /v2/plugin/accounts
 /v2/plugin/auth/state
 /v2/plugin/auth/token

@@ -55,6 +55,32 @@ export const ALLOW_HOSTS = new Map([
   // config from: per-seat figures in yuan (CN) and dollars (SG/US).
   ["console.enterprise.trae.cn", "enterprise console: personal quota, model usage, core data (CN)"],
   ["console.enterprise.trae.ai", "enterprise console: personal quota, model usage, core data (SG/US)"],
+  // ---- CodeArts (华为云码道) ----
+  // The API hosts a credential is signed for, per station. The mainland one
+  // serves chat, the model list, credit batches and the daily claim; the
+  // international station (ap-southeast-1) answers the same snap-access paths
+  // but has no opengw at all.
+  ["snap-access.cn-north-4.myhuaweicloud.com", "chat, model list, credits and daily claim (mainland)"],
+  ["snap-access.ap-southeast-1.myhuaweicloud.com", "chat, model list and token plan (international)"],
+  ["opengw.developer.huaweicloud.com", "free-model gateway config, benefit claim and free token balance"],
+  // Sign-in: Huawei Cloud's consent/login pages and the STS token exchange.
+  ["codearts.huaweicloud.com", "CodeArts portal: authorize page and sign-in result (mainland)"],
+  ["codearts.ap-southeast-1.huaweicloud.com", "CodeArts portal: authorize page and sign-in result (international)"],
+  ["auth.huaweicloud.com", "Huawei Cloud international login page"],
+  ["console-intl.huaweicloud.com", "Huawei Cloud console the international portal opens"],
+  ["sts.cn-north-4.myhuaweicloud.com", "STS token exchange and refresh (PKCE + DPoP)"],
+  // IAM is read once per account, for the phone number the card is named by.
+  // It is deliberately not one of the hosts a forwarded request may be signed
+  // for (the plugin's own SIGNED_HOSTS), so listing it here records the one
+  // URL the plugin reads itself rather than widening what a chat can reach.
+  ["iam.cn-north-4.myhuaweicloud.com", "account phone number, read once for the card's name"],
+  // OfficeAce (华为云 AgentArts / MaaS) is the package's second provider. Lane
+  // does not register it (src/codearts.js wires CodeArts only), so these hosts
+  // are named by the bundle but never reached — the same honesty as QwenWork's
+  // hosts above.
+  ["agentarts.cn-southwest-2.myhuaweicloud.com", "OfficeAce CLAW permission check (present in the bundle, not wired)"],
+  ["officeace.cn-southwest-2.huaweicloud-agentarts.com", "OfficeAce subscription, rates and bonus claim (not wired)"],
+  ["api.modelarts-maas.com", "OfficeAce MaaS model catalogue and chat (not wired)"],
   // ---- Trae sign-in callback ----
   ["127.0.0.1", "loopback callback for the browser sign-in"],
   ["localhost", "loopback callback for the browser sign-in"]
@@ -84,7 +110,15 @@ export const VENDOR_FAMILIES = [
   "workbuddy.cn",
   "workbuddy.ai",
   "tencent.com",
-  "tencentcloudapi.com"
+  "tencentcloudapi.com",
+  // Huawei Cloud. A CodeArts credential is signed for one station's hosts by
+  // name (above), and the family is what keeps a station whose host the vendor
+  // moves — or a regional endpoint built from a sign-in answer — from reading
+  // as a third party. It is Huawei's own cloud, not an unrelated collector.
+  "myhuaweicloud.com",
+  "huaweicloud.com",
+  "huaweicloud-agentarts.com",
+  "modelarts-maas.com"
 ];
 
 /** True when `host` equals, or is a subdomain of, one of `families`. */

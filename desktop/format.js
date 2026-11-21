@@ -29,10 +29,22 @@
  * never a credit window: shown as credits it read "176,000,000 /
  * 200,000,000" with "积分" beside it.
  *
+ * CodeArts names its buckets in Chinese — 总积分, 基础积分包, 按需积分包,
+ * 赠送积分包 — so the same rule has to know both spellings, or a CodeArts
+ * account would show no credits card at all.
+ *
  * The same rule is in `src/credit-window.js` for the gateway's Free-plan
  * card — repeated here for the same reason as `kindFromText` below: the
  * renderer cannot import from `src/`.
  */
+
+// One rule, several spellings: the total, the plan's grant, and the pools
+// that lapse on their own dates.
+const CREDIT_NAMES = {
+  total: ["Total credits", "总积分"],
+  plan: ["Credits", "基础积分包"],
+  extra: ["Extra credits", "Add-on credits", "Shared credits", "Dedicated credits", "按需积分包", "赠送积分包"]
+};
 
 /** A window that counts tokens for one model, not credits for the account. */
 export function isTokenWindow(window) {
@@ -51,21 +63,25 @@ export function tokenWindowsOf(usage) {
 
 export function creditWindowOf(usage) {
   const windows = Array.isArray(usage?.windows) ? usage.windows : [];
-  const byName = (name) => windows.find((item) => item.name === name && !isTokenWindow(item));
-  const total = byName("Total credits");
+  const credit = windows.filter((item) => !isTokenWindow(item));
+  const firstOf = (names) => credit.find((item) => names.includes(item?.name));
+  const allOf = (names) => credit.filter((item) => names.includes(item?.name));
+  const total = firstOf(CREDIT_NAMES.total);
   if (total) return total;
-  const plan = byName("Credits");
-  const extra = byName("Extra credits");
-  if (plan && extra && Number(extra.limit) > 0) {
-    const used = (Number(plan.amount) || 0) + (Number(extra.amount) || 0);
-    const limit = (Number(plan.limit) || 0) + (Number(extra.limit) || 0);
+  const plan = firstOf(CREDIT_NAMES.plan);
+  // Every pool that lapses on its own date: WorkBuddy and Qoder report one,
+  // CodeArts reports two (按需, 赠送), and both are spendable credit held.
+  const extras = allOf(CREDIT_NAMES.extra).filter((item) => Number(item.limit) > 0);
+  if (plan && extras.length) {
+    const used = (Number(plan.amount) || 0) + extras.reduce((sum, item) => sum + (Number(item.amount) || 0), 0);
+    const limit = (Number(plan.limit) || 0) + extras.reduce((sum, item) => sum + (Number(item.limit) || 0), 0);
     if (limit > 0) {
       // The same merge as 0.2.24's totalOf: the plan's reset date, and the
-      // earlier of the two "runs out" dates (both of them when they agree).
+      // earliest of the "runs out" dates (all of them when they agree).
       const at = (item) => (item.runsOutAt ? Date.parse(item.runsOutAt) : 0);
-      const a = at(plan);
-      const b = at(extra);
-      const soon = a > 0 && (!(b > 0) || a <= b) ? plan : b > 0 ? extra : null;
+      const dated = [plan, ...extras].filter((item) => at(item) > 0);
+      const soon = dated.length ? dated.reduce((a, b) => (at(a) <= at(b) ? a : b)) : null;
+      const earliest = soon ? at(soon) : 0;
       return {
         name: "Total credits",
         used: (100 * used) / limit,
@@ -76,7 +92,9 @@ export function creditWindowOf(usage) {
         ...(plan.span ? { span: plan.span } : {}),
         ...(soon ? {
           runsOutAt: soon.runsOutAt,
-          runsOut: (Number(soon.runsOut) || 0) + (a > 0 && a === b ? Number(extra.runsOut) || 0 : 0)
+          runsOut: [plan, ...extras]
+            .filter((item) => at(item) === earliest)
+            .reduce((sum, item) => sum + (Number(item.runsOut) || 0), 0)
         } : {})
       };
     }
@@ -86,7 +104,7 @@ export function creditWindowOf(usage) {
   const dollar = windows.find((item) => item?.unit === "usd" || item?.name === "Dollar Usage");
   if (dollar) return dollar;
   // A balance with no cycle limit: real credits, just not a meter.
-  const prepaid = byName("Prepaid credits");
+  const prepaid = credit.find((item) => item?.name === "Prepaid credits");
   if (prepaid && Number(prepaid.balance) > 0) return prepaid;
   return null;
 }
@@ -103,6 +121,9 @@ export function creditWindowOf(usage) {
  *              "Add-on credits" purchased/reward credits
  *              "Shared credits" an organisation's pool
  *              "Dedicated credits" a dedicated resource pack
+ *   CodeArts   "基础积分包"      the plan's monthly grant
+ *              "按需积分包"      on-demand credits, lapsing on their own day
+ *              "赠送积分包"      bonus credits, likewise
  *
  * The card lists them in the order they lapse and marks the one going first:
  * showing a single total hides the fact that part of the balance is about to
@@ -114,39 +135,44 @@ export function creditWindowOf(usage) {
  */
 export function creditBreakdown(usage) {
   const windows = Array.isArray(usage?.windows) ? usage.windows : [];
-  const find = (name) => windows.find((item) => item.name === name && !isTokenWindow(item));
   const rows = [];
   // `plan` renews with the cycle; `extra` lapses on its own date. The plan
-  // row is the one the upstream's own reset date belongs to.
-  for (const [name, label, kind] of [
-    ["Credits", "赠送积分", "plan"],
-    ["Extra credits", "签到与额外积分", "extra"],
-    ["Add-on credits", "签到与额外积分", "extra"],
-    ["Shared credits", "组织共享积分", "extra"],
-    ["Dedicated credits", "专用资源包", "extra"]
+  // row is the one the upstream's own reset date belongs to. A build can
+  // report more than one extra pool (CodeArts reports two), and each is its
+  // own row: they lapse on their own days, and the vendor's own name for a
+  // bucket is clearer than a shared label.
+  for (const [names, label, kind] of [
+    [["Credits"], "赠送积分", "plan"],
+    [["基础积分包"], "基础积分包", "plan"],
+    [["Extra credits", "Add-on credits"], "签到与额外积分", "extra"],
+    [["Shared credits"], "组织共享积分", "extra"],
+    [["Dedicated credits"], "专用资源包", "extra"],
+    [["按需积分包"], "按需积分包", "extra"],
+    [["赠送积分包"], "赠送积分包", "extra"]
   ]) {
-    const window = find(name);
-    const limit = Number(window?.limit) || 0;
-    if (!window || !(limit > 0)) continue;
-    const used = Number.isFinite(Number(window.amount))
-      ? Number(window.amount)
-      : (Number(window.used) || 0) / 100 * limit;
-    rows.push({
-      label,
-      kind,
-      used,
-      limit,
-      left: Math.max(0, limit - used),
-      // Two dates, never merged into one. A plan window's `resetsAt` is when
-      // the allowance comes BACK, not when it is lost — printing it as an
-      // expiry told the user their monthly grant disappears on the day it is
-      // renewed. `lapsesAt` is a real expiry and only `runsOutAt` says that.
-      lapsesAt: window.runsOutAt || "",
-      resetsAt: kind === "plan" ? window.resetsAt || "" : "",
-      // The order the upstream spends them in: whichever ends Soonest —
-      // a lapse, or a renewal that replaces the pool.
-      orderAt: window.runsOutAt || window.resetsAt || ""
-    });
+    for (const window of windows.filter((item) => names.includes(item?.name) && !isTokenWindow(item))) {
+      const limit = Number(window?.limit) || 0;
+      if (!(limit > 0)) continue;
+      const used = Number.isFinite(Number(window.amount))
+        ? Number(window.amount)
+        : (Number(window.used) || 0) / 100 * limit;
+      rows.push({
+        label,
+        kind,
+        used,
+        limit,
+        left: Math.max(0, limit - used),
+        // Two dates, never merged into one. A plan window's `resetsAt` is when
+        // the allowance comes BACK, not when it is lost — printing it as an
+        // expiry told the user their monthly grant disappears on the day it is
+        // renewed. `lapsesAt` is a real expiry and only `runsOutAt` says that.
+        lapsesAt: window.runsOutAt || "",
+        resetsAt: kind === "plan" ? window.resetsAt || "" : "",
+        // The order the upstream spends them in: whichever ends Soonest —
+        // a lapse, or a renewal that replaces the pool.
+        orderAt: window.runsOutAt || window.resetsAt || ""
+      });
+    }
   }
   if (rows.length < 2) return [];
   // The row whose date comes first is the one being spent first.

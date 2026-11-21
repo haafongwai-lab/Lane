@@ -1,6 +1,7 @@
 # 上游插件问题草稿(待提交)
 
-Lane 的三个 vendored 插件来自 <https://github.com/magpie-community/plugins>。
+Lane 的 vendored 插件来自 <https://github.com/magpie-community/plugins>
+(WorkBuddy、Trae、Qoder 三个在 npm 上发布;CodeArts 只在该仓库里,尚未发布)。
 下面两个问题是在 Lane 侧审查时发现的,无法在 Lane 仓库内修复(vendored 副本
 受完整性校验锁定,改动会破坏来源链),需要在上游修。每份草稿可直接作为 issue
 正文提交;提交前请按上游最新代码核对行号是否漂移。

@@ -1,0 +1,25 @@
+{
+  "name": "@lane/codearts-auth",
+  "version": "0.3.22",
+  "description": "Vendored copy of @magpie-community/opencode-codearts-auth 0.3.22 (MIT) for Huawei Cloud CodeArts (码道)",
+  "type": "module",
+  "main": "./opencode.mjs",
+  "exports": "./index.mjs",
+  "files": [
+    "index.mjs",
+    "opencode.mjs",
+    "opencode2.mjs",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "magpie",
+    "codearts",
+    "officeace",
+    "huaweicloud",
+    "oauth"
+  ],
+  "license": "MIT"
+}
