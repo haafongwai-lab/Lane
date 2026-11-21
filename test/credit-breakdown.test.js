@@ -80,7 +80,7 @@ test("Qoder's window names are recognised", () => {
 test("an exhausted pool is not marked as the one being consumed", () => {
   const rows = creditBreakdown(usage());
   // The plan grant is fully used, so only the extra credits can still be
-  // charged. Its reset/lapse dates do not make the empty pool "先消耗".
+  // charged. Its reset/lapse dates do not make the empty pool "当前消耗".
   assert.equal(rows[0].left, 0);
   assert.equal(rows[0].first, undefined);
   assert.equal(rows[1].first, true);
@@ -200,7 +200,7 @@ test("a CodeArts build without the total sums the plan and both pools", () => {
 test("CodeArts marks the bonus bucket actually being consumed, not the basic bucket's reset date", () => {
   // Live account shape measured 2026-11-21: the basic bucket is untouched,
   // while 3188.11 of the bonus bucket has been spent. Only the basic bucket
-  // carries a reset date, so the old date-only rule called it "先消耗".
+  // carries a reset date, so the old date-only rule called it "当前消耗".
   const rows = creditBreakdown({
     plan: "体验版",
     windows: [

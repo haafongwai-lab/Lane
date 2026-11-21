@@ -126,9 +126,9 @@ export function creditWindowOf(usage) {
  *              "赠送积分包"      bonus credits, likewise
  *
  * The card lists the buckets apart because their end dates are different.
- * "先消耗" follows the bucket that is actually being used when the figures
- * show it; the dates are only a fallback, never evidence on their own that a
- * bucket is being charged first.
+ * "当前消耗" marks the bucket the figures show being charged now; the dates
+ * are only a fallback, never evidence on their own that a bucket is being
+ * charged first.
  *
  * Only the windows the plugin actually reports are listed; a build with one
  * merged window returns an empty list and the card shows the total alone.
@@ -176,7 +176,7 @@ export function creditBreakdown(usage) {
     }
   }
   if (rows.length < 2) return [];
-  // "先消耗" is a statement about spending, not about dates. CodeArts can
+  // "当前消耗" is a statement about spending, not about dates. CodeArts can
   // consume its bonus bucket while the basic bucket is still untouched, even
   // though the basic bucket is the only one carrying a reset date. Marking by
   // date alone therefore named the basic bucket as being spent first while

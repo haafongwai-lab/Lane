@@ -437,7 +437,7 @@ function renderUsageQuota(quota) {
     ].filter(Boolean).join(" · ");
     return `<div class="quota-model${row.first ? " lapsing-first" : ""}">
       <div class="quota-model-head">
-        <b>${esc(row.label)}${row.first ? ' <em class="quota-soon">先消耗</em>' : ""}</b>
+        <b>${esc(row.label)}${row.first ? ' <em class="quota-soon">当前消耗</em>' : ""}</b>
         <span>剩 ${creditNumber(row.left)} / ${creditNumber(row.limit)}</span>
       </div>
       <div class="quota-meter slim"><i style="width:${share.toFixed(1)}%"></i></div>

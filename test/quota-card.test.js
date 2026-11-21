@@ -57,8 +57,8 @@ test("Qoder's two allowances print with their own dates", () => {
   assert.match(html, /签到与额外积分/, "the reward pool is named separately");
   assert.match(html, /12\/1 重置/, "a renewal date reads as a reset");
   assert.match(html, /11\/18 到期/, "an expiry reads as an expiry");
-  // The pool that lapses first is the one marked.
-  assert.match(html, /先消耗/);
+  // The pool being charged now is the one marked.
+  assert.match(html, /当前消耗/);
 });
 
 test("a plan window's reset is never printed as an expiry", () => {
