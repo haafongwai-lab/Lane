@@ -5,6 +5,7 @@ import {
   upsertAccount,
   publicAccount,
   accountIdOf,
+  updateAccountDomain,
   crossProcessLock
 } from "./accounts.js";
 import { WorkBuddyProvider } from "./workbuddy.js";
@@ -39,6 +40,13 @@ const CHAT_HEADERS_TIMEOUT_MS = Number(process.env.LANE_UPSTREAM_TIMEOUT_MS) || 
 // "(International)". The IDE method is not a browser method (it returns no
 // URL), so Lane's browser sign-in flow cannot use it.
 const INTL_LABEL = /international/i;
+
+// The host each station signs in on, recorded as the account's `domain` the
+// way WorkBuddy, Trae and Qoder record theirs.
+const CODEARTS_DOMAIN = {
+  codearts: "codearts.huaweicloud.com",
+  "codearts-intl": "codearts.ap-southeast-1.huaweicloud.com"
+};
 
 function codeartsSite(site) {
   return String(site || "") === "codearts-intl" ? "codearts-intl" : "codearts";
@@ -152,6 +160,14 @@ export class CodeArtsProvider extends WorkBuddyProvider {
     // IAM at sign-in, which is what the card should show instead.
     for (const account of this.state.accounts) {
       await repairAccountLabel(account, this.env).catch(() => false);
+      // Accounts signed in before the domain was recorded have an empty one,
+      // and the route card then borrowed another account's host. The station
+      // is already known from the credential, so fill it in once.
+      if (!String(account.domain || "").trim()) {
+        const key = stationOfAuth(account.auth) === "international" ? "codearts-intl" : codeartsSite(account.site);
+        account.domain = CODEARTS_DOMAIN[key];
+        await updateAccountDomain(account.id, account.domain, this.env).catch(() => {});
+      }
     }
     return this.state.accounts.map(publicAccount);
   }
@@ -208,6 +224,11 @@ export class CodeArtsProvider extends WorkBuddyProvider {
     // key), and `refresh` is what a later renewal spends.
     const stored = { ...outcome, type: "oauth" };
     delete stored.callback;
+    // The station's own host, the way every other provider records a domain.
+    // Without it the account row had an empty `domain`, and the route card fell
+    // back to whatever domain the snapshot carried — the route account's, so a
+    // CodeArts account was drawn under www.workbuddy.ai.
+    stored.domain = CODEARTS_DOMAIN[key];
     const id = accountIdOf(stored);
     if (!id) throw new Error("CodeArts sign-in returned no account id");
     await upsertAccount(stored, this.env, { activate: !this.state.activeId, site: key });

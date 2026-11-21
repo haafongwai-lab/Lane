@@ -170,9 +170,16 @@ function render() {
   // flat logo on a transparent square, which wants the same square slot.
   $("#provider-logo").parentElement?.classList.toggle("tile",
     shownMark?.provider === "qoder" || shownMark?.provider === "codearts");
-  $("#account-plan").textContent = view?.domain || state.snapshot.domain || upstreamName;
+  // The subtitle names the account being shown, never the gateway. Falling
+  // back to `state.snapshot.domain` printed the ROUTE account's host under a
+  // different account's name — a CodeArts account was drawn as
+  // www.workbuddy.ai whenever the route was a WorkBuddy one.
+  $("#account-plan").textContent = view?.domain || upstreamName;
   renderAccountIdentity();
-  $("#health-domain").textContent = state.snapshot.domain || upstreamName;
+  // The health card describes the gateway's route, so its own domain is right
+  // here; a route with no host recorded still names its upstream instead of
+  // showing an empty line.
+  $("#health-domain").textContent = carrier?.domain || state.snapshot.domain || upstreamName;
   $("#health-codex").textContent = codexOn ? "已接入" : "未接入";
   $("#health-claude").textContent = claudeOn ? "已接入" : "未接入";
   $("#codex-connect-state").textContent = codexOn ? "已接入" : "未接入";

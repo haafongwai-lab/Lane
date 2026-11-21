@@ -296,6 +296,26 @@ export async function updateAccountLabel(id, label, env = process.env) {
 }
 
 /**
+ * Records the host an account belongs to, for accounts signed in before the
+ * field was written (CodeArts, at first). The sign-in and the tokens are
+ * untouched; only the display host changes.
+ */
+export async function updateAccountDomain(id, domain, env = process.env) {
+  const host = String(domain || "").trim();
+  if (!id || !host) return null;
+  return serial(env, async () => {
+    const state = await readAccounts(env);
+    const account = state.accounts.find((item) => item.id === id);
+    if (!account) return null;
+    if (String(account.domain || "").trim() === host) return account;
+    account.domain = host;
+    await writeAccounts(state, env);
+    await mirror(state, env);
+    return account;
+  });
+}
+
+/**
  * The plugin renews a token and hands the new fields back; they land on the
  * account that asked, never on whichever account happens to be active.
  */
