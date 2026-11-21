@@ -265,14 +265,16 @@ test("the account row has one switch: the model pool", async () => {
   assert.doesNotMatch(app, /data-act="activate"/, "the 切换 button is gone");
 });
 
-test("one account per upstream serves models", async (t) => {
+test("several accounts of one upstream can serve at once, which is what failover needs", async (t) => {
   const env = await tempEnv(t);
   const { setAccountRoutable, loadAccounts } = await import("../src/accounts.js");
   const { writeAccounts } = await import("../src/accounts.js");
 
   // Two WorkBuddy accounts (one domestic, one international — one provider)
-  // and one Trae account. Switching the second WorkBuddy one on must switch
-  // the first off, and leave Trae alone.
+  // and one Trae account. Switching the second WorkBuddy one on must NOT
+  // switch the first off: with only one routable account per upstream,
+  // failoverAccounts() always found zero candidates and a 429 or an exhausted
+  // balance could never move to another account.
   await writeAccounts({
     version: 1,
     activeId: "wb-1",
@@ -289,7 +291,14 @@ test("one account per upstream serves models", async (t) => {
 
   const state = await loadAccounts(env);
   const byId = new Map(state.accounts.map((a) => [a.id, a]));
-  assert.equal(byId.get("wb-1").routable, false, "the other WorkBuddy account is switched off");
-  assert.equal(byId.get("wb-2").routable, true);
+  assert.equal(byId.get("wb-1").routable, true, "the first WorkBuddy account stays in the pool");
+  assert.equal(byId.get("wb-2").routable, true, "the second one joins it");
   assert.equal(byId.get("tr-1").routable, true, "a different upstream is untouched");
+
+  // And one can still be taken out on its own, leaving the other serving.
+  await setAccountRoutable("wb-1", false, env);
+  const after = await loadAccounts(env);
+  const afterById = new Map(after.accounts.map((a) => [a.id, a]));
+  assert.equal(afterById.get("wb-1").routable, false);
+  assert.equal(afterById.get("wb-2").routable, true, "the sibling keeps serving");
 });

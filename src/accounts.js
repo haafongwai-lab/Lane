@@ -364,18 +364,15 @@ export async function setAccountRoutable(id, routable, env = process.env) {
     const state = await readAccounts(env);
     const account = state.accounts.find((item) => item.id === id);
     if (!account) throw new Error(`unknown account: ${id}`);
-    if (routable) {
-      // One account per upstream. Two accounts of the same provider publish
-      // the same catalogue, so the second adds no model the first cannot
-      // serve — it only makes "which account pays for this request" depend
-      // on pool order. Switching one on switches the provider's previous
-      // choice off, which is what the page shows happening.
-      const sameSite = (item) => providerOfSite(item.site) === providerOfSite(account.site);
-      for (const other of state.accounts) {
-        if (other.id === account.id) continue;
-        if (sameSite(other) && other.routable === true) other.routable = false;
-      }
-    }
+    // Several accounts of one provider may serve at once. An earlier rule
+    // switched the provider's other accounts off here, which left exactly one
+    // routable account per upstream — and made account failover impossible by
+    // construction: failoverAccounts() found no second candidate, so a 429 or
+    // an exhausted balance could never move to another account. Which account
+    // serves a given model is already decided by the catalogue's pool order
+    // (the route account leads), and two accounts serving one id fold into a
+    // single row, so letting the others in costs nothing but gives the
+    // failover loop something to fail over to.
     account.routable = Boolean(routable);
     await writeAccounts(state, env);
     return account;
