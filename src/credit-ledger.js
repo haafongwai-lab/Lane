@@ -30,6 +30,12 @@ function dayKey(at) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
+function previousDayKey(date) {
+  const at = new Date(`${date}T00:00:00`);
+  at.setDate(at.getDate() - 1);
+  return dayKey(at.getTime());
+}
+
 function fileOf(env) {
   return path.join(dataDir(env), FILE);
 }
@@ -92,10 +98,10 @@ export async function recordConsumption({ env = process.env, accountId, usage, a
 /**
  * The daily per-account credit series for the chart.
  *
- * `rows` supplies older WorkBuddy requests whose upstream actually billed
- * them. A day covered by the ledger wins over those rows, so a charge is never
- * counted twice. Days before the ledger existed keep that real per-request
- * history instead of becoming blank.
+ * A day's figure is the day's own consumption: the latest cumulative reading
+ * of that day minus the last reading of the previous day. `rows` supplies older
+ * WorkBuddy requests whose upstream actually billed them, used only for days
+ * the ledger never observed.
  */
 export async function consumptionSeries({ env = process.env, accounts = [], rows = [], dates = [] }) {
   let ledger = { accounts: {} };
@@ -126,28 +132,41 @@ export async function consumptionSeries({ env = process.env, accounts = [], rows
     const days = (ledger.accounts?.[id]?.days) || {};
     const values = dates.map((date) => {
       const recorded = days[date];
-      if (recorded) {
-        return {
-          date,
-          // The same absolute "used" figure the quota card shows. The earlier
-          // version plotted only the increase since Lane's first read, which
-          // turned every existing account into a misleading zero on day one.
-          credits: Number(recorded.used) || 0,
-          delta: Number(recorded.consumed) || 0,
-          known: true
-        };
-      }
-      let credits = 0;
-      let known = false;
+      // Real per-request billing, when the upstream reports it (WorkBuddy
+      // does). It is exact, so it is also the fallback for a ledgered day that
+      // has no earlier total to subtract from.
+      let billed = 0;
+      let hasBilled = false;
       for (const row of rows) {
         if (row?.accountId !== id || row.creditsSource !== "upstream" || !Number.isFinite(row.credits)) continue;
         if (!wanted.has(dayKey(row.startedAt)) || dayKey(row.startedAt) !== date) continue;
-        credits += row.credits;
-        known = true;
+        billed += row.credits;
+        hasBilled = true;
+      }
+      if (recorded) {
+        // The chart plots what the day SPENT, not the running total the card
+        // shows: today's cumulative reading minus the last reading of the day
+        // before. Plotting the cumulative figure made every line look like a
+        // lifetime total rather than a daily consumption.
+        const todayUsed = Number(recorded.used) || 0;
+        const previous = days[previousDayKey(date)];
+        if (previous && Number.isFinite(Number(previous.used))) {
+          const previousUsed = Number(previous.used);
+          // A lower reading means the window reset (or the vendor replaced the
+          // pool), so everything on the counter was spent after that reset.
+          const credits = todayUsed >= previousUsed ? todayUsed - previousUsed : todayUsed;
+          return { date, credits, known: true };
+        }
+        // No earlier total: an exact per-request sum beats guessing, and the
+        // increase observed within the day is the last honest resort. A zero
+        // there means nothing was observed, not that nothing was spent.
+        if (hasBilled) return { date, credits: billed, known: true };
+        const observed = Number(recorded.consumed) || 0;
+        return { date, credits: observed > 0 ? observed : null, known: observed > 0 };
       }
       // No reading and no real billing row is "unknown", not zero. Showing a
       // zero here told the user a busy account had spent nothing that day.
-      return { date, credits: known ? credits : null, known };
+      return { date, credits: hasBilled ? billed : null, known: hasBilled };
     });
     const total = values.reduce((sum, item) => sum + (item.known ? item.credits : 0), 0);
     // Every supplied account appears, including a zero-consumption one: the

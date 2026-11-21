@@ -59,6 +59,61 @@ test("a new local day starts a fresh baseline without claiming overnight spend",
   assert.equal(later.consumed, 10);
 });
 
+test("a day's figure is its own spend, not the cumulative total", async (t) => {
+  const env = await tempEnv(t);
+  const yesterday = Date.parse("2026-11-21T20:00:00+08:00");
+  const today = Date.parse("2026-11-22T12:00:00+08:00");
+  // Yesterday closed at 100 used; today's meter climbs to 140.
+  await recordConsumption({ env, accountId: "ca", usage: usage(100), at: yesterday });
+  await recordConsumption({ env, accountId: "ca", usage: usage(140), at: today });
+
+  const report = await consumptionSeries({
+    env,
+    dates: ["2026-11-21", "2026-11-22"],
+    rows: [],
+    accounts: [{ id: "ca", label: "CodeArts", provider: "codearts" }]
+  });
+  const [yesterdayRow, todayRow] = report.accounts[0].values;
+  assert.equal(yesterdayRow.credits, null, "the first day has no earlier total to subtract");
+  assert.equal(todayRow.credits, 40, "today spent the difference, not the 140 total");
+  assert.equal(report.accounts[0].total, 40);
+});
+
+test("a ledgered day without an earlier total falls back to exact per-request billing", async (t) => {
+  const env = await tempEnv(t);
+  const at = Date.parse("2026-11-22T12:00:00+08:00");
+  // The ledger only ever saw today, so there is no baseline to subtract; the
+  // upstream billed these requests itself, which is exact.
+  await recordConsumption({ env, accountId: "wb", usage: usage(4802), at });
+  const report = await consumptionSeries({
+    env,
+    dates: ["2026-11-22"],
+    rows: [
+      { accountId: "wb", startedAt: at, credits: 12.5, creditsSource: "upstream" },
+      { accountId: "wb", startedAt: at + 1000, credits: 7.5, creditsSource: "upstream" }
+    ],
+    accounts: [{ id: "wb", label: "WorkBuddy", provider: "workbuddy" }]
+  });
+  assert.equal(report.accounts[0].values[0].credits, 20, "the billed sum, not the 4802 total");
+  assert.equal(report.accounts[0].total, 20);
+});
+
+test("a window reset counts what was spent after it, never a negative day", async (t) => {
+  const env = await tempEnv(t);
+  const yesterday = Date.parse("2026-11-21T20:00:00+08:00");
+  const today = Date.parse("2026-11-22T12:00:00+08:00");
+  await recordConsumption({ env, accountId: "ca", usage: usage(4700), at: yesterday });
+  await recordConsumption({ env, accountId: "ca", usage: usage(120), at: today });
+
+  const report = await consumptionSeries({
+    env,
+    dates: ["2026-11-21", "2026-11-22"],
+    rows: [],
+    accounts: [{ id: "ca", label: "CodeArts", provider: "codearts" }]
+  });
+  assert.equal(report.accounts[0].values[1].credits, 120, "the new window's own spend");
+});
+
 test("the daily series includes every provider and never double-counts a ledger day", async (t) => {
   const env = await tempEnv(t);
   const at = Date.now();
@@ -86,11 +141,12 @@ test("the daily series includes every provider and never double-counts a ledger 
     ]
   });
   const byId = new Map(report.accounts.map((account) => [account.id, account]));
-  assert.equal(byId.get("wb").values[0].credits, 7.5);
-  assert.equal(byId.get("ca").values[0].credits, 140, "the same used figure as the quota card");
-  assert.equal(byId.get("ca").values[0].delta, 40, "the increase since the first read is kept separately");
-  assert.equal(byId.get("tr").values[0].credits, 25);
-  assert.equal(report.total, 172.5);
+  assert.equal(byId.get("wb").values[0].credits, 7.5, "journal billing still covers an unledgered day");
+  // The first ledgered day has no previous total, so the observed in-day
+  // increase is the day's spend; it is not the 140 cumulative figure.
+  assert.equal(byId.get("ca").values[0].credits, 40);
+  assert.equal(byId.get("tr").values[0].credits, 15);
+  assert.equal(report.total, 62.5);
 });
 
 test("every supplied account appears, and an unrecorded day is unknown rather than zero", async (t) => {
