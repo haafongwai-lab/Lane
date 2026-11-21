@@ -236,6 +236,10 @@ export class RequestJournal {
           request.error = "Lane 上次退出时请求尚未完成";
           request.finishedAt = request.finishedAt || Date.now();
           request.durationMs = request.finishedAt - request.startedAt;
+          // Persist the repair. Merely changing the in-memory row left the
+          // file saying "running" forever, so every restart rediscovered the
+          // same crash and a follower reading the log saw a live request.
+          this.dirty(request);
         }
       }
     }
@@ -310,10 +314,12 @@ export class RequestJournal {
       try {
         existing = fs.readFileSync(this.file, "utf8");
       } catch {}
-      // One line per row, the log's own rows last so they supersede any
-      // older copy of the same request from the array.
+      // Legacy rows go first, the current log's rows last, so the newer log
+      // supersedes an older array copy of the same request. The old order was
+      // reversed and could resurrect a stale "running" row over a completed
+      // request with its final token counts.
       const body = kept.map((row) => `${JSON.stringify(row)}\n`).join("");
-      const merged = `${existing}${existing && !existing.endsWith("\n") ? "\n" : ""}${body}`;
+      const merged = `${body}${existing}`;
       // The merge is idempotent in content but not in bytes: running it
       // again appends a second copy of every row. A log that now carries the
       // same ids twice is rewritten to one line each, so a legacy file that

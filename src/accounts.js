@@ -159,12 +159,11 @@ export async function readAccounts(env = process.env) {
     const accounts = Array.isArray(parsed?.accounts)
       ? parsed.accounts
         .filter((item) => item && item.id && item.auth)
-        // The per-account 启用 switch is gone: an account is in the list
-        // because the user signed it in, and signing out is the only way out.
-        // Older files can still carry `enabled: false`, which would otherwise
-        // keep that account out of the check-in and the pool forever with no
-        // switch left to turn it back on.
-        .map((item) => ({ ...item, site: normalizeSite(item.site), enabled: true }))
+        // A file from before the per-account switch existed has no `enabled`;
+        // that defaults on. An explicit false, however, is a deliberate
+        // `lane disable` and must survive the next read — forcing every row on
+        // here made disable look successful only until the next process.
+        .map((item) => ({ ...item, site: normalizeSite(item.site), enabled: item.enabled !== false }))
       : [];
     // An explicitly empty route is meaningful (every account switched off),
     // so only a missing field falls back to the first account.

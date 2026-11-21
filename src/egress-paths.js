@@ -112,7 +112,10 @@ export const CHAT_PATHS = new Set([
   "/algo/api/v2/service/pro/sse/agent_chat_generation",
   "/api/agent/v3/llm_utils_chat",
   "/v2/chat/completions",
-  "/v1/chat/completions"
+  "/v1/chat/completions",
+  // CodeArts' signed snap-access chat endpoint. Leaving it out made every
+  // sufficiently large CodeArts prompt look like a non-chat payload.
+  "/api/v2/chat/completions"
 ]);
 
 // A non-chat request body above this many bytes is reported. The real ones are
@@ -168,7 +171,10 @@ const CHAT_FIELDS = new Set([
   "tool_choice", "parallel_tool_calls", "reasoning_effort", "reasoning",
   "response_format", "seed", "presence_penalty", "frequency_penalty",
   "logit_bias", "user", "metadata", "service_tier", "store", "n",
-  "modalities", "prediction", "verbosity"
+  "modalities", "prediction", "verbosity",
+  // CodeArts' reasoning switch, injected by its plugin on every chat unless
+  // the caller already set it. It is part of the request, not a side channel.
+  "thinking"
 ]);
 
 function chatFields(text) {
