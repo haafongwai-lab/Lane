@@ -13,6 +13,7 @@ import { concealDshName } from "./sanitize.js";
 import { readSettings } from "./settings.js";
 import { pluginEntryUrl } from "./plugin-store.js";
 import { ERROR_KIND, withKind } from "./error-kind.js";
+import { repairAccountLabel } from "./account-name.js";
 
 const SITE_EXPORTS = {
   qoder: "QoderAuthPlugin",
@@ -95,8 +96,13 @@ export class QoderProvider extends WorkBuddyProvider {
 
   async accounts() {
     await this.init();
-    // No WorkBuddy label repair: Qoder names come from its own sign-in payload.
     this.state = await loadAccounts(this.env);
+    // A Qoder CN sign-in stores the uid as accountId, so the row used to show
+    // "01a1d57b-…" rather than a name. The credential carries the nickname and
+    // the masked phone from the same sign-in; use those, offline.
+    for (const account of this.state.accounts) {
+      await repairAccountLabel(account, this.env).catch(() => false);
+    }
     return this.state.accounts.map(publicAccount);
   }
 

@@ -13,6 +13,7 @@ import { concealDshName } from "./sanitize.js";
 import { readSettings } from "./settings.js";
 import { pluginEntryUrl } from "./plugin-store.js";
 import { ERROR_KIND, withKind } from "./error-kind.js";
+import { repairAccountLabel } from "./account-name.js";
 
 // CodeArts is one provider with two stations: the mainland portal and the
 // international one (ap-southeast-1). The plugin exports a single factory and
@@ -145,8 +146,13 @@ export class CodeArtsProvider extends WorkBuddyProvider {
 
   async accounts() {
     await this.init();
-    // No WorkBuddy label repair: CodeArts names come from its own credential.
     this.state = await loadAccounts(this.env);
+    // A CodeArts account's id is the IAM URN, which is the routing key, not a
+    // name. The credential carries the masked phone (`user_phone`) read from
+    // IAM at sign-in, which is what the card should show instead.
+    for (const account of this.state.accounts) {
+      await repairAccountLabel(account, this.env).catch(() => false);
+    }
     return this.state.accounts.map(publicAccount);
   }
 
