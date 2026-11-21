@@ -87,9 +87,10 @@ test("the daily series includes every provider and never double-counts a ledger 
   });
   const byId = new Map(report.accounts.map((account) => [account.id, account]));
   assert.equal(byId.get("wb").values[0].credits, 7.5);
-  assert.equal(byId.get("ca").values[0].credits, 40, "the CodeArts meter, not an estimate");
-  assert.equal(byId.get("tr").values[0].credits, 15);
-  assert.equal(report.total, 62.5);
+  assert.equal(byId.get("ca").values[0].credits, 140, "the same used figure as the quota card");
+  assert.equal(byId.get("ca").values[0].delta, 40, "the increase since the first read is kept separately");
+  assert.equal(byId.get("tr").values[0].credits, 25);
+  assert.equal(report.total, 172.5);
 });
 
 test("every supplied account appears, and an unrecorded day is unknown rather than zero", async (t) => {
@@ -110,6 +111,20 @@ test("every supplied account appears, and an unrecorded day is unknown rather th
     assert.equal(account.values[0].credits, null, "no reading is not zero consumption");
     assert.equal(account.values[0].known, false);
   }
+});
+
+test("an account no longer in the pool does not add a historical line", async (t) => {
+  const env = await tempEnv(t);
+  const at = Date.now();
+  await recordConsumption({ env, accountId: "old-codearts", usage: usage(400), at });
+  const report = await consumptionSeries({
+    env,
+    dates: [localDay(at)],
+    rows: [],
+    accounts: [{ id: "current", label: "Current", provider: "workbuddy" }]
+  });
+  assert.deepEqual(report.accounts.map((account) => account.id), ["current"]);
+  assert.equal(report.total, 0, "the old account's 400 is not attributed to the current pool");
 });
 
 test("an invalid or uncosted usage response records nothing", async (t) => {

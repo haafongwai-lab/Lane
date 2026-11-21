@@ -897,6 +897,12 @@ export function createControlCenter({
       const consumptionAccounts = typeof instance.routableAccounts === "function"
         ? await instance.routableAccounts().catch(() => [])
         : (await instance.accounts().catch(() => [])).filter((account) => account.routable === true && account.enabled);
+      // Read the same account windows the quota cards use before drawing. A
+      // supplier that was never polled in the background must not be left out
+      // of the chart just because the route account was the only one refreshed.
+      await Promise.all(consumptionAccounts.map((account) =>
+        refreshUsage(instance, account.id).catch(() => null)
+      ));
       report.accountConsumption = await consumptionSeries({
         env,
         accounts: consumptionAccounts,

@@ -119,10 +119,24 @@ export async function consumptionSeries({ env = process.env, accounts = [], rows
   const out = [];
   for (const id of ids) {
     const current = byAccount.get(id);
+    // Only the accounts currently in the model pool get a line. A historical
+    // account that is no longer supplied must not add an extra line just
+    // because its old meter still has a reading.
+    if (!current) continue;
     const days = (ledger.accounts?.[id]?.days) || {};
     const values = dates.map((date) => {
       const recorded = days[date];
-      if (recorded) return { date, credits: Number(recorded.consumed) || 0, known: true };
+      if (recorded) {
+        return {
+          date,
+          // The same absolute "used" figure the quota card shows. The earlier
+          // version plotted only the increase since Lane's first read, which
+          // turned every existing account into a misleading zero on day one.
+          credits: Number(recorded.used) || 0,
+          delta: Number(recorded.consumed) || 0,
+          known: true
+        };
+      }
       let credits = 0;
       let known = false;
       for (const row of rows) {
@@ -136,10 +150,8 @@ export async function consumptionSeries({ env = process.env, accounts = [], rows
       return { date, credits: known ? credits : null, known };
     });
     const total = values.reduce((sum, item) => sum + (item.known ? item.credits : 0), 0);
-    // Every account the caller supplies appears, including a zero-consumption
-    // one: the chart must have as many lines as there are accounts in the pool.
-    // Historical accounts with no data of their own are the only ones omitted.
-    if (!byAccount.has(id) && !(total > 0)) continue;
+    // Every supplied account appears, including a zero-consumption one: the
+    // chart must have as many lines as there are accounts in the pool.
     out.push({
       id,
       label: current?.label || id,
