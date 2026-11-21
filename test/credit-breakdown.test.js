@@ -77,10 +77,13 @@ test("Qoder's window names are recognised", () => {
   assert.equal(rows[1].first, true, "the add-on pool lapses first");
 });
 
-test("the part that lapses first is marked, not merely ordered", () => {
+test("an exhausted pool is not marked as the one being consumed", () => {
   const rows = creditBreakdown(usage());
-  assert.equal(rows[0].first, true, "the monthly grant resets 11/30, before the extra credits lapse");
-  assert.equal(rows[1].first, undefined);
+  // The plan grant is fully used, so only the extra credits can still be
+  // charged. Its reset/lapse dates do not make the empty pool "先消耗".
+  assert.equal(rows[0].left, 0);
+  assert.equal(rows[0].first, undefined);
+  assert.equal(rows[1].first, true);
 });
 
 test("the mark follows the dates when the extra credits lapse first", () => {
@@ -192,6 +195,25 @@ test("a CodeArts build without the total sums the plan and both pools", () => {
   assert.equal(view.amount, 260);
   assert.equal(view.limit, 1200);
   assert.equal(view.runsOutAt, "2026-11-22T00:00:00.000Z");
+});
+
+test("CodeArts marks the bonus bucket actually being consumed, not the basic bucket's reset date", () => {
+  // Live account shape measured 2026-11-21: the basic bucket is untouched,
+  // while 3188.11 of the bonus bucket has been spent. Only the basic bucket
+  // carries a reset date, so the old date-only rule called it "先消耗".
+  const rows = creditBreakdown({
+    plan: "体验版",
+    windows: [
+      { name: "总积分", amount: 3188.11, limit: 4600, unit: "credits", resetsAt: "2026-12-21T16:00:00.000Z" },
+      { name: "基础积分包", amount: 0, limit: 500, unit: "credits", aside: true, resetsAt: "2026-12-21T16:00:00.000Z" },
+      { name: "赠送积分包", amount: 3188.11, limit: 4100, unit: "credits", aside: true }
+    ]
+  });
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].label, "基础积分包");
+  assert.equal(rows[0].first, undefined, "the untouched basic bucket is not spending");
+  assert.equal(rows[1].label, "赠送积分包");
+  assert.equal(rows[1].first, true, "the bonus bucket is the one actually being consumed");
 });
 
 test("the gateway and the renderer read the same credit rule", async () => {

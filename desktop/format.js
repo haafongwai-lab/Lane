@@ -125,10 +125,10 @@ export function creditWindowOf(usage) {
  *              "按需积分包"      on-demand credits, lapsing on their own day
  *              "赠送积分包"      bonus credits, likewise
  *
- * The card lists them in the order they lapse and marks the one going first:
- * showing a single total hides the fact that part of the balance is about to
- * be lost, which is the one thing a user can act on. Each row carries its own
- * end date, because the two kinds expire on different days.
+ * The card lists the buckets apart because their end dates are different.
+ * "先消耗" follows the bucket that is actually being used when the figures
+ * show it; the dates are only a fallback, never evidence on their own that a
+ * bucket is being charged first.
  *
  * Only the windows the plugin actually reports are listed; a build with one
  * merged window returns an empty list and the card shows the total alone.
@@ -168,15 +168,32 @@ export function creditBreakdown(usage) {
         // renewed. `lapsesAt` is a real expiry and only `runsOutAt` says that.
         lapsesAt: window.runsOutAt || "",
         resetsAt: kind === "plan" ? window.resetsAt || "" : "",
-        // The order the upstream spends them in: whichever ends Soonest —
-        // a lapse, or a renewal that replaces the pool.
+        // Fallback ordering when more than one bucket has usage already: the
+        // soonest lapse, or a renewal that replaces the pool. It is not proof
+        // of which bucket the vendor is spending first.
         orderAt: window.runsOutAt || window.resetsAt || ""
       });
     }
   }
   if (rows.length < 2) return [];
-  // The row whose date comes first is the one being spent first.
-  const dated = rows.filter((row) => row.orderAt);
+  // "先消耗" is a statement about spending, not about dates. CodeArts can
+  // consume its bonus bucket while the basic bucket is still untouched, even
+  // though the basic bucket is the only one carrying a reset date. Marking by
+  // date alone therefore named the basic bucket as being spent first while
+  // every request was actually charged to the bonus one.
+  //
+  // Prefer the bucket that is demonstrably being consumed: it has both credit
+  // left and usage recorded. An exhausted bucket is never a candidate. When
+  // several buckets already have usage, their dates are the only ordering
+  // information the upstream gives us, so keep the old date fallback rather
+  // than inventing a priority from the size of the numbers.
+  const candidates = rows.filter((row) => row.left > 0);
+  const spending = candidates.filter((row) => row.used > 0);
+  if (spending.length === 1) {
+    spending[0].first = true;
+    return rows;
+  }
+  const dated = candidates.filter((row) => row.orderAt);
   if (dated.length) {
     const first = dated.reduce((a, b) => (Date.parse(a.orderAt) <= Date.parse(b.orderAt) ? a : b));
     first.first = true;
