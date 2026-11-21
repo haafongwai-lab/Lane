@@ -894,7 +894,9 @@ export function createControlCenter({
       // The trend is grouped by account, in the account's own real credits.
       // Journal-backed WorkBuddy history is included by consumptionSeries;
       // estimates and token counts are deliberately not part of this figure.
-      const consumptionAccounts = await instance.accounts().catch(() => []);
+      const consumptionAccounts = typeof instance.routableAccounts === "function"
+        ? await instance.routableAccounts().catch(() => [])
+        : (await instance.accounts().catch(() => [])).filter((account) => account.routable === true && account.enabled);
       report.accountConsumption = await consumptionSeries({
         env,
         accounts: consumptionAccounts,

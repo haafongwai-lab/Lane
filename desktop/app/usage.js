@@ -204,11 +204,15 @@ function renderUsageChart(series, consumption = { dates: [], accounts: [], total
   // token line and no estimate is mixed into this chart.
   const lines = accounts.map((account, index) => {
     const color = ACCOUNT_COLORS[index % ACCOUNT_COLORS.length];
-    const points = account.values.map((item, i) => ({ x: xAt(i), y: yAt(item.credits), item }));
+    // Unknown days are not zero-spend days. They contribute no point at all,
+    // rather than a misleading flat line along the floor.
+    const known = account.values.filter((item) => item.known !== false);
+    const points = known.map((item) => ({ x: xAt(account.values.indexOf(item)), y: yAt(item.credits), item }));
     const path = points.length > 1 ? trendPath(points) : "";
-    const dots = account.values.map((item, i) => item.credits > 0
-      ? `<circle class="trend-account-dot" data-account="${esc(account.id)}" cx="${xAt(i).toFixed(1)}" cy="${yAt(item.credits).toFixed(1)}" r="3.2" stroke="${color}"></circle>`
-      : "").join("");
+    const dots = known.filter((item) => item.credits > 0).map((item) => {
+      const i = account.values.indexOf(item);
+      return `<circle class="trend-account-dot" data-account="${esc(account.id)}" cx="${xAt(i).toFixed(1)}" cy="${yAt(item.credits).toFixed(1)}" r="3.2" stroke="${color}"></circle>`;
+    }).join("");
     return {
       account,
       color,
@@ -221,13 +225,15 @@ function renderUsageChart(series, consumption = { dates: [], accounts: [], total
     const parts = accounts.map((account, index) => ({
       account,
       color: ACCOUNT_COLORS[index % ACCOUNT_COLORS.length],
-      credits: Number(account.values[i]?.credits) || 0
+      credits: Number(account.values[i]?.credits) || 0,
+      known: account.values[i]?.known !== false
     }));
-    const total = parts.reduce((sum, item) => sum + item.credits, 0);
+    const total = parts.reduce((sum, item) => sum + (item.known ? item.credits : 0), 0);
+    const knownParts = parts.filter((item) => item.known);
     const detail = [
       date,
-      `当日合计 ${credits(total)} 积分`,
-      ...parts.filter((item) => item.credits > 0).map((item) => `${nameOf(item.account)} ${credits(item.credits)}`),
+      knownParts.length ? `当日合计 ${credits(total)} 积分` : "当日无实际扣减记录",
+      ...knownParts.filter((item) => item.credits > 0).map((item) => `${nameOf(item.account)} ${credits(item.credits)}`),
       `请求 ${series[i]?.requests || 0} 次`
     ].join("\n");
     const x = xAt(i);
@@ -242,6 +248,7 @@ function renderUsageChart(series, consumption = { dates: [], accounts: [], total
   let peak = null;
   for (const account of accounts) {
     for (const item of account.values) {
+      if (item.known === false) continue;
       if (!peak || item.credits > peak.credits) peak = { account, ...item };
     }
   }

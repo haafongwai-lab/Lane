@@ -122,17 +122,24 @@ export async function consumptionSeries({ env = process.env, accounts = [], rows
     const days = (ledger.accounts?.[id]?.days) || {};
     const values = dates.map((date) => {
       const recorded = days[date];
-      if (recorded) return { date, credits: Number(recorded.consumed) || 0, recorded: true };
+      if (recorded) return { date, credits: Number(recorded.consumed) || 0, known: true };
       let credits = 0;
+      let known = false;
       for (const row of rows) {
         if (row?.accountId !== id || row.creditsSource !== "upstream" || !Number.isFinite(row.credits)) continue;
         if (!wanted.has(dayKey(row.startedAt)) || dayKey(row.startedAt) !== date) continue;
         credits += row.credits;
+        known = true;
       }
-      return { date, credits, recorded: false };
+      // No reading and no real billing row is "unknown", not zero. Showing a
+      // zero here told the user a busy account had spent nothing that day.
+      return { date, credits: known ? credits : null, known };
     });
-    const total = values.reduce((sum, item) => sum + item.credits, 0);
-    if (!(total > 0)) continue;
+    const total = values.reduce((sum, item) => sum + (item.known ? item.credits : 0), 0);
+    // Every account the caller supplies appears, including a zero-consumption
+    // one: the chart must have as many lines as there are accounts in the pool.
+    // Historical accounts with no data of their own are the only ones omitted.
+    if (!byAccount.has(id) && !(total > 0)) continue;
     out.push({
       id,
       label: current?.label || id,

@@ -86,6 +86,23 @@ test("the daily hover lists every account's actual consumption and the total", (
   assert.match(html, /2026-11-03 WorkBuddy 账号 单日消耗最高 · 30 积分/);
 });
 
+test("a supplied account with no recorded day stays in the legend without a fake zero line", () => {
+  const html = render(series, {
+    dates,
+    total: 0,
+    accounts: [{
+      id: "empty",
+      label: "Empty",
+      provider: "codearts",
+      total: 0,
+      values: dates.map((date) => ({ date, credits: null, known: false }))
+    }]
+  });
+  assert.match(html, /Empty 0/, "the supplied account is still listed");
+  assert.doesNotMatch(html, /data-account="empty"/, "an unknown day is not drawn as a zero point");
+  assert.match(html, /当日无实际扣减记录/);
+});
+
 test("a 15-day range thins its x labels instead of crowding them", () => {
   const manyDates = Array.from({ length: 15 }, (_, i) => `2026-11-${String(i + 1).padStart(2, "0")}`);
   const manySeries = manyDates.map((date) => ({ date, requests: 1, credits: 0, totalTokens: 0 }));

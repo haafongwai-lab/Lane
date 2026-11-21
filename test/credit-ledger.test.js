@@ -92,6 +92,26 @@ test("the daily series includes every provider and never double-counts a ledger 
   assert.equal(report.total, 62.5);
 });
 
+test("every supplied account appears, and an unrecorded day is unknown rather than zero", async (t) => {
+  const env = await tempEnv(t);
+  const date = localDay();
+  const report = await consumptionSeries({
+    env,
+    dates: [date],
+    rows: [],
+    accounts: [
+      { id: "empty", label: "Empty", provider: "codearts" },
+      { id: "also-empty", label: "Also empty", provider: "trae" }
+    ]
+  });
+  assert.equal(report.accounts.length, 2, "both supplied accounts get a line");
+  for (const account of report.accounts) {
+    assert.equal(account.total, 0);
+    assert.equal(account.values[0].credits, null, "no reading is not zero consumption");
+    assert.equal(account.values[0].known, false);
+  }
+});
+
 test("an invalid or uncosted usage response records nothing", async (t) => {
   const env = await tempEnv(t);
   assert.equal(await recordConsumption({ env, accountId: "ca", usage: { error: "offline" } }), null);
