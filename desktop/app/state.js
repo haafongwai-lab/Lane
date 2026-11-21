@@ -12,6 +12,9 @@ export const state = {
   snapshot: null,
   activeView: "routing",
   refreshing: false,
+  // One trailing status reload while a read is in flight. It carries a promise
+  // so callers wait for the fresh snapshot rather than clearing pending state
+  // against the old one.
   refreshQueued: null,
   lastAnomalyToasted: null,
   // A toggle still waiting on its command: a poll that lands first must not

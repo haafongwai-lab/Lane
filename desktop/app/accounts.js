@@ -84,7 +84,7 @@ export function renderAccounts() {
         </div>
       </div>
       <div class="account-actions">
-        <label class="account-toggle" data-tip="${routable ? "该账号的模型可供客户端使用，点此退出模型池" : "该账号的模型不参与路由，点此加入模型池（同一供应商只能开一个）"}">
+        <label class="account-toggle" data-tip="${routable ? "该账号的模型可供客户端使用，点此退出模型池" : "该账号的模型不参与路由，点此加入模型池（同供应商可多开）"}">
           <span class="account-toggle-label">供模型</span>
           <span class="switch small"><input type="checkbox" data-act="routable"${routable ? " checked" : ""}><span></span></span>
         </label>
@@ -305,29 +305,15 @@ $("#account-list").addEventListener("change", (event) => {
   if (!id) return;
   const on = routableInput.checked;
   state.routablePending.set(id, on);
-  // Turning one on switches the same provider's other account off. That is a
-  // second row changing, and the row that loses its place must not keep
-  // showing "on" until the next poll lands: mirror the rule here so the two
-  // rows move together.
-  if (on) {
-    const clicked = (state.snapshot?.accounts || []).find((account) => account.id === id);
-    const same = (account) => account.provider;
-    if (clicked) {
-      for (const other of state.snapshot?.accounts || []) {
-        if (other.id === id || other.routable !== true) continue;
-        if (same(other) === same(clicked)) state.routablePending.set(other.id, false);
-      }
-      renderAccounts();
-    }
-  }
-  // Turning one on switches the same provider's other account off, so the
-  // whole list is re-read rather than just this row.
+  // Only this row is pending. The backend lets several accounts of one
+  // provider serve at once (a second account is what failover switches to),
+  // so turning this one on must NOT flip its siblings off in the UI. The old
+  // mirror did exactly that, which made the switches disagree with the
+  // accounts file as soon as two accounts of one provider were enabled.
   accountAction("routable", id, { routable: on }).finally(() => {
-    // The reply is the truth for every row the command touched.
-    state.routablePending.delete(id);
-    for (const account of state.snapshot?.accounts || []) {
-      if (account.id !== id) state.routablePending.delete(account.id);
-    }
+    // A slower reply for an older click must not clear a newer click's pending
+    // state. Only clear it when it is still the value this command set.
+    if (state.routablePending.get(id) === on) state.routablePending.delete(id);
   });
 });
 $("#checkin-enabled").addEventListener("change", (event) => {

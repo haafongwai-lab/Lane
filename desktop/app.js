@@ -36,10 +36,18 @@ export function go(view) {
 export async function refresh({ quiet = false } = {}) {
   // A read that lands while another is in flight must not be dropped: an
   // action that just changed state would leave the page showing the old
-  // state for up to one poll period. One trailing reload is enough.
+  // state for up to one poll period. One trailing reload is enough, and every
+  // caller gets its promise — otherwise an action clears its pending switch
+  // before the fresh snapshot has actually landed.
   if (state.refreshing) {
-    state.refreshQueued = quiet;
-    return;
+    if (!state.refreshQueued) {
+      let resolve;
+      const promise = new Promise((done) => { resolve = done; });
+      state.refreshQueued = { quiet, promise, resolve };
+    } else {
+      state.refreshQueued.quiet = quiet;
+    }
+    return state.refreshQueued.promise;
   }
   state.refreshing = true;
   try {
@@ -49,10 +57,10 @@ export async function refresh({ quiet = false } = {}) {
     if (!quiet) toast(`读取状态失败：${error.message}`, true);
   } finally {
     state.refreshing = false;
-    if (state.refreshQueued !== null) {
-      const queuedQuiet = state.refreshQueued;
-      state.refreshQueued = null;
-      refresh({ quiet: queuedQuiet });
+    const queued = state.refreshQueued;
+    state.refreshQueued = null;
+    if (queued) {
+      refresh({ quiet: queued.quiet }).then(queued.resolve);
     }
   }
 }
