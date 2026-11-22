@@ -63,24 +63,22 @@ export async function loadUsage() {
 
 function renderUsage() {
   if (!usage) return;
-  const { totals, series, models, quota, accountConsumption } = usage;
+  const { totals, series, models, quota, accountRequests } = usage;
 
-  // The headline and the trend use the account's own credit meter, so every
-  // provider is counted in real credits. Token counts never stand in for a
-  // charge, and there is no estimated-credit total to misread as billed spend.
-  const consumed = Number(accountConsumption?.total) || 0;
+  // The trend counts requests per account, so the headline is a request count
+  // rather than a credit total: every request names its account, which makes
+  // this exact for every supplier.
+  const trended = Number(accountRequests?.total) || 0;
   $("#usage-summary").innerHTML = [
-    `<b>${credits(consumed)}</b> 积分`,
-    `<b>${totals.requests}</b> 次请求`
+    `<b>${totals.requests}</b> 次请求`,
+    `<b>${credits(totals.credits)}</b> 积分`
   ].join(" · ");
   const money = $("#usage-estimate");
   const unbilled = Number(totals.unbilledRequests) || 0;
   money.hidden = false;
   money.textContent = unbilled > 0
-    ? `其中 ${unbilled} 次请求上游未逐请求计费（按周期额度结算）；积分按各账号额度窗口的实际扣减统计`
-    : consumed > 0
-      ? "按各账号上游额度窗口的实际扣减汇总；不同供应商不统一折算人民币"
-      : "还没有记录到账号积分扣减";
+    ? `其中 ${unbilled} 次请求上游未逐请求计费（按周期额度结算）；趋势图按各账号每日请求次数统计`
+    : "趋势图按各账号每日请求次数统计";
 
   // The range control comes back with the report, so a stale tab can't
   // leave the page showing one range and offering another.
@@ -94,7 +92,7 @@ function renderUsage() {
   const stamp = usage.at ? new Date(usage.at).toLocaleTimeString("zh-CN", { hour12: false }) : "";
   $("#usage-updated").textContent = stamp ? `更新于 ${stamp}` : "";
 
-  renderUsageChart(series, accountConsumption);
+  renderUsageChart(series, accountRequests);
   renderUsageQuota(quota);
   renderUsageModels(models, totals);
   renderUsageRecent();
@@ -155,21 +153,22 @@ function trendPath(points) {
 
 const ACCOUNT_COLORS = ["#4f7d60", "#3b6f9e", "#6d5bd0", "#c47a1f", "#2f8f8a", "#a8503f", "#8b5f8f", "#65752f"];
 
-function renderUsageChart(series, consumption = { dates: [], accounts: [], total: 0 }) {
+function renderUsageChart(series, accountRequests = { dates: [], accounts: [], total: 0 }) {
   const node = $("#usage-chart");
-  const accounts = consumption.accounts || [];
+  const accounts = accountRequests.accounts || [];
   if (!accounts.length) {
-    node.innerHTML = '<div class="empty">所选区间内还没有账号积分消耗记录。</div>';
+    node.innerHTML = '<div class="empty">还没有开启「供模型」的账号。</div>';
     return;
   }
-  const dates = consumption.dates?.length ? consumption.dates : series.map((item) => item.date);
+  const dates = accountRequests.dates?.length ? accountRequests.dates : series.map((item) => item.date);
   const W = 720;
   const H = 236;
   const pad = { top: 26, right: 16, bottom: 30, left: 48 };
   const plotW = W - pad.left - pad.right;
   const plotH = H - pad.top - pad.bottom;
-  const maxCredits = Math.max(...accounts.flatMap((account) => account.values.map((item) => Number(item.credits) || 0)), 0);
-  const yMax = niceCeil(maxCredits * 1.12 || 1);
+  // Requests are whole numbers, so the axis is a count, never a fraction.
+  const peakRequests = Math.max(...accounts.flatMap((account) => account.values.map((item) => Number(item.requests) || 0)), 0);
+  const yMax = Math.max(1, niceCeil(peakRequests * 1.12 || 1));
   const n = dates.length;
   const xAt = (i) => (n === 1 ? pad.left + plotW / 2 : pad.left + (plotW * i) / (n - 1));
   const yAt = (v) => pad.top + plotH - (Math.max(0, Number(v) || 0) / yMax) * plotH;
@@ -178,12 +177,13 @@ function renderUsageChart(series, consumption = { dates: [], accounts: [], total
   const pad2 = (v) => String(v).padStart(2, "0");
   const todayKey = `${today.getFullYear()}-${pad2(today.getMonth() + 1)}-${pad2(today.getDate())}`;
   const nameOf = (account) => state.accountMasked ? maskName(account.label) : account.label;
+  const count = (value) => new Intl.NumberFormat("zh-CN").format(Math.round(Number(value) || 0));
 
   // Horizontal guides at 0, half and full scale, labelled on the left gutter.
   const grid = [0, 0.5, 1].map((t) => {
     const y = pad.top + plotH * (1 - t);
     return `<line class="trend-grid" x1="${pad.left}" y1="${y.toFixed(1)}" x2="${W - pad.right}" y2="${y.toFixed(1)}"></line>` +
-      `<text class="trend-axis" x="${pad.left - 10}" y="${(y + 3.5).toFixed(1)}" text-anchor="end">${credits(yMax * t)}</text>`;
+      `<text class="trend-axis" x="${pad.left - 10}" y="${(y + 3.5).toFixed(1)}" text-anchor="end">${count(yMax * t)}</text>`;
   }).join("");
 
   // One label per point while they fit; a 15-day range thins to every other
@@ -200,19 +200,14 @@ function renderUsageChart(series, consumption = { dates: [], accounts: [], total
     return `<text class="trend-axis trend-x" x="${xAt(i).toFixed(1)}" y="${H - 8}" text-anchor="middle">${esc(label)}</text>`;
   }).join("");
 
-  // Each account gets its own colour and its own actual-credit series. No
-  // token line and no estimate is mixed into this chart.
+  // One line per account, each in its own colour.
   const lines = accounts.map((account, index) => {
     const color = ACCOUNT_COLORS[index % ACCOUNT_COLORS.length];
-    // Unknown days are not zero-spend days. They contribute no point at all,
-    // rather than a misleading flat line along the floor.
-    const known = account.values.filter((item) => item.known !== false);
-    const points = known.map((item) => ({ x: xAt(account.values.indexOf(item)), y: yAt(item.credits), item }));
+    const points = account.values.map((item, i) => ({ x: xAt(i), y: yAt(item.requests), item }));
     const path = points.length > 1 ? trendPath(points) : "";
-    const dots = known.filter((item) => item.credits > 0).map((item) => {
-      const i = account.values.indexOf(item);
-      return `<circle class="trend-account-dot" data-account="${esc(account.id)}" cx="${xAt(i).toFixed(1)}" cy="${yAt(item.credits).toFixed(1)}" r="3.2" stroke="${color}"></circle>`;
-    }).join("");
+    const dots = account.values.map((item, i) => item.requests > 0
+      ? `<circle class="trend-account-dot" data-account="${esc(account.id)}" cx="${xAt(i).toFixed(1)}" cy="${yAt(item.requests).toFixed(1)}" r="3.2" stroke="${color}"></circle>`
+      : "").join("");
     return {
       account,
       color,
@@ -222,19 +217,15 @@ function renderUsageChart(series, consumption = { dates: [], accounts: [], total
 
   const slot = n === 1 ? plotW : plotW / (n - 1);
   const days = dates.map((date, i) => {
-    const parts = accounts.map((account, index) => ({
+    const parts = accounts.map((account) => ({
       account,
-      color: ACCOUNT_COLORS[index % ACCOUNT_COLORS.length],
-      credits: Number(account.values[i]?.credits) || 0,
-      known: account.values[i]?.known !== false
+      requests: Number(account.values[i]?.requests) || 0
     }));
-    const total = parts.reduce((sum, item) => sum + (item.known ? item.credits : 0), 0);
-    const knownParts = parts.filter((item) => item.known);
+    const total = parts.reduce((sum, item) => sum + item.requests, 0);
     const detail = [
       date,
-      knownParts.length ? `当日合计 ${credits(total)} 积分` : "当日无实际扣减记录",
-      ...knownParts.filter((item) => item.credits > 0).map((item) => `${nameOf(item.account)} ${credits(item.credits)}`),
-      `请求 ${series[i]?.requests || 0} 次`
+      `当日合计 ${count(total)} 次请求`,
+      ...parts.filter((item) => item.requests > 0).map((item) => `${nameOf(item.account)} ${count(item.requests)} 次`)
     ].join("\n");
     const x = xAt(i);
     return `<g class="usage-day" data-tip="${esc(detail)}">` +
@@ -248,18 +239,17 @@ function renderUsageChart(series, consumption = { dates: [], accounts: [], total
   let peak = null;
   for (const account of accounts) {
     for (const item of account.values) {
-      if (item.known === false) continue;
-      if (!peak || item.credits > peak.credits) peak = { account, ...item };
+      if (!peak || item.requests > peak.requests) peak = { account, ...item };
     }
   }
   const peakIndex = peak ? dates.indexOf(peak.date) : -1;
-  const peakLabel = peak && peak.credits > 0
-    ? `<text class="trend-peak" x="${xAt(peakIndex).toFixed(1)}" y="${(yAt(peak.credits) - 11).toFixed(1)}" text-anchor="middle">${credits(peak.credits)}</text>`
+  const peakLabel = peak && peak.requests > 0
+    ? `<text class="trend-peak" x="${xAt(peakIndex).toFixed(1)}" y="${(yAt(peak.requests) - 11).toFixed(1)}" text-anchor="middle">${count(peak.requests)}</text>`
     : "";
 
   node.innerHTML = `
     <div class="usage-trend">
-      <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="各账号每日实际积分消耗">
+      <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="各账号每日请求次数">
         ${grid}
         ${lines.map((line) => line.svg).join("")}
         ${days}
@@ -268,11 +258,11 @@ function renderUsageChart(series, consumption = { dates: [], accounts: [], total
       </svg>
     </div>
     <div class="usage-legend">
-      ${lines.map((line) => `<span><i class="legend-swatch" style="background:${line.color}"></i>${esc(nameOf(line.account))} ${credits(line.account.total)}</span>`).join("")}
+      ${lines.map((line) => `<span><i class="legend-swatch" style="background:${line.color}"></i>${esc(nameOf(line.account))} ${count(line.account.total)} 次</span>`).join("")}
     </div>
-    <p class="usage-chart-note">${peak && peak.credits > 0
-      ? `${esc(peak.date)} ${esc(nameOf(peak.account))} 单日消耗最高 · ${credits(peak.credits)} 积分`
-      : "各账号按上游额度窗口的实际扣减绘制"}</p>`;
+    <p class="usage-chart-note">${peak && peak.requests > 0
+      ? `${esc(peak.date)} ${esc(nameOf(peak.account))} 单日请求最多 · ${count(peak.requests)} 次`
+      : "所选区间内还没有请求"}</p>`;
 }
 
 // The free-model allowance card used to sit here. It restated the credit

@@ -16,7 +16,7 @@ import { installWindowsTask, uninstallWindowsTask, startupDir } from "./windows-
 import { checkinOverview, forgetCheckinAccount, runCheckins, startCheckinScheduler, updateSettings } from "./checkin.js";
 import { applyUpdate, autoUpdate, checkUpdates, listPlugins, rollbackPlugin, stageUpdate } from "./plugin-store.js";
 import { summary as usageSummary, RANGES, billedRates, rangeStart, rangeEnd } from "./usage.js";
-import { recordConsumption, consumptionSeries } from "./credit-ledger.js";
+import { recordConsumption, consumptionSeries, requestSeries } from "./credit-ledger.js";
 import * as mcpServers from "./mcp-servers.js";
 import * as mcpDeploy from "./mcp-deploy.js";
 import * as skills from "./skills.js";
@@ -923,22 +923,15 @@ export function createControlCenter({
       });
       report.ranges = RANGES.map(({ key, label, days }) => ({ key, label, days }));
       report.at = Date.now();
-      // The trend is grouped by account, in the account's own real credits.
-      // Journal-backed WorkBuddy history is included by consumptionSeries;
-      // estimates and token counts are deliberately not part of this figure.
+      // The trend counts requests per account per day. Every request names the
+      // account that served it, so this is exact for all four suppliers and
+      // needs no credit meter — some of them report no per-request charge.
       const consumptionAccounts = typeof instance.routableAccounts === "function"
         ? await instance.routableAccounts().catch(() => [])
         : (await instance.accounts().catch(() => [])).filter((account) => account.routable === true && account.enabled);
-      // Read the same account windows the quota cards use before drawing. A
-      // supplier that was never polled in the background must not be left out
-      // of the chart just because the route account was the only one refreshed.
-      await Promise.all(consumptionAccounts.map((account) =>
-        refreshUsage(instance, account.id).catch(() => null)
-      ));
-      report.accountConsumption = await consumptionSeries({
-        env,
+      report.accountRequests = requestSeries({
         accounts: consumptionAccounts,
-        rows,
+        accountDays: report.accountDays,
         dates: report.series.map((item) => item.date)
       });
       // The account's own credits ride along as `quota`, so the page never

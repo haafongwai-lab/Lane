@@ -181,11 +181,21 @@ export function summary(requests = [], { range = "today", now = Date.now(), rate
   const byDay = new Map(keys.map((key) => [key, { date: key, ...newCounter() }]));
   const byModel = new Map();
   const byAgent = new Map();
+  // Requests per account per day. This is exact — every request carries the
+  // account that served it — so the trend no longer depends on a credit meter
+  // that some suppliers do not report per request.
+  const byAccountDay = new Map();
 
   for (const request of requests) {
     if (!Number.isFinite(request?.startedAt) || request.startedAt < startAt) continue;
     const day = localDateKey(new Date(request.startedAt));
     if (!wanted.has(day)) continue;
+
+    const accountId = String(request.accountId || "");
+    const accountRow = byAccountDay.get(accountId) || { id: accountId, days: new Map(), total: 0 };
+    accountRow.days.set(day, (accountRow.days.get(day) || 0) + 1);
+    accountRow.total += 1;
+    byAccountDay.set(accountId, accountRow);
 
     // The declared multiple is display-only (the models table shows ×rate);
     // costing goes through the calibrated price inside creditSplit.
@@ -246,6 +256,13 @@ export function summary(requests = [], { range = "today", now = Date.now(), rate
     to: keys[keys.length - 1],
     totals: round(totals),
     series: [...byDay.values()].map(round),
+    // Per-account daily request counts, keyed by the account that served each
+    // request. A day with no request is a real 0 here, not missing data.
+    accountDays: [...byAccountDay.values()].map((row) => ({
+      id: row.id,
+      total: row.total,
+      days: Object.fromEntries(row.days)
+    })),
     models,
     agents: [...byAgent.values()].sort(order),
     // The same length of time immediately before this range, for the

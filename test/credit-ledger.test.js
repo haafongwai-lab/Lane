@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { recordConsumption, consumptionSeries } from "../src/credit-ledger.js";
+import { recordConsumption, consumptionSeries, requestSeries } from "../src/credit-ledger.js";
 
 /** Actual credit consumption from the account's own meter, not token estimates. */
 
@@ -181,6 +181,52 @@ test("an account no longer in the pool does not add a historical line", async (t
   });
   assert.deepEqual(report.accounts.map((account) => account.id), ["current"]);
   assert.equal(report.total, 0, "the old account's 400 is not attributed to the current pool");
+});
+
+test("the request series counts each account's requests per day", () => {
+  const report = requestSeries({
+    dates: ["2026-11-21", "2026-11-22"],
+    accountDays: [
+      { id: "wb", total: 5, days: { "2026-11-21": 3, "2026-11-22": 2 } },
+      { id: "ca", total: 4, days: { "2026-11-22": 4 } }
+    ],
+    accounts: [
+      { id: "wb", label: "WorkBuddy", provider: "workbuddy" },
+      { id: "ca", label: "CodeArts", provider: "codearts" }
+    ]
+  });
+  const byId = new Map(report.accounts.map((account) => [account.id, account]));
+  assert.deepEqual(byId.get("wb").values.map((item) => item.requests), [3, 2]);
+  assert.deepEqual(byId.get("ca").values.map((item) => item.requests), [0, 4],
+    "a day with no request is a real zero");
+  assert.equal(byId.get("wb").total, 5);
+  assert.equal(report.total, 9);
+});
+
+test("every account in the pool gets a series even with no requests at all", () => {
+  const report = requestSeries({
+    dates: ["2026-11-22"],
+    accountDays: [],
+    accounts: [
+      { id: "a", label: "A", provider: "trae" },
+      { id: "b", label: "B", provider: "qoder" }
+    ]
+  });
+  assert.equal(report.accounts.length, 2);
+  for (const account of report.accounts) {
+    assert.equal(account.total, 0);
+    assert.deepEqual(account.values, [{ date: "2026-11-22", requests: 0 }]);
+  }
+});
+
+test("an account that left the pool adds no historical line", () => {
+  const report = requestSeries({
+    dates: ["2026-11-22"],
+    accountDays: [{ id: "gone", total: 99, days: { "2026-11-22": 99 } }],
+    accounts: [{ id: "now", label: "Now", provider: "workbuddy" }]
+  });
+  assert.deepEqual(report.accounts.map((account) => account.id), ["now"]);
+  assert.equal(report.total, 0);
 });
 
 test("an invalid or uncosted usage response records nothing", async (t) => {

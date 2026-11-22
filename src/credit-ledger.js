@@ -96,6 +96,42 @@ export async function recordConsumption({ env = process.env, accountId, usage, a
 }
 
 /**
+ * Daily request counts per account for the trend chart.
+ *
+ * Every journal row names the account that served it, so this count is exact
+ * for all four suppliers — unlike a credit meter, which several of them do not
+ * report per request. A day with no request is a real zero here: the absence of
+ * a request is itself the measurement, so nothing has to be left unknown.
+ *
+ * Only accounts currently in the model pool get a line, matching the pool the
+ * user configured. An account that left the pool keeps its history out of the
+ * chart rather than adding a line nobody is serving from.
+ */
+export function requestSeries({ accounts = [], accountDays = [], dates = [] }) {
+  const counted = new Map(accountDays.map((row) => [String(row.id), row.days || {}]));
+  const out = [];
+  for (const account of accounts) {
+    if (!account?.id) continue;
+    const days = counted.get(String(account.id)) || {};
+    const values = dates.map((date) => ({ date, requests: Number(days[date]) || 0 }));
+    const total = values.reduce((sum, item) => sum + item.requests, 0);
+    out.push({
+      id: account.id,
+      label: account.label || account.id,
+      provider: account.provider || providerOfSite(account.site),
+      total,
+      values
+    });
+  }
+  out.sort((a, b) => b.total - a.total || String(a.label).localeCompare(String(b.label)));
+  return {
+    dates: [...dates],
+    accounts: out,
+    total: out.reduce((sum, account) => sum + account.total, 0)
+  };
+}
+
+/**
  * The daily per-account credit series for the chart.
  *
  * A day's figure is the day's own consumption: the latest cumulative reading

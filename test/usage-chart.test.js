@@ -7,9 +7,9 @@ import { credits, rmb } from "../desktop/format.js";
 import { rendererSource } from "./renderer-source.js";
 
 /**
- * The daily consumption chart: one coloured line per account, using the
- * account's own real credit meter. Token counts and estimated credits are not
- * part of this chart.
+ * The daily trend: one coloured line per account, counting that account's
+ * requests on each day. Request counts are exact for every supplier, so no
+ * credit meter or estimate is involved.
  */
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -20,34 +20,33 @@ const from = APP.indexOf("function niceCeil(");
 const to = APP.indexOf("function renderUsageQuota(", from);
 const body = APP.slice(from, to);
 const esc = (v) => String(v ?? "");
-const compact = (number) => String(Math.round(Number(number) || 0));
 const maskName = (value) => `mask:${value}`;
 const state = { accountMasked: false };
 const niceCeil = new Function(body + "\nreturn niceCeil;")();
 const trendPath = new Function(body + "\nreturn trendPath;")();
 
-function consumption(accounts, dates) {
+function requestReport(accounts, dates) {
   const rows = accounts.map((account) => ({
     ...account,
-    values: dates.map((date, index) => ({ date, credits: account.values[index] || 0 })),
-    total: account.values.reduce((sum, value) => sum + (value || 0), 0)
+    values: dates.map((date, index) => ({ date, requests: account.requests[index] || 0 })),
+    total: account.requests.reduce((sum, value) => sum + (value || 0), 0)
   }));
   return { dates, accounts: rows, total: rows.reduce((sum, account) => sum + account.total, 0) };
 }
 
 function render(series, report) {
   const node = { innerHTML: "" };
-  new Function("$", "credits", "rmb", "compact", "esc", "state", "maskName", body + "\nreturn renderUsageChart;")(
-    () => node, credits, rmb, compact, esc, state, maskName
+  new Function("$", "credits", "rmb", "esc", "state", "maskName", body + "\nreturn renderUsageChart;")(
+    () => node, credits, rmb, esc, state, maskName
   )(series, report);
   return node.innerHTML;
 }
 
 const dates = ["2026-11-01", "2026-11-02", "2026-11-03"];
-const series = dates.map((date, index) => ({ date, requests: index + 1, credits: 0, totalTokens: 1000 }));
+const series = dates.map((date, index) => ({ date, requests: index + 1, credits: 0, totalTokens: 0 }));
 const accounts = [
-  { id: "wb", label: "WorkBuddy 账号", provider: "workbuddy", values: [10, 20, 30] },
-  { id: "ca", label: "CodeArts 账号", provider: "codearts", values: [5, 0, 15] }
+  { id: "wb", label: "WorkBuddy 账号", provider: "workbuddy", requests: [10, 20, 30] },
+  { id: "ca", label: "CodeArts 账号", provider: "codearts", requests: [5, 0, 15] }
 ];
 
 test("the scale rounds up to a tight, readable ceiling", () => {
@@ -66,62 +65,53 @@ test("the curve touches every point without overshooting it", () => {
   assert.ok(numbers.every((value) => value >= 0 && value <= 100));
 });
 
-test("each account gets its own coloured actual-credit line", () => {
-  const html = render(series, consumption(accounts, dates));
+test("each account gets its own coloured line of request counts", () => {
+  const html = render(series, requestReport(accounts, dates));
   const lines = [...html.matchAll(/class="trend-account-line" data-account="([^"]+)"[^>]*stroke="([^"]+)"/g)];
   assert.equal(lines.length, 2, "one line per account");
   assert.deepEqual(lines.map((match) => match[1]), ["wb", "ca"]);
   assert.notEqual(lines[0][2], lines[1][2], "the accounts use different colours");
-  assert.match(html, /WorkBuddy 账号 60/);
-  assert.match(html, /CodeArts 账号 20/);
-  assert.doesNotMatch(html, /trend-token-line|trend-token-axis|legend-token/, "no token series remains");
-  assert.doesNotMatch(html, /含估算|估算积分/, "no estimated credits are drawn");
+  assert.match(html, /WorkBuddy 账号 60 次/);
+  assert.match(html, /CodeArts 账号 20 次/);
+  assert.match(html, /aria-label="各账号每日请求次数"/);
+  assert.doesNotMatch(html, /trend-token-line|trend-token-axis|legend-token/, "no token series is drawn");
 });
 
-test("the daily hover lists every account's actual consumption and the total", () => {
-  const html = render(series, consumption(accounts, dates));
-  assert.match(html, /当日合计 45 积分/);
-  assert.match(html, /WorkBuddy 账号 30/);
-  assert.match(html, /CodeArts 账号 15/);
-  assert.match(html, /2026-11-03 WorkBuddy 账号 单日消耗最高 · 30 积分/);
+test("the chart counts requests, not credits", () => {
+  const html = render(series, requestReport(accounts, dates));
+  assert.doesNotMatch(html, /积分/, "no credit figure appears in the trend");
+  assert.match(html, /当日合计 45 次请求/);
+  assert.match(html, /2026-11-03 WorkBuddy 账号 单日请求最多 · 30 次/);
 });
 
-test("a supplied account with no recorded day stays in the legend without a fake zero line", () => {
-  const html = render(series, {
-    dates,
-    total: 0,
-    accounts: [{
-      id: "empty",
-      label: "Empty",
-      provider: "codearts",
-      total: 0,
-      values: dates.map((date) => ({ date, credits: null, known: false }))
-    }]
-  });
-  assert.match(html, /Empty 0/, "the supplied account is still listed");
-  assert.doesNotMatch(html, /data-account="empty"/, "an unknown day is not drawn as a zero point");
-  assert.match(html, /当日无实际扣减记录/);
+test("a zero-request day is a real zero, and the account keeps its line", () => {
+  const html = render(series, requestReport(accounts, dates));
+  // CodeArts asked nothing on 11-02: the line passes through 0 rather than
+  // disappearing, because a missing request is itself a measurement.
+  const dots = (html.match(/data-account="ca"/g) || []).length;
+  assert.equal(dots, 3, "a line plus the two days that had requests");
+  assert.match(html, /CodeArts 账号 20 次/);
 });
 
 test("a 15-day range thins its x labels instead of crowding them", () => {
   const manyDates = Array.from({ length: 15 }, (_, i) => `2026-11-${String(i + 1).padStart(2, "0")}`);
   const manySeries = manyDates.map((date) => ({ date, requests: 1, credits: 0, totalTokens: 0 }));
-  const html = render(manySeries, consumption([{ id: "a", label: "A", provider: "codearts", values: manyDates.map(() => 1) }], manyDates));
+  const html = render(manySeries, requestReport([{ id: "a", label: "A", provider: "codearts", requests: manyDates.map(() => 1) }], manyDates));
   const labels = (html.match(/class="trend-axis trend-x"/g) || []).length;
   assert.ok(labels >= 5 && labels <= 8, `expected 5-8 x labels, got ${labels}`);
 });
 
 test("a single day draws markers without inventing a line", () => {
   const oneDate = ["2026-11-07"];
-  const oneSeries = [{ date: oneDate[0], requests: 3, credits: 0, totalTokens: 500 }];
-  const html = render(oneSeries, consumption([{ id: "a", label: "A", provider: "codearts", values: [12] }], oneDate));
+  const oneSeries = [{ date: oneDate[0], requests: 3, credits: 0, totalTokens: 0 }];
+  const html = render(oneSeries, requestReport([{ id: "a", label: "A", provider: "codearts", requests: [12] }], oneDate));
   assert.equal((html.match(/class="trend-account-dot"/g) || []).length, 1);
   assert.doesNotMatch(html, /class="trend-account-line"/);
 });
 
-test("an empty account series says there is no recorded consumption", () => {
+test("no account in the pool says so instead of drawing an empty chart", () => {
   const html = render(series, { dates, accounts: [], total: 0 });
-  assert.match(html, /还没有账号积分消耗记录/);
+  assert.match(html, /还没有开启「供模型」的账号/);
 });
 
 test("account line styles keep the markers readable in both themes", () => {

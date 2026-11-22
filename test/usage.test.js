@@ -126,6 +126,21 @@ test("billed and estimated credits are never added", () => {
   assert.ok(Math.abs(report.totals.estimatedCredits - 45_500 / 1e6 * 0.11) < 1e-9);
 });
 
+test("requests are counted per account per day", () => {
+  const rows = [
+    request({ id: "a", accountId: "wb", startedAt: at("2026-10-22T09:00:00") }),
+    request({ id: "b", accountId: "wb", startedAt: at("2026-10-22T10:00:00") }),
+    request({ id: "c", accountId: "ca", startedAt: at("2026-10-22T11:00:00") }),
+    request({ id: "d", accountId: "ca", startedAt: at("2026-10-21T11:00:00") })
+  ];
+  const report = summary(rows, { range: "7d", now: NOW });
+  const byId = new Map(report.accountDays.map((row) => [row.id, row]));
+  assert.deepEqual(byId.get("wb").days, { "2026-10-22": 2 });
+  assert.equal(byId.get("wb").total, 2);
+  assert.equal(byId.get("ca").days["2026-10-22"], 1);
+  assert.equal(byId.get("ca").days["2026-10-21"], 1);
+});
+
 test("billedRates calibrates a price only from enough billed traffic", () => {
   const rows = [
     request({ id: "a", model: "glm", credits: 5.4, creditsSource: "upstream", inputTokens: 1_000_000, outputTokens: 0, totalTokens: 1_000_000 }),
