@@ -931,9 +931,14 @@ h1 {
    row still reads as one line of column names. */
 .model-head-filter { display: flex; min-width: 0; align-items: center; }
 .model-head-filter .dsh-select-trigger {
-  width: 100%;
+  /* Hug the label: the base trigger spreads with space-between, which pushed
+     the caret to the far edge of a wide column and left it floating away from
+     the text it belongs to. */
+  width: auto;
+  max-width: 100%;
   min-width: 0;
-  gap: 4px;
+  justify-content: flex-start;
+  gap: 6px;
   padding: 2px 0;
   border: 0;
   border-radius: 0;
@@ -942,6 +947,11 @@ h1 {
   font: inherit;
   letter-spacing: inherit;
   text-transform: inherit;
+}
+.model-head-filter .dsh-select-trigger > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .model-head-filter .dsh-select-trigger:hover { background: transparent; color: var(--text); }
 .model-head-filter .dsh-select-caret { width: 8px; height: 5px; flex-basis: 8px; }

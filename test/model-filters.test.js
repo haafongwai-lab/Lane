@@ -101,4 +101,13 @@ test("the page re-renders from the controls, not from a stale copy", () => {
   assert.match(MODELS, /modelMatches\(model, status/);
   assert.match(MODELS, /没有符合当前筛选条件的模型/);
   assert.match(CSS, /\.model-head-filter \.dsh-select-trigger/);
+  // The caret must sit beside its label, not at the far edge of the column:
+  // the base trigger spreads with space-between, which floated the arrow away
+  // from the text.
+  const trigger = CSS.slice(
+    CSS.indexOf(".model-head-filter .dsh-select-trigger"),
+    CSS.indexOf(".model-head-filter .dsh-select-trigger:hover")
+  );
+  assert.match(trigger, /width: auto/);
+  assert.match(trigger, /justify-content: flex-start/);
 });
