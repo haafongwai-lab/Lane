@@ -78,7 +78,19 @@ test("search and the two filters compose", () => {
   assert.equal(modelMatches(model, status, { search: "deepseek", context: "900k" }), false);
 });
 
+test("the upstream filter keeps only one provider's models", () => {
+  const wb = { id: "hy4flash", provider: "workbuddy" };
+  const tr = { id: "trae:glm-5.3", provider: "trae" };
+  assert.equal(modelMatches(wb, ok, { provider: "workbuddy" }), true);
+  assert.equal(modelMatches(tr, ok, { provider: "workbuddy" }), false);
+  assert.equal(modelMatches(tr, ok, { provider: "trae" }), true);
+  assert.equal(modelMatches(wb, ok, { provider: "all" }), true);
+  // A catalogue written before `provider` existed still filters on owned_by.
+  assert.equal(modelMatches({ id: "old", owned_by: "qoder" }, ok, { provider: "qoder" }), true);
+});
+
 test("both column headers carry a filter control", () => {
+  assert.match(HTML, /id="model-provider-filter"/);
   assert.match(HTML, /id="model-context-filter"/);
   assert.match(HTML, /data-value="900k"[^>]*>大于 900K</);
   assert.match(HTML, /id="model-status-filter"/);
@@ -90,7 +102,39 @@ test("both column headers carry a filter control", () => {
   // The header must keep its six tracks: a filter lives inside a column, it
   // does not add one.
   const head = HTML.slice(HTML.indexOf('<div class="model-head">'), HTML.indexOf('<div id="model-list">'));
-  assert.equal((head.match(/class="model-head-filter dsh-select"/g) || []).length, 2);
+  assert.equal((head.match(/class="model-head-filter dsh-select"/g) || []).length, 3);
+});
+
+test("the upstream filter uses the same menu as 添加账号", () => {
+  const menu = HTML.slice(
+    HTML.indexOf('id="model-provider-menu"'),
+    HTML.indexOf("</div>", HTML.indexOf('data-value="codearts" aria-checked="false"'))
+  );
+  // Same .add-menu shell, same icon + name + note rows as the account picker.
+  assert.match(HTML, /class="add-menu" id="model-provider-menu"/);
+  for (const provider of ["workbuddy", "trae", "qoder", "codearts"]) {
+    assert.match(menu, new RegExp(`data-value="${provider}"`));
+  }
+  assert.match(menu, /assets\/workbuddy-official\.svg/);
+  assert.match(menu, /assets\/trae-official-256\.png/);
+  assert.match(menu, /assets\/qoder-official-256\.png/);
+  assert.match(menu, /assets\/codearts-official\.svg/);
+  assert.equal((menu.match(/<small>/g) || []).length, 5, "全部上游 plus one note per provider");
+});
+
+test("the 900K context and 免费可用 filters are on by default", () => {
+  const context = HTML.slice(HTML.indexOf('id="model-context-filter"'), HTML.indexOf('id="model-status-filter"'));
+  assert.match(context, /data-value="900k"/);
+  assert.match(context, /上下文：大于 900K/);
+  assert.match(context, /data-value="900k" aria-checked="true"/);
+  const status = HTML.slice(HTML.indexOf('id="model-status-filter"'), HTML.indexOf("给 Agent 用"));
+  assert.match(status, /data-value="free"/);
+  assert.match(status, /状态：免费可用/);
+  assert.match(status, /data-value="free" aria-checked="true"/);
+  // The renderer's fallbacks agree with the markup, so a snapshot rendered
+  // before the menus paint is not briefly unfiltered.
+  assert.match(MODELS, /#model-context-filter"\)\?\.dataset\.value \|\| "900k"/);
+  assert.match(MODELS, /#model-status-filter"\)\?\.dataset\.value \|\| "free"/);
 });
 
 test("the page re-renders from the controls, not from a stale copy", () => {

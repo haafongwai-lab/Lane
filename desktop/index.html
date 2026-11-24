@@ -412,27 +412,39 @@
             <span class="model-count" id="model-count"></span>
           </div>
           <div class="model-head">
-            <span>模型</span>
-            <span class="model-head-filter dsh-select" id="model-context-filter" data-value="all">
+            <span class="model-head-filter dsh-select" id="model-provider-filter" data-value="all">
+              <button type="button" class="dsh-select-trigger" id="model-provider-trigger" aria-haspopup="menu" aria-expanded="false" aria-label="按上游供应商筛选">
+                <span id="model-provider-label">模型：全部上游</span>
+                <svg class="dsh-select-caret" viewBox="0 0 10 6" aria-hidden="true"><path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
+              <div class="add-menu" id="model-provider-menu" role="menu" hidden>
+                <button type="button" role="menuitemradio" data-value="all" aria-checked="true"><i class="model-provider-all">全</i><span><b>全部上游</b><small>不按供应商筛选</small></span></button>
+                <button type="button" role="menuitemradio" data-value="workbuddy" aria-checked="false"><img src="assets/workbuddy-official.svg" alt=""><span><b>WorkBuddy</b><small>国内版 / 海外版</small></span></button>
+                <button type="button" role="menuitemradio" data-value="trae" aria-checked="false"><img src="assets/trae-official-256.png" alt=""><span><b>Trae</b><small>Trae CN / Trae Global</small></span></button>
+                <button type="button" role="menuitemradio" data-value="qoder" aria-checked="false"><img src="assets/qoder-official-256.png" alt=""><span><b>Qoder</b><small>Qoder / Qoder CN</small></span></button>
+                <button type="button" role="menuitemradio" data-value="codearts" aria-checked="false"><img src="assets/codearts-official.svg" alt=""><span><b>CodeArts</b><small>华为云码道</small></span></button>
+              </div>
+            </span>
+            <span class="model-head-filter dsh-select" id="model-context-filter" data-value="900k">
               <button type="button" class="dsh-select-trigger" id="model-context-trigger" aria-haspopup="menu" aria-expanded="false" aria-label="按上下文筛选">
-                <span id="model-context-label">上下文：全部</span>
+                <span id="model-context-label">上下文：大于 900K</span>
                 <svg class="dsh-select-caret" viewBox="0 0 10 6" aria-hidden="true"><path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
               </button>
               <div class="dsh-menu" id="model-context-menu" role="menu" hidden>
-                <button type="button" role="menuitemradio" data-value="all" aria-checked="true">全部上下文</button>
-                <button type="button" role="menuitemradio" data-value="900k" aria-checked="false">大于 900K</button>
+                <button type="button" role="menuitemradio" data-value="all" aria-checked="false">全部上下文</button>
+                <button type="button" role="menuitemradio" data-value="900k" aria-checked="true">大于 900K</button>
               </div>
             </span>
             <span>积分倍率</span>
             <span>来源</span>
-            <span class="model-head-filter dsh-select" id="model-status-filter" data-value="all">
+            <span class="model-head-filter dsh-select" id="model-status-filter" data-value="free">
               <button type="button" class="dsh-select-trigger" id="model-status-trigger" aria-haspopup="menu" aria-expanded="false" aria-label="按状态筛选">
-                <span id="model-status-label">状态：全部</span>
+                <span id="model-status-label">状态：免费可用</span>
                 <svg class="dsh-select-caret" viewBox="0 0 10 6" aria-hidden="true"><path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
               </button>
               <div class="dsh-menu" id="model-status-menu" role="menu" hidden>
-                <button type="button" role="menuitemradio" data-value="all" aria-checked="true">全部状态</button>
-                <button type="button" role="menuitemradio" data-value="free" aria-checked="false">免费可用</button>
+                <button type="button" role="menuitemradio" data-value="all" aria-checked="false">全部状态</button>
+                <button type="button" role="menuitemradio" data-value="free" aria-checked="true">免费可用</button>
               </div>
             </span>
             <span>给 Agent 用</span>

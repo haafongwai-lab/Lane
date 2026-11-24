@@ -354,16 +354,18 @@ export function rateBadge(rate) {
  * time instead, without inventing one when no reset was reported.
  */
 /**
- * The model page's two column filters.
+ * The model page's filters.
  *
- * `context: "900k"` is the strict "大于 900K" the label promises — a model at
- * exactly 900,000 tokens does not pass. `state: "free"` keeps only rows whose
- * status is 可用, which is the same status the column shows: a subscription-
- * locked or exhausted model is not what a free user can use right now.
+ * `provider` narrows to one upstream (the row's own `provider`, falling back to
+ * `owned_by` for a catalogue written before the field existed). `context:
+ * "900k"` is the strict "大于 900K" the label promises — a model at exactly
+ * 900,000 tokens does not pass. `state: "free"` keeps only rows whose status is
+ * 可用, which is the same status the column shows: a subscription-locked or
+ * exhausted model is not what a free user can use right now.
  */
 export const MODEL_CONTEXT_FLOOR = 900_000;
 
-export function modelMatches(model, status, { search = "", context = "all", state = "all" } = {}) {
+export function modelMatches(model, status, { search = "", provider = "all", context = "all", state = "all" } = {}) {
   if (search) {
     const needle = String(search).trim().toLowerCase();
     if (needle) {
@@ -371,6 +373,10 @@ export function modelMatches(model, status, { search = "", context = "all", stat
       const id = String(model?.id || "").toLowerCase();
       if (!name.includes(needle) && !id.includes(needle)) return false;
     }
+  }
+  if (provider !== "all") {
+    const owner = String(model?.provider || model?.owned_by || "workbuddy");
+    if (owner !== provider) return false;
   }
   if (context === "900k" && !(Number(model?.context) > MODEL_CONTEXT_FLOOR)) return false;
   if (state === "free" && status?.text !== "可用") return false;

@@ -956,6 +956,31 @@ h1 {
 .model-head-filter .dsh-select-trigger:hover { background: transparent; color: var(--text); }
 .model-head-filter .dsh-select-caret { width: 8px; height: 5px; flex-basis: 8px; }
 .model-head-filter .dsh-menu { left: 0; right: auto; }
+/* The 上游 filter is the same menu the 添加账号 control opens: an icon, the
+   name and a one-line note per provider. It sits in the header, so it opens
+   from the column's left edge and keeps the body's normal type instead of
+   inheriting the header's uppercase tracking. */
+.model-head-filter .add-menu {
+  top: calc(100% + 6px);
+  left: 0;
+  right: auto;
+  min-width: 214px;
+  text-transform: none;
+  letter-spacing: 0;
+}
+.model-provider-all {
+  width: 20px;
+  height: 20px;
+  flex: 0 0 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 5px;
+  background: var(--green-bg);
+  color: var(--green);
+  font: 600 10px/1 var(--font-sans);
+  font-style: normal;
+}
 /* A filter that is doing something says so in its own colour, so a short
    list is never mistaken for a broken catalogue. */
 .model-head-filter[data-active="true"] .dsh-select-trigger { color: var(--green); font-weight: 600; }

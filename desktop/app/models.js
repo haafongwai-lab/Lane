@@ -25,10 +25,11 @@ export function renderModels(models, freeAllowance = null, gate = null) {
   // A live search narrows what the page shows without touching the allowlist.
   const modelSearchEl = $("#model-search");
   const search = String((modelSearchEl?.value || "").trim()).toLowerCase();
-  // The two column filters read their own controls, so the page always
+  // The three column filters read their own controls, so the page always
   // re-renders to what the user selected rather than to a stale module copy.
-  const contextFilter = $("#model-context-filter")?.dataset.value || "all";
-  const statusFilter = $("#model-status-filter")?.dataset.value || "all";
+  const providerFilter = $("#model-provider-filter")?.dataset.value || "all";
+  const contextFilter = $("#model-context-filter")?.dataset.value || "900k";
+  const statusFilter = $("#model-status-filter")?.dataset.value || "free";
   // New entries are `provider:id`; a legacy bare id still matches every
   // provider, which is exactly how models.json behaves before migration.
   const enabled = new Set([
@@ -39,12 +40,18 @@ export function renderModels(models, freeAllowance = null, gate = null) {
   // what "免费可用" means, and recomputing it in two places invites drift.
   const rows = rowsData.map((model) => ({ model, status: modelStatus(model, freeAllowance) }));
   const visibleRows = rows.filter(({ model, status }) =>
-    modelMatches(model, status, { search, context: contextFilter, state: statusFilter }));
+    modelMatches(model, status, {
+      search, provider: providerFilter, context: contextFilter, state: statusFilter
+    }));
   const visible = visibleRows.map((row) => row.model);
-  const filtered = Boolean(search) || contextFilter !== "all" || statusFilter !== "all";
+  const filtered = Boolean(search) || providerFilter !== "all" || contextFilter !== "all" || statusFilter !== "all";
   // A filter that is doing something says so in its own colour, so a short
   // list is never mistaken for a broken catalogue.
-  for (const [selector, value] of [["#model-context-filter", contextFilter], ["#model-status-filter", statusFilter]]) {
+  for (const [selector, value] of [
+    ["#model-provider-filter", providerFilter],
+    ["#model-context-filter", contextFilter],
+    ["#model-status-filter", statusFilter]
+  ]) {
     const el = $(selector);
     if (el) el.dataset.active = String(value !== "all");
   }
@@ -120,8 +127,8 @@ $("#model-list").addEventListener("change", async (event) => {
   }
 });
 
-// The search box and the two column filters narrow the page's model rows; the
-// allowlist and the catalogue are untouched.
+// The search box and the three column filters narrow the page's model rows;
+// the allowlist and the catalogue are untouched.
 function rerenderModels() {
   // The status snapshot from a follower attached to an older gateway may not
   // carry `catalogue`; fall back to the models list it did send instead of
@@ -132,11 +139,22 @@ function rerenderModels() {
 const modelSearchEl = $("#model-search");
 modelSearchEl.addEventListener("input", rerenderModels);
 
-// The 上下文 / 状态 filters are the app's own menus (.dsh-select), not native
-// selects: each keeps its choice on the wrapper's data-value and paints its
-// own label, so a status poll re-rendering the list does not close the menu
+// The 上游 / 上下文 / 状态 filters are the app's own menus (.dsh-select), not
+// native selects: each keeps its choice on the wrapper's data-value and paints
+// its own label, so a status poll re-rendering the list does not close the menu
 // under the user's pointer.
 const MODEL_FILTERS = [
+  {
+    root: "#model-provider-filter", trigger: "#model-provider-trigger",
+    menu: "#model-provider-menu", label: "#model-provider-label",
+    titles: {
+      all: "模型：全部上游",
+      workbuddy: "模型：WorkBuddy",
+      trae: "模型：Trae",
+      qoder: "模型：Qoder",
+      codearts: "模型：CodeArts"
+    }
+  },
   {
     root: "#model-context-filter", trigger: "#model-context-trigger",
     menu: "#model-context-menu", label: "#model-context-label",
