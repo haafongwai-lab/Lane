@@ -93,3 +93,16 @@ test("account masking reaches the route and health cards too", () => {
   assert.match(app, /\$\("#health-account"\)\.textContent = shown/);
   assert.match(app, /renderAccounts\(\);\s*renderAccountIdentity\(\)/);
 });
+
+test("the run-now check-in action is quiet chrome, not a second primary button", () => {
+  const css = fs.readFileSync(path.join(HERE, "..", "desktop", "styles.css"), "utf8");
+  const block = css.slice(css.indexOf(".checkin-now {"), css.indexOf(".checkin-now[disabled]"));
+  // It sits in a bar of quiet chrome; a raised surface there read as a button
+  // dropped in from another design. The pill tint is what marks the action.
+  assert.match(block, /background: transparent/);
+  assert.match(block, /border-color: transparent/);
+  assert.match(block, /border-radius: 999px/);
+  assert.match(block, /\.checkin-now:hover:not\(\[disabled\]\)[\s\S]*?background: var\(--green-bg\)/);
+  // The override must come after .mini, or the base button wins on order.
+  assert.ok(css.indexOf(".checkin-now {") > css.indexOf(".mini {"), "the override follows .mini");
+});

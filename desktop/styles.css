@@ -2209,9 +2209,26 @@ h1 {
 .checkin-item b { font-weight: 600; text-align: right; }
 .checkin-item b.err { color: var(--red); }
 
-/* The run-now action lives in the schedule row, pushed to its right end;
-   its old centered block shape made the card read sparse. */
-.checkin-now { margin-left: auto; padding: 6px 12px; }
+/* The run-now action lives in the schedule row, pushed to its right end. The
+   raised white box it used to be read as a second primary button dropped into
+   a bar that is otherwise quiet chrome — especially in the dark theme, where
+   it was the only filled block in the row. It now rests as a plain action
+   label and only becomes a pill under the pointer, so the schedule stays the
+   thing the eye lands on and the button is still there when wanted. */
+.checkin-now {
+  margin-left: auto;
+  padding: 5px 12px;
+  border-color: transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--green-ink);
+}
+.checkin-now:hover:not([disabled]) {
+  border-color: transparent;
+  background: var(--green-bg);
+  color: var(--green-ink);
+}
+.checkin-now[disabled] { border-color: transparent; background: transparent; }
 
 @media (max-width: 700px) {
   .checkin-bar { flex-direction: column; align-items: stretch; }
