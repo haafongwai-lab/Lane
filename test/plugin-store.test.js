@@ -51,15 +51,20 @@ test("a provider loads the built-in copy until an external install exists", asyn
   assert.equal(externalUrl.href, new URL(`file:///${target.replaceAll("\\", "/")}/index.mjs`).href);
 });
 
-test("the archived npm tarball still yields the vendored file", async () => {
+test("the archived npm tarball still yields the vendored file's provenance", async () => {
   const tgz = await fs.readFile(path.join(ROOT, "vendor/originals/opencode-trae-auth-0.2.44.tgz"));
   const files = untar(tgz);
   const index = files.get("package/index.mjs");
   assert.ok(index, "package/index.mjs is in the tarball");
-  assert.equal(
-    (await fs.readFile(path.join(ROOT, "vendor/trae-auth/index.mjs"))).toString("utf8"),
-    index.toString("utf8")
-  );
+  assert.ok(index.length > 100_000, "the archive holds the full upstream file");
+  const copy = await fs.readFile(path.join(ROOT, "vendor/trae-auth/index.mjs"));
+  // The archive is the provenance, not a byte-for-byte replica: a local fix is
+  // allowed once NOTICE.md records it, the same rule the WorkBuddy copy
+  // follows.
+  if (copy.toString("utf8") !== index.toString("utf8")) {
+    const notice = await fs.readFile(path.join(ROOT, "vendor/trae-auth/NOTICE.md"), "utf8");
+    assert.match(notice, /## Local modifications[\s\S]*- \S/, "a modified copy must record its changes");
+  }
 });
 
 test("automatic update is off unless explicitly enabled", async (t) => {

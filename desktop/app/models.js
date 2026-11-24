@@ -1,5 +1,5 @@
 import { $ } from "./util.js";
-import { esc, modelStatus } from "../format.js";
+import { esc, modelStatus, modelMatches } from "../format.js";
 import { maskName, compact, creditRate, toast } from "./shared.js";
 import { state } from "./state.js";
 import { refresh } from "../app.js";
@@ -25,23 +25,34 @@ export function renderModels(models, freeAllowance = null, gate = null) {
   // A live search narrows what the page shows without touching the allowlist.
   const modelSearchEl = $("#model-search");
   const search = String((modelSearchEl?.value || "").trim()).toLowerCase();
+  // The two column filters read their own controls, so the page always
+  // re-renders to what the user selected rather than to a stale module copy.
+  const contextFilter = $("#model-context-filter")?.dataset.value || "all";
+  const statusFilter = $("#model-status-filter")?.dataset.value || "all";
   // New entries are `provider:id`; a legacy bare id still matches every
   // provider, which is exactly how models.json behaves before migration.
   const enabled = new Set([
     ...(Array.isArray(gate?.enabledKeys) ? gate.enabledKeys : []),
     ...(Array.isArray(gate?.enabledIds) ? gate.enabledIds : [])
   ]);
-  const visible = search
-    ? rowsData.filter((model) =>
-      String(model.name || model.id).toLowerCase().includes(search)
-      || String(model.id).toLowerCase().includes(search))
-    : rowsData;
+  // Status is computed once per model: the filter and the row must agree on
+  // what "免费可用" means, and recomputing it in two places invites drift.
+  const rows = rowsData.map((model) => ({ model, status: modelStatus(model, freeAllowance) }));
+  const visibleRows = rows.filter(({ model, status }) =>
+    modelMatches(model, status, { search, context: contextFilter, state: statusFilter }));
+  const visible = visibleRows.map((row) => row.model);
+  const filtered = Boolean(search) || contextFilter !== "all" || statusFilter !== "all";
+  // A filter that is doing something says so in its own colour, so a short
+  // list is never mistaken for a broken catalogue.
+  for (const [selector, value] of [["#model-context-filter", contextFilter], ["#model-status-filter", statusFilter]]) {
+    const el = $(selector);
+    if (el) el.dataset.active = String(value !== "all");
+  }
   const count = $("#model-count");
   if (count) count.textContent = gate?.corrupt
     ? "模型配置损坏，暂按未添加处理"
-    : search ? `${visible.length} / ${rowsData.length}` : `${rowsData.length} 个模型`;
-  list.innerHTML = visible.map((model) => {
-    const status = modelStatus(model, freeAllowance);
+    : filtered ? `${visible.length} / ${rowsData.length}` : `${rowsData.length} 个模型`;
+  list.innerHTML = visibleRows.map(({ model, status }) => {
     const provider = String(model.owned_by || model.provider || "workbuddy");
     const on = enabled.has(String(model.id)) || enabled.has(`${provider}:${model.id}`);
     // A switch in flight keeps its own state: the poll re-renders from the
@@ -79,7 +90,12 @@ export function renderModels(models, freeAllowance = null, gate = null) {
     </div>`;
   }).join("");
   if (!visible.length) {
-    list.innerHTML = '<div class="empty">没有匹配「' + esc(search) + '」的模型。</div>';
+    // A filter that hides everything is not an empty catalogue: say which
+    // state produced the empty page instead of claiming the search found
+    // nothing when no search is even running.
+    list.innerHTML = filtered
+      ? '<div class="empty">没有符合当前筛选条件的模型。</div>'
+      : '<div class="empty">登录账号后可读取模型目录。</div>';
   }
 }
 
@@ -104,11 +120,80 @@ $("#model-list").addEventListener("change", async (event) => {
   }
 });
 
-// The search box narrows the page's model rows; the allowlist is untouched.
-const modelSearchEl = $("#model-search");
-modelSearchEl.addEventListener("input", () => {
+// The search box and the two column filters narrow the page's model rows; the
+// allowlist and the catalogue are untouched.
+function rerenderModels() {
   // The status snapshot from a follower attached to an older gateway may not
   // carry `catalogue`; fall back to the models list it did send instead of
-  // making a search keystroke blank the page.
+  // making a keystroke blank the page.
   renderModels(state.snapshot?.catalogue || state.snapshot?.models || [], state.snapshot?.freeAllowance || null, state.snapshot?.modelGate || null);
+}
+
+const modelSearchEl = $("#model-search");
+modelSearchEl.addEventListener("input", rerenderModels);
+
+// The 上下文 / 状态 filters are the app's own menus (.dsh-select), not native
+// selects: each keeps its choice on the wrapper's data-value and paints its
+// own label, so a status poll re-rendering the list does not close the menu
+// under the user's pointer.
+const MODEL_FILTERS = [
+  {
+    root: "#model-context-filter", trigger: "#model-context-trigger",
+    menu: "#model-context-menu", label: "#model-context-label",
+    titles: { all: "上下文：全部", "900k": "上下文：大于 900K" }
+  },
+  {
+    root: "#model-status-filter", trigger: "#model-status-trigger",
+    menu: "#model-status-menu", label: "#model-status-label",
+    titles: { all: "状态：全部", free: "状态：免费可用" }
+  }
+];
+
+function paintFilter(spec) {
+  const root = $(spec.root);
+  const value = root?.dataset.value || "all";
+  for (const item of $(spec.menu)?.querySelectorAll("[data-value]") || []) {
+    item.setAttribute("aria-checked", String(item.dataset.value === value));
+  }
+  const label = $(spec.label);
+  if (label) label.textContent = spec.titles[value] || spec.titles.all;
+  if (root) root.dataset.active = String(value !== "all");
+}
+
+function closeFilter(spec) {
+  const menu = $(spec.menu);
+  if (menu) menu.hidden = true;
+  $(spec.trigger)?.setAttribute("aria-expanded", "false");
+}
+
+for (const spec of MODEL_FILTERS) {
+  $(spec.trigger)?.addEventListener("click", (event) => {
+    event.stopPropagation();
+    const menu = $(spec.menu);
+    const open = menu.hidden;
+    // Only one filter menu at a time: two open menus cover the same rows.
+    for (const other of MODEL_FILTERS) if (other !== spec) closeFilter(other);
+    menu.hidden = !open;
+    $(spec.trigger).setAttribute("aria-expanded", String(open));
+    if (open) menu.querySelector('[aria-checked="true"]')?.focus?.();
+  });
+  $(spec.menu)?.addEventListener("click", (event) => {
+    const item = event.target.closest("[data-value]");
+    if (!item) return;
+    $(spec.root).dataset.value = item.dataset.value;
+    closeFilter(spec);
+    paintFilter(spec);
+    rerenderModels();
+  });
+}
+
+document.addEventListener("click", (event) => {
+  for (const spec of MODEL_FILTERS) {
+    const menu = $(spec.menu);
+    if (!menu || menu.hidden) continue;
+    if (event.target.closest(spec.root)) continue;
+    closeFilter(spec);
+  }
 });
+
+for (const spec of MODEL_FILTERS) paintFilter(spec);

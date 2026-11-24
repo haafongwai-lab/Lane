@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { TraeProvider } from "../src/trae.js";
 import { ProviderRouter } from "../src/provider-router.js";
 import { setModelEnabled } from "../src/model-gate.js";
@@ -161,4 +162,40 @@ test("the provider router merges stores and remembers a Trae route", async (t) =
   assert.equal(resolved.id, "trae-model");
   const routed = await router.chat({});
   assert.equal(await routed.text(), "trae");
+});
+
+test("a subscription-locked Trae model keeps its flag in the catalogue", async (t) => {
+  const env = await tempEnv(t);
+  const hooks = hooksFor();
+  hooks.provider.models = async () => ({
+    "glm-5.4": { name: "GLM-5.4", limit: { context: 1000000 }, needsSubscription: true },
+    "glm-5.3": { name: "GLM-5.3", limit: { context: 1000000 } }
+  });
+  const provider = new TraeProvider({ env, factory: async () => hooks });
+  await provider.init();
+  await provider.finishSignIn(null, "trae-cn", {
+    type: "success", access: "a", refresh: "r", expires: Date.now() + 3600_000,
+    uid: "trae-lock", accountId: "Tester"
+  });
+  const models = await provider.listModels();
+  const locked = models.find((model) => model.id === "glm-5.4");
+  const free = models.find((model) => model.id === "glm-5.3");
+  assert.equal(locked.needsSubscription, true);
+  assert.equal(free.needsSubscription, undefined, "a model without the flag is not claimed to be locked");
+});
+
+test("the Trae plugin reads the free tier from the model's identity list", async () => {
+  const mod = await import(pathToFileURL(path.join(process.cwd(), "vendor", "trae-auth", "index.mjs")).href);
+  const fn = mod._internal.needsSubscriptionOf;
+  assert.equal(typeof fn, "function");
+  const entry = (ids) => ({ display_contact_config: JSON.stringify({ access: { data: { identity_list: ids } } }) });
+  // Measured on a free Trae CN account: every list containing 0 answered, and
+  // every model in the lists below answered 4001 on all five functions.
+  assert.equal(fn(entry([0, 5, 1, 2, 3, 100])), false);
+  assert.equal(fn(entry([2, 3, 100])), true, "glm-5.4");
+  assert.equal(fn(entry([5, 1, 2, 3, 100])), true, "kimi-k3.1-pro");
+  assert.equal(fn(entry([1, 2, 3, 100])), true, "qwen4-max / kimi-k3.1-pro-highspeed");
+  assert.equal(fn({}), undefined, "an entry that says nothing is never claimed locked");
+  assert.equal(fn({ display_contact_config: "not json" }), undefined);
+  assert.equal(fn({ display_contact_config: JSON.stringify({ access: {} }) }), undefined);
 });

@@ -14,7 +14,11 @@ dependency. The directory's own `package.json` only identifies the copy.
 
 ## Local modifications
 
-None.
+- `modelOf` marks a model whose `display_contact_config.access.data.identity_list`
+  does not include the free tier (`0`) with `needsSubscription: true`. Trae CN
+  serves those models only to paid identities, and asking for one on a free
+  account answers `4001` on every function. The list Lane shows uses this flag
+  to filter them; a model whose entry says nothing carries no flag.
 
 ## What 0.2.44 adds
 

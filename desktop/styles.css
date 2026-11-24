@@ -911,7 +911,7 @@ h1 {
    misaligned with the "可用" ones. The final track is the per-model 添加
    switch. */
 .model-head, .model-row {
-  grid-template-columns: minmax(0, 1fr) minmax(90px, .8fr) minmax(80px, .7fr) minmax(90px, .8fr) minmax(150px, 1.05fr) 76px;
+  grid-template-columns: minmax(0, 1fr) minmax(118px, .85fr) minmax(80px, .7fr) minmax(90px, .8fr) minmax(150px, 1.05fr) 76px;
 }
 .model-head > :last-child, .model-row > :last-child { justify-self: end; }
 .model-head {
@@ -925,6 +925,30 @@ h1 {
   letter-spacing: .55px;
   text-transform: uppercase;
 }
+/* The 上下文 and 状态 headers carry their own filter. It reuses the app's
+   custom menu (.dsh-select) — never a native select, whose OS chrome clashes
+   with every other dropdown — but sits in the header's own quiet type so the
+   row still reads as one line of column names. */
+.model-head-filter { display: flex; min-width: 0; align-items: center; }
+.model-head-filter .dsh-select-trigger {
+  width: 100%;
+  min-width: 0;
+  gap: 4px;
+  padding: 2px 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+}
+.model-head-filter .dsh-select-trigger:hover { background: transparent; color: var(--text); }
+.model-head-filter .dsh-select-caret { width: 8px; height: 5px; flex-basis: 8px; }
+.model-head-filter .dsh-menu { left: 0; right: auto; }
+/* A filter that is doing something says so in its own colour, so a short
+   list is never mistaken for a broken catalogue. */
+.model-head-filter[data-active="true"] .dsh-select-trigger { color: var(--green); font-weight: 600; }
 .model-row {
   display: grid;
   align-items: center;
@@ -951,6 +975,10 @@ h1 {
   overflow-wrap: anywhere;
 }
 .model-status.exhausted { color: var(--red); }
+/* A model the plan must unlock: not an error, but not usable either. Amber
+   separates "needs a subscription" from "可用" without the red of a failure. */
+.model-status.locked { color: #b0741d; }
+:root[data-theme="dark"] .model-status.locked { color: #d7a44a; }
 .model-status small {
   display: block;
   margin-top: 1px;

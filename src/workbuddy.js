@@ -806,6 +806,11 @@ function modelDetails(id, value = {}, site = "", ownedBy = "workbuddy") {
     details.efforts = efforts;
   }
   if (typeof value.free === "boolean") details.free = value.free;
+  // A model the account's plan cannot reach without a subscription (Trae CN
+  // states this per model). Kept as its own flag: free-model allowance and
+  // subscription access are two different facts, and folding them together
+  // would report a paid model as free or a free one as locked.
+  if (value.needsSubscription === true) details.needsSubscription = true;
   if (Number.isFinite(value.rate) && value.rate >= 0) details.rate = value.rate;
   if (Number.isFinite(value.rateWas) && value.rateWas > 0) details.rateWas = value.rateWas;
   return details;

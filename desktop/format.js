@@ -353,7 +353,39 @@ export function rateBadge(rate) {
  * exhausted must not keep saying "可用"; it names the upstream's own reset
  * time instead, without inventing one when no reset was reported.
  */
+/**
+ * The model page's two column filters.
+ *
+ * `context: "900k"` is the strict "大于 900K" the label promises — a model at
+ * exactly 900,000 tokens does not pass. `state: "free"` keeps only rows whose
+ * status is 可用, which is the same status the column shows: a subscription-
+ * locked or exhausted model is not what a free user can use right now.
+ */
+export const MODEL_CONTEXT_FLOOR = 900_000;
+
+export function modelMatches(model, status, { search = "", context = "all", state = "all" } = {}) {
+  if (search) {
+    const needle = String(search).trim().toLowerCase();
+    if (needle) {
+      const name = String(model?.name || model?.id || "").toLowerCase();
+      const id = String(model?.id || "").toLowerCase();
+      if (!name.includes(needle) && !id.includes(needle)) return false;
+    }
+  }
+  if (context === "900k" && !(Number(model?.context) > MODEL_CONTEXT_FLOOR)) return false;
+  if (state === "free" && status?.text !== "可用") return false;
+  return true;
+}
+
 export function modelStatus(model, allowance) {
+  // A model the account's plan cannot unlock is not "可用" even though the
+  // upstream lists it: Trae CN answers 4001 on every function for these. It
+  // is a property of the model for this plan, separate from the free-model
+  // allowance, and it outranks an exhausted allowance because subscribing is
+  // the only thing that would make the model reachable at all.
+  if (model?.needsSubscription === true) {
+    return { text: "需订阅", tone: "locked", title: "该模型需要订阅上游服务后才能使用" };
+  }
   const free = model?.free === true
     || (Array.isArray(allowance?.freeModels) && allowance.freeModels.includes(model?.id));
   // An exhausted allowance belongs to one model, not to the account: the

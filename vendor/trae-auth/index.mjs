@@ -3132,6 +3132,24 @@ function chatModel(m, site) {
 // entry doesn't say.
 const seesOf = (m) => (typeof m?.multimodal === "boolean" ? m.multimodal : typeof m?.display_config?.multimodal === "boolean" ? m.display_config.multimodal : null)
 
+// needsSubscriptionOf is whether a model is served only to paid identities.
+// display_contact_config.access.data.identity_list names the account tiers a
+// model is offered to, and 0 is the free tier: measured on a free Trae CN
+// account, every model whose list contains 0 chats normally while glm-5.4
+// (2/3/100), kimi-k3.1-pro (5/1/2/3/100), kimi-k3.1-pro-highspeed
+// (1/2/3/100), kimi-k3.1-pro-auto (5/1/2/3/100) and qwen4-max (1/2/3/100) all
+// answer 4001 on every function. undefined when the entry says nothing, so an
+// unknown model is never claimed to be locked.
+const needsSubscriptionOf = (m) => {
+  let cfg = m?.display_contact_config
+  if (typeof cfg === "string") {
+    try { cfg = JSON.parse(cfg) } catch { return undefined }
+  }
+  const ids = cfg?.access?.data?.identity_list
+  if (!Array.isArray(ids)) return undefined
+  return !ids.map(Number).includes(0)
+}
+
 // devModel is the model an entry serves requests with: its __dev one
 const devModel = (m) => (Array.isArray(m?.model_detail_list) ? m.model_detail_list : []).find((d) => /__dev$/.test(String(d?.model_name ?? "")))
 
@@ -4129,6 +4147,10 @@ const makePlugin = (site) => async ({ client }) => {
       // model in the fallback table would lose the levels its entry names.
       variants: Object.keys(was.variants ?? {}).length ? was.variants : variantsOf(levelsOf(m)),
       ...traeRateOf(m),
+      // Only stated when the entry names identity tiers: a model a free
+      // account cannot reach is marked so a UI can filter it out before a
+      // request ever fails with Trae's opaque 4001.
+      ...(needsSubscriptionOf(m) === true ? { needsSubscription: true } : {}),
     }
   }
 
@@ -4357,4 +4379,4 @@ const makePlugin = (site) => async ({ client }) => {
 export const TraeCNAuthPlugin = makePlugin(SITES["trae-cn"])
 export const TraeGlobalAuthPlugin = makePlugin(SITES["trae-global"])
 
-export const _internal = { chatModel, ownClient, clientStoragePaths, clientDevice, clientProfiles, deviceNote, clientDecode, thisMachine, traeHost, accountOf, HOSTS: SITES["trae-cn"].hosts, MODELS: SITES["trae-cn"].models, TextTools, NativeCalls, looseJSON, glmCall, nameCall, toolNamed, unwrapped, traeMessages, chatBody, nativeTools, moonshotSchema, credits, dollarUsageOf, seatPoolOf, seatSpentOf, entResetOf, isEnterprise, yuan, whenOf, newDevice, ugDevice, proofOf, SITES, SESSION, conversationID, LEVELS, levelsOf, variantsOf, effortOf, offered, traeRateOf }
+export const _internal = { chatModel, needsSubscriptionOf, ownClient, clientStoragePaths, clientDevice, clientProfiles, deviceNote, clientDecode, thisMachine, traeHost, accountOf, HOSTS: SITES["trae-cn"].hosts, MODELS: SITES["trae-cn"].models, TextTools, NativeCalls, looseJSON, glmCall, nameCall, toolNamed, unwrapped, traeMessages, chatBody, nativeTools, moonshotSchema, credits, dollarUsageOf, seatPoolOf, seatSpentOf, entResetOf, isEnterprise, yuan, whenOf, newDevice, ugDevice, proofOf, SITES, SESSION, conversationID, LEVELS, levelsOf, variantsOf, effortOf, offered, traeRateOf }

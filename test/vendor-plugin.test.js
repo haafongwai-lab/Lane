@@ -85,10 +85,22 @@ test("the Trae copy is traceable, and any local change is recorded", () => {
   );
   const fromTarball = untarOne(tgz, "package/index.mjs");
   assert.ok(fromTarball, "package/index.mjs is in the Trae tarball");
-  assert.equal(sha256(copy), sha256(fromTarball), "the vendored Trae copy is byte-identical");
+  assert.ok(copy.length > 100_000, "it is the full file, not a stub");
+  // The tarball stays as provenance; NOTICE.md is the changelog. Once Lane
+  // needs its own change, the guard flips from "byte-identical" to "change
+  // recorded" — the same rule the WorkBuddy copy follows.
   const notice = read(path.join(TRAE_VENDOR, "NOTICE.md"));
-  assert.match(notice, /Local modifications/);
-  assert.match(notice, /None\./);
+  const section = notice.slice(notice.indexOf("## Local modifications"));
+  const unchanged = sha256(copy) === sha256(fromTarball);
+  const saysNone = /^None\.\s*$/m.test(section);
+  const bullets = section.split("\n").filter((line) => /^\s*-\s+\S/.test(line));
+  if (unchanged) {
+    assert.ok(saysNone, "an untouched copy must say 'None.' in NOTICE.md");
+  } else {
+    assert.ok(!saysNone, "a modified copy must remove the 'None.' line");
+    assert.ok(bullets.length > 0, "a modified copy must list its changes as bullets in NOTICE.md");
+  }
+  assert.match(notice, /0\.2\.44/);
 });
 
 

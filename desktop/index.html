@@ -411,7 +411,32 @@
             <input type="search" class="model-search" id="model-search" placeholder="搜索模型名称或 ID…" aria-label="搜索模型">
             <span class="model-count" id="model-count"></span>
           </div>
-          <div class="model-head"><span>模型</span><span>上下文</span><span>积分倍率</span><span>来源</span><span>状态</span><span>给 Agent 用</span></div>
+          <div class="model-head">
+            <span>模型</span>
+            <span class="model-head-filter dsh-select" id="model-context-filter" data-value="all">
+              <button type="button" class="dsh-select-trigger" id="model-context-trigger" aria-haspopup="menu" aria-expanded="false" aria-label="按上下文筛选">
+                <span id="model-context-label">上下文：全部</span>
+                <svg class="dsh-select-caret" viewBox="0 0 10 6" aria-hidden="true"><path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
+              <div class="dsh-menu" id="model-context-menu" role="menu" hidden>
+                <button type="button" role="menuitemradio" data-value="all" aria-checked="true">全部上下文</button>
+                <button type="button" role="menuitemradio" data-value="900k" aria-checked="false">大于 900K</button>
+              </div>
+            </span>
+            <span>积分倍率</span>
+            <span>来源</span>
+            <span class="model-head-filter dsh-select" id="model-status-filter" data-value="all">
+              <button type="button" class="dsh-select-trigger" id="model-status-trigger" aria-haspopup="menu" aria-expanded="false" aria-label="按状态筛选">
+                <span id="model-status-label">状态：全部</span>
+                <svg class="dsh-select-caret" viewBox="0 0 10 6" aria-hidden="true"><path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
+              <div class="dsh-menu" id="model-status-menu" role="menu" hidden>
+                <button type="button" role="menuitemradio" data-value="all" aria-checked="true">全部状态</button>
+                <button type="button" role="menuitemradio" data-value="free" aria-checked="false">免费可用</button>
+              </div>
+            </span>
+            <span>给 Agent 用</span>
+          </div>
           <div id="model-list"><div class="empty">正在读取模型…</div></div>
           <p class="models-hint">默认全部关闭：只有打开开关的模型才会出现在 Agent 的模型列表中，其余模型不会被读取。</p>
         </article>
