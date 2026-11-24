@@ -903,7 +903,12 @@ h1 {
   .agent-field:nth-of-type(2) { grid-column: 2 / 4; }
 }
 
+/* The panel clips its rows to its rounded corners, which also cut a filter
+   menu once it reached past the last row: 全部上游 is tall enough to run out
+   of the panel on a short window. While a menu is open the clip is lifted so
+   the whole menu shows; the rows still sit inside their own rounded corners. */
 .models-panel { overflow: hidden; padding: 0; }
+.models-panel.menus-open { overflow: visible; }
 /* Head and rows share one track definition, so the columns always line up.
    Every track is a fixed proportion of the row, never max-content: each row
    is its own grid, so a long "额度用尽 · <恢复时间>" used to widen that row's
@@ -968,19 +973,9 @@ h1 {
   text-transform: none;
   letter-spacing: 0;
 }
-.model-provider-all {
-  width: 20px;
-  height: 20px;
-  flex: 0 0 20px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 5px;
-  background: var(--green-bg);
-  color: var(--green);
-  font: 600 10px/1 var(--font-sans);
-  font-style: normal;
-}
+/* Not enough room under the header: open upward instead of being cut by the
+   window (the settings sheet's menu uses the same rule). */
+.model-head-filter .add-menu.above { top: auto; bottom: calc(100% + 6px); }
 /* A filter that is doing something says so in its own colour, so a short
    list is never mistaken for a broken catalogue. */
 .model-head-filter[data-active="true"] .dsh-select-trigger { color: var(--green); font-weight: 600; }

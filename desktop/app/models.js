@@ -182,6 +182,18 @@ function closeFilter(spec) {
   const menu = $(spec.menu);
   if (menu) menu.hidden = true;
   $(spec.trigger)?.setAttribute("aria-expanded", "false");
+  syncMenuOverflow();
+}
+
+// The panel clips its rows to its rounded corners, which also cut a filter
+// menu taller than the room below the header. Lift the clip only while one is
+// open, so the whole menu is visible and the rows keep their corners.
+function syncMenuOverflow() {
+  const anyOpen = MODEL_FILTERS.some((spec) => {
+    const menu = $(spec.menu);
+    return menu && !menu.hidden;
+  });
+  document.querySelector(".models-panel")?.classList.toggle("menus-open", anyOpen);
 }
 
 for (const spec of MODEL_FILTERS) {
@@ -192,8 +204,17 @@ for (const spec of MODEL_FILTERS) {
     // Only one filter menu at a time: two open menus cover the same rows.
     for (const other of MODEL_FILTERS) if (other !== spec) closeFilter(other);
     menu.hidden = !open;
+    menu.classList.remove("above");
+    if (open) {
+      // A menu that would run past the window opens upward instead of being
+      // cut by the viewport — the same rule the settings sheet's menu uses.
+      const trigger = $(spec.trigger);
+      const room = window.innerHeight - trigger.getBoundingClientRect().bottom;
+      if (room < menu.offsetHeight + 14) menu.classList.add("above");
+      menu.querySelector('[aria-checked="true"]')?.focus?.();
+    }
     $(spec.trigger).setAttribute("aria-expanded", String(open));
-    if (open) menu.querySelector('[aria-checked="true"]')?.focus?.();
+    syncMenuOverflow();
   });
   $(spec.menu)?.addEventListener("click", (event) => {
     const item = event.target.closest("[data-value]");

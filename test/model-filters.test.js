@@ -120,6 +120,10 @@ test("the upstream filter uses the same menu as 添加账号", () => {
   assert.match(menu, /assets\/qoder-official-256\.png/);
   assert.match(menu, /assets\/codearts-official\.svg/);
   assert.equal((menu.match(/<small>/g) || []).length, 5, "全部上游 plus one note per provider");
+  // 全部上游 is a plain label with no mark of its own; only the four upstreams
+  // carry an icon.
+  const all = menu.slice(menu.indexOf('data-value="all"'), menu.indexOf("</button>"));
+  assert.doesNotMatch(all, /<img|<i\b/, "全部上游 has no icon");
 });
 
 test("the 900K context and 免费可用 filters are on by default", () => {
@@ -135,6 +139,17 @@ test("the 900K context and 免费可用 filters are on by default", () => {
   // before the menus paint is not briefly unfiltered.
   assert.match(MODELS, /#model-context-filter"\)\?\.dataset\.value \|\| "900k"/);
   assert.match(MODELS, /#model-status-filter"\)\?\.dataset\.value \|\| "free"/);
+});
+
+test("an open filter menu is not clipped by the panel", () => {
+  // The panel clips rows to its rounded corners; that same clip cut the
+  // 全部上游 menu at the last row in a short window. The clip is lifted while
+  // a menu is open, and a menu with no room below opens upward.
+  assert.match(CSS, /\.models-panel\.menus-open \{ overflow: visible; \}/);
+  assert.match(CSS, /\.model-head-filter \.add-menu\.above/);
+  assert.match(MODELS, /syncMenuOverflow\(\)/);
+  assert.match(MODELS, /classList\.toggle\("menus-open"/);
+  assert.match(MODELS, /classList\.add\("above"\)/);
 });
 
 test("the page re-renders from the controls, not from a stale copy", () => {
