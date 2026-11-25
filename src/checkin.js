@@ -233,9 +233,13 @@ const ALREADY = /already|repeated|duplicate|checked[\s_-]?in|已签到|已经签
 const NO_ACTIVITY = /签到活动未开启|活动未开启|未开启或已过期/i;
 const NO_ACTIVITY_CODE = 10001;
 
-function looksCheckedIn(status) {
+// `now` is the round's own clock, not the wall clock: a round that starts at
+// 23:59 and finishes at 00:01 was claiming yesterday's check-in, and asking
+// the real clock whether "today" is already checked in answered about the
+// wrong day.
+function looksCheckedIn(status, now = new Date()) {
   if (!status || typeof status !== "object") return false;
-  const today = localDateKey();
+  const today = localDateKey(now);
   for (const key of [
     "today_checked_in", "checked_in", "has_checked_in", "todayChecked",
     "checkedIn", "hasCheckedIn", "isChecked", "signed", "done"
@@ -321,9 +325,17 @@ async function claimRound({
     // it runs under the same outbound guard as a chat. `fetchImpl` — a test
     // seam — resolves at call time when unset, so it sees the guard instead
     // of a global captured before the window opened.
-    const outcome = await (typeof provider.withEgress === "function"
-      ? provider.withEgress(() => claimFor(provider, account, { env, fetchImpl: fetchImpl || undefined }))
-      : claimFor(provider, account, { env, fetchImpl: fetchImpl || undefined }));
+    // The outbound guard lives on the provider that owns the account. A
+    // router wrapping several providers has no withEgress of its own, so
+    // asking the router skipped the guard entirely and a check-in under
+    // "enforce" went to whatever host the plugin named.
+    const owner = typeof provider.providerForAccount === "function"
+      ? provider.providerForAccount(account) || provider
+      : provider;
+    const claim = () => claimFor(owner, account, { env, fetchImpl: fetchImpl || undefined, now });
+    const outcome = await (typeof owner.withEgress === "function"
+      ? owner.withEgress(claim)
+      : claim());
     // A build with no check-in activity at all: recorded as unavailable and
     // never retried, instead of looking like a failure every half hour.
     if (outcome.skip) {
@@ -382,7 +394,7 @@ async function creditLeft(provider, id) {
   }
 }
 
-async function claimFor(provider, account, { env, fetchImpl }) {
+async function claimFor(provider, account, { env, fetchImpl, now = new Date() }) {
   let session;
   try {
     session = await provider.session(account.id);
@@ -427,7 +439,7 @@ async function claimFor(provider, account, { env, fetchImpl }) {
     try {
       status = await checkinStatus(options);
     } catch {}
-    if (looksCheckedIn(status)) {
+    if (looksCheckedIn(status, now)) {
       return { ok: true, message: "already checked in today", reward: rewardOf(status) };
     }
     const claimed = await claimCheckin(options);

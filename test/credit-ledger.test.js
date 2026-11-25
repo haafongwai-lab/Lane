@@ -41,6 +41,21 @@ test("a first reading is only a baseline; later readings add actual deltas", asy
   assert.equal(unchanged.consumed, 50);
 });
 
+test("days older than the journal's window are dropped from the ledger", async (t) => {
+  // The ledger used to grow one entry per account per day for the life of the
+  // install; every read parses the whole file and the chart never asks past
+  // 120 days.
+  const env = await tempEnv(t);
+  const old = Date.parse("2026-01-01T10:00:00+08:00");
+  const recent = Date.parse("2026-11-21T10:00:00+08:00");
+  await recordConsumption({ env, accountId: "ca", usage: usage(100), at: old });
+  await recordConsumption({ env, accountId: "ca", usage: usage(150), at: recent });
+  const stored = JSON.parse(await fs.readFile(path.join(env.LANE_DATA_DIR, "credit-consumption.json"), "utf8"));
+  const days = Object.keys(stored.accounts.ca.days);
+  assert.ok(!days.some((day) => day < "2026-07-24"), `the old day is gone, kept: ${days.join(", ")}`);
+  assert.ok(days.includes("2026-11-21"), "the current day is kept");
+});
+
 test("a lower reading is a window reset, never a negative delta", async (t) => {
   const env = await tempEnv(t);
   const at = Date.parse("2026-11-21T10:00:00+08:00");

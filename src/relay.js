@@ -26,6 +26,20 @@ export function projectFields(project) {
 }
 
 /**
+ * Whether the client asked for a streamed answer.
+ *
+ * One rule for every route. The OpenAI path read `stream === true` while the
+ * Anthropic and Responses paths read `Boolean(stream)`, so the same body
+ * (`{"stream": 1}`) came back as JSON on one route and as SSE on another.
+ * `"false"` and `0` mean off — a truthiness test would have streamed for the
+ * string.
+ */
+export function isStreamRequest(body) {
+  const value = body?.stream;
+  return value === true || value === 1 || value === "true";
+}
+
+/**
  * The upstream's answer as chat-completion events, whatever shape it arrived
  * in. WorkBuddy itself always streams, but a proxy in between may hand back
  * a 200 with a whole JSON answer, and one answering 200 with garbage used to
@@ -271,7 +285,7 @@ export async function proxyChat(res, provider, body, options = {}) {
 export async function relayChat(res, upstream, body, options = {}) {
   const record = options.record;
   const journal = options.control?.journal;
-  const wantsStream = body?.stream === true;
+  const wantsStream = isStreamRequest(body);
   const events = [];
   let usage = null;
   let firstText = false;
@@ -314,12 +328,12 @@ export async function relayChat(res, upstream, body, options = {}) {
       "cache-control": "no-cache",
       connection: "keep-alive"
     });
-    // The client hanging up must stop the upstream generation too: cancelled
-    // here, the read loop below ends without dragging the rest of a stream
-    // nobody is reading through WorkBuddy's billing.
-    res.on("close", () => {
-      if (!res.writableEnded) upstream.body?.cancel?.()?.catch?.(() => {});
-    });
+    // The client hanging up must stop the upstream generation too. The
+    // caller's abort signal owns that: it is wired to the fetch that produced
+    // this body, and aborting it ends the read loop below. A `body.cancel()`
+    // here could never work — the for-await below holds the stream's lock, so
+    // cancel rejects with "ReadableStream is locked" and the swallowed error
+    // made it look like a cancellation that never happened.
   }
 
   const collect = (event, keep) => {
@@ -476,10 +490,11 @@ export async function proxyProtocol(res, provider, chat, options) {
         connection: "keep-alive"
       });
       // Same rule as the chat path: a client that hangs up cancels the
-      // upstream generation instead of paying for the rest of it.
-      res.on("close", () => {
-        if (!res.writableEnded) upstream.body?.cancel?.()?.catch?.(() => {});
-      });
+      // upstream generation instead of paying for the rest of it. The
+      // abort signal above does the work — it is the fetch's own signal, and
+      // the read loop below stops when it fires. `body.cancel()` here cannot:
+      // the for-await holds the stream's lock, so the call rejected with
+      // "ReadableStream is locked" and the swallow hid that nothing happened.
       // Open the stream before the first token. A thinking model can take
       // 10-20s to produce one, and a client that hears nothing until then
       // hangs up (Claude Desktop did): it had no message_start to read.
@@ -537,11 +552,11 @@ export async function proxyProtocol(res, provider, chat, options) {
       return;
     }
     const raw = await upstream.text();
-    if (options.record) {
-      options.control?.journal.note(options.record.id, {
-        firstTextMs: Date.now() - options.record.startedAt
-      });
-    }
+    // A plain answer has no per-token timing: the whole body arrived at once.
+    // Recording the end of the read as `firstTextMs` labelled the total
+    // generation time "first text". Null is the honest answer — the journal's
+    // convention for "not measured" — and `durationMs` already carries how
+    // long the answer took.
     // A 200 head says nothing about the body: a captive portal or a broken
     // proxy answers 200 with HTML. That is an upstream failure, reported as
     // one, not a syntax error thrown from the conversion.

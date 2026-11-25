@@ -35,6 +35,17 @@ test("the quota failure class is exactly 429 and the exhaustion vocabulary", () 
   assert.equal(isQuotaFailure(0, "fetch failed"), false);
 });
 
+test("a billing word echoed in the prompt is not a quota failure", () => {
+  // Matching the bare words `balance`/`quota` anywhere in the body turned an
+  // ordinary 400 into a quota failure: the account cooled down and the charge
+  // moved to another payer because the user asked about a column name.
+  assert.equal(isQuotaFailure(400, 'invalid prompt: explain the "balance" column'), false);
+  assert.equal(isQuotaFailure(400, "please explain what quota means in this table"), false);
+  // The vendor's own exhausted-credit code still counts on a 4xx.
+  assert.equal(isQuotaFailure(400, '{"code": 14018, "message": "credits exhausted"}'), true);
+  assert.equal(isQuotaFailure(500, "账户积分已用完"), true);
+});
+
 test("cooldown remembers, expires, and candidates skip the cooling ones", () => {
   const registry = createCooldownRegistry();
   const now = 1_000_000;

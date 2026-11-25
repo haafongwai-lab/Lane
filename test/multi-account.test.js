@@ -153,7 +153,11 @@ test("a second account serving one id is folded into the first row", async (t) =
   assert.equal(row.ownerAccountId, "wb-1");
   assert.equal(row.sharedWith.length, 1);
   assert.equal(row.sharedWith[0].ownerAccountId, "wb-2");
-  assert.equal(row.sharedWith[0].id, "hy3#wb-2", "the folded id is the plain id plus an account suffix");
+  // The suffix is a stable hash of the whole account id, not a prefix of it:
+  // real ids share their first characters often enough that a prefix gave two
+  // accounts one folded id. What matters is that it names this account and
+  // no other.
+  assert.match(row.sharedWith[0].id, /^hy3#[0-9a-f]{8,}$/, "the folded id is the plain id plus an account suffix");
 
   // The suffixed id resolves through the allowed row's sharedWith, so adding
   // the model is what makes the fold reachable.

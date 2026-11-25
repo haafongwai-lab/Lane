@@ -10,6 +10,27 @@ async function envFor() {
   return { LANE_DATA_DIR: dir };
 }
 
+test("two settings patches fired at once both land", async () => {
+  // The settings page fires one IPC call per switch; two changes in the same
+  // tick each read the file before the other wrote it, and the later write
+  // dropped the earlier patch — measured: saving the port and hideDsh at once
+  // lost hideDsh.
+  const env = await envFor();
+  try {
+    await writeSettings({ port: 4800 }, env);
+    await Promise.all([
+      writeSettings({ port: 4900 }, env),
+      writeSetting({ hideDsh: false, egressMode: "enforce" }, env)
+    ]);
+    const settings = await readSettings(env);
+    assert.equal(settings.port, 4900, "the port patch is kept");
+    assert.equal(settings.hideDsh, false, "and so is the switch written beside it");
+    assert.equal(settings.egressMode, "enforce");
+  } finally {
+    await fs.rm(env.LANE_DATA_DIR, { recursive: true, force: true });
+  }
+});
+
 test("missing settings file falls back to the default port", async () => {
   const env = await envFor();
   try {

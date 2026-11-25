@@ -29,10 +29,28 @@ export const FAILOVER_COOLDOWN_MS = 5 * 60_000;
  * trouble, and switching would either repeat the refusal or hide a real
  * fault.
  */
+// The vendor's own exhausted-credit code. Matched whole, so 140185 (a
+// different error) does not read as 14018.
+const EXHAUSTED_CODE = /["']code["']\s*:\s*["']?14018(?![\d.])|insufficient_quota/i;
+// Phrases that only ever describe an account's allowance, not prose that
+// happens to contain a billing word.
+const QUOTA_TEXT = /余额不足|积分不足|额度已用尽|额度已用完|配额已耗尽|配额耗尽|积分已用完|账户欠费|credits exhausted|insufficient balance|quota exceeded|exceeded your current quota/i;
+
+/**
+ * Whether a failure means "this account cannot serve right now".
+ *
+ * Status first: 429 is the vendor's rate limit and 402 its payment
+ * requirement. The text is a fallback, and it is deliberately narrow —
+ * matching bare words like `balance` or `quota` anywhere in the body meant a
+ * user asking "explain the balance column" turned the upstream's ordinary
+ * 400 into a quota failure, which cooled the account and moved the charge to
+ * another payer. A prompt echo is not an allowance report.
+ */
 export function isQuotaFailure(status, message) {
-  if (status === 429) return true;
-  return /\b(quota|insufficient|exhausted|depleted|balance)\b|余额不足|配额[已]?\s*耗尽|积分不足|额度[已]?\s*用完|欠费|已用完/i
-    .test(String(message || ""));
+  if (status === 429 || status === 402) return true;
+  const text = String(message || "");
+  if (!text) return false;
+  return EXHAUSTED_CODE.test(text) || QUOTA_TEXT.test(text);
 }
 
 /** A fresh cooldown registry (accountId → cooldown-until ms). */

@@ -406,6 +406,16 @@ export function createControlCenter({
 
     invalidateUsage,
 
+    /**
+     * One account's credit meter, through the same stale-while-revalidate
+     * cache the status card uses. Exposed for callers that hold an account
+     * list without the figures attached (the 问答 panel's balance tool).
+     */
+    accountUsage: async (id) => {
+      const instance = await getProvider();
+      return cachedAccountUsage(instance, id);
+    },
+
     async status() {
       const instance = await getProvider();
       // The status snapshot carries fields that need no network (accounts,
@@ -418,9 +428,19 @@ export function createControlCenter({
       // every agent-facing path serves only the allowed models. Both are plain
       // data: a function in this object would break the IPC structured clone
       // and leave the window with no snapshot at all.
-      const catalogue = await (typeof instance.catalogue === "function"
-        ? instance.catalogue()
-        : instance.listModels()).catch(() => null);
+      // A provider whose account store cannot be read answers with an empty
+      // pool, which would look like a real catalogue of nothing. Distinguish
+      // it: no catalogue at all (null), so the sync below keeps the files the
+      // agents already have instead of clearing them, and the page can say
+      // why the list is missing.
+      const accountsReadable = typeof instance.accountsReadable === "function"
+        ? await instance.accountsReadable().catch(() => true)
+        : true;
+      const catalogue = !accountsReadable
+        ? null
+        : await (typeof instance.catalogue === "function"
+          ? instance.catalogue()
+          : instance.listModels()).catch(() => null);
       const allowed = await allowedModels(env);
       const models = Array.isArray(catalogue) ? await restrictModels(catalogue, env) : catalogue;
       const gateCorrupt = await modelGateCorrupt(env);
@@ -511,6 +531,10 @@ export function createControlCenter({
         // and the whole status call would fail.
         models,
         catalogue: Array.isArray(catalogue) ? catalogue : [],
+        // The account store could not be read: the model list is missing for
+        // that reason, not because the pool is empty. The page says so
+        // instead of drawing an empty catalogue.
+        providerUnavailable: !accountsReadable,
         modelGate: { gated: true, enabledIds, enabledKeys, corrupt: gateCorrupt },
         // Which hosts the vendored plugins actually reached, and whether the
         // outbound guard is recording only or refusing. This is the evidence a
@@ -554,8 +578,13 @@ export function createControlCenter({
 
     async accounts() {
       const instance = await getProvider();
+      const list = await instance.accounts();
       return {
-        accounts: await instance.accounts(),
+        // Each row carries its own credits, exactly as the status snapshot's
+        // rows do. The 问答 panel's lane_balance read `item.credits` off this
+        // list and always found none, so it answered "额度不可用" for every
+        // account; only the test stub happened to supply the figure.
+        accounts: await withCredits(instance, list),
         activeId: await instance.activeId()
       };
     },

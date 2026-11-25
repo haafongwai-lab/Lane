@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { createHash } from "node:crypto";
 import { dataDir } from "./config.js";
 import { writeTextAtomic } from "./agents/store.js";
 import { WorkBuddyProvider } from "./workbuddy.js";
@@ -34,6 +35,34 @@ export function providerOfSiteName(site) {
  * Model ids are namespaced by the provider that serves them, so an existing
  * WorkBuddy-only install behaves exactly as before.
  */
+/**
+ * A short, stable, collision-free suffix for a folded account id.
+ *
+ * The first eight characters of a real account id are often identical —
+ * CodeArts' `iam::<domain>:user:<name>`, consecutive uids — so a prefix alone
+ * gave two accounts one folded id and made the second unaddressable. The
+ * whole id is hashed instead, and a collision inside one model's group grows
+ * the suffix until it is unique.
+ */
+function uniqueSuffix(modelId, accountId, used) {
+  const full = String(accountId || "");
+  let taken = used.get(modelId);
+  if (!taken) {
+    taken = new Set();
+    used.set(modelId, taken);
+  }
+  let length = 8;
+  for (;;) {
+    const suffix = createHash("sha256").update(full).digest("hex").slice(0, length);
+    if (!taken.has(suffix)) {
+      taken.add(suffix);
+      return suffix;
+    }
+    length += 4;
+    if (length > 64) return full;
+  }
+}
+
 export class ProviderRouter {
   constructor({ env = process.env, workbuddy = null, trae = null, qoder = null, codearts = null } = {}) {
     this.env = env;
@@ -101,15 +130,40 @@ export class ProviderRouter {
     await writeTextAtomic(this.routeFile, `${JSON.stringify(this.route)}\n`);
   }
 
-  async accounts() {
+  /**
+   * Every provider's accounts, and whether any provider could not be read.
+   *
+   * A failed account store (a locked accounts.json, an unreadable DPAPI
+   * envelope) used to be swallowed into an empty list, which is
+   * indistinguishable from "signed out". Everything downstream then believed
+   * the pool was empty and rewrote the agent catalogues with nothing.
+   * Callers that only display the list may keep the empty answer; callers
+   * that act on it must look at `failed`.
+   */
+  async accountListing() {
     await this.init();
+    const failed = [];
     const lists = await Promise.all(
       Object.entries(this.providers).map(async ([name, provider]) => {
-        const accounts = await provider.accounts().catch(() => []);
-        return accounts.map((account) => ({ ...account, provider: name }));
+        try {
+          const accounts = await provider.accounts();
+          return accounts.map((account) => ({ ...account, provider: name }));
+        } catch (error) {
+          failed.push({ provider: name, error: error?.message || "account store unavailable" });
+          return [];
+        }
       })
     );
-    return lists.flat();
+    return { accounts: lists.flat(), failed };
+  }
+
+  async accounts() {
+    return (await this.accountListing()).accounts;
+  }
+
+  /** Whether every provider's account store was readable on the last read. */
+  async accountsReadable() {
+    return (await this.accountListing()).failed.length === 0;
   }
 
   async accountOf(id) {
@@ -343,6 +397,13 @@ export class ProviderRouter {
     const rows = (await Promise.all(accounts.map((account) => this.accountModels(account)))).flat();
     const byId = new Map();
     const out = [];
+    // The suffix is derived from the whole account id and disambiguated
+    // within one model's group. A fixed eight-character prefix collided for
+    // accounts that share one — CodeArts' `iam::<domain>:user:<name>` ids,
+    // consecutive uids — so the second account's folded id named the same
+    // string as the first, and a client asking for it reached whichever
+    // account was written last.
+    const usedSuffixes = new Map();
     for (const row of rows) {
       const seen = byId.get(row.id);
       if (!seen) {
@@ -350,9 +411,7 @@ export class ProviderRouter {
         out.push(row);
         continue;
       }
-      // Same provider, same id: one row, with the others recorded on it. The
-      // suffixed id is kept in `sharedWith` so it can still be selected.
-      const suffix = row.ownerAccountId.slice(0, 8);
+      const suffix = uniqueSuffix(row.id, row.ownerAccountId, usedSuffixes);
       const qualified = `${row.id}#${suffix}`;
       seen.sharedWith.push({ id: qualified, ownerAccountId: row.ownerAccountId, ownerLabel: row.ownerLabel });
       byId.set(qualified, row);

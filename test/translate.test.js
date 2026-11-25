@@ -200,6 +200,29 @@ test("Anthropic stream translates tool calls and closes every block", () => {
   assert.deepEqual(state.usage, { prompt_tokens: 7, completion_tokens: 5, total_tokens: 12 });
 });
 
+test("the Responses id does not change when the finish is synthesized", () => {
+  // The upstream names the response, then ends without a finish_reason; the
+  // relay synthesizes one in a second converter call. That call used to
+  // restart the id at `resp_<lane id>`, so response.completed named a
+  // different response than response.created had opened.
+  const state = { id: "abc" };
+  const head = responsesStreamFromChat(
+    'data: {"id":"upstream-1","choices":[{"index":0,"delta":{"content":"hi"}}]}\n\n',
+    state, "auto"
+  );
+  const tail = responsesStreamFromChat(
+    'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}',
+    state, "auto"
+  );
+  const ids = [];
+  for (const line of `${head}${tail}`.split("\n")) {
+    if (!line.startsWith("data: ")) continue;
+    const event = JSON.parse(line.slice(6));
+    if (event.type === "response.created" || event.type === "response.completed") ids.push(event.response.id);
+  }
+  assert.deepEqual(ids, ["resp_upstream-1", "resp_upstream-1"]);
+});
+
 test("the final usage carries the input count message_start could not know", () => {
   // message_start is sent before the upstream reports anything, so its
   // input_tokens are 0. The message_delta closing the stream is where the

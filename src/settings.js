@@ -4,6 +4,7 @@ import { dataDir, DEFAULT_PORT } from "./config.js";
 import { DEFAULT_RULES } from "./redact.js";
 import { DEFAULT_EGRESS_MODE, normalizeEgressMode } from "./egress.js";
 import { writeJSON } from "./agents/store.js";
+import { crossProcessLock } from "./accounts.js";
 
 // Gateway settings the desktop app can change at runtime: the port, the DSH
 // name switch, and the request-redaction switches. The host stays loopback —
@@ -99,15 +100,34 @@ function applyRedactPatch(next, patch = {}) {
   if (typeof patch.pluginAutoUpdate === "boolean") next.pluginAutoUpdate = patch.pluginAutoUpdate;
 }
 
+// Every settings write is a read-merge-write of one file. Two switches flipped
+// in quick succession (the settings page fires one IPC call each) each read the
+// file before the other wrote it, and the later write dropped the earlier
+// patch — measured: saving the port and a switch at once lost the switch. The
+// in-process queue orders this window's calls; the cross-process lock covers a
+// second Lane writing the same file.
+const queues = new Map();
+
+function serial(env, work) {
+  const key = file(env);
+  const previous = queues.get(key) || Promise.resolve();
+  const run = () => crossProcessLock(key, work);
+  const next = previous.then(run, run);
+  queues.set(key, next.catch(() => {}));
+  return next;
+}
+
 export async function writeSettings(patch, env = process.env) {
   const port = normalizePort(patch?.port);
   if (!port) throw new Error("端口需为 1024–65535 之间的整数");
-  const next = await mergeSettings({ port }, env);
-  applyRedactPatch(next, patch);
-  const target = file(env);
-  await fs.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
-  await writeJSON(target, next);
-  return next;
+  return serial(env, async () => {
+    const next = await mergeSettings({ port }, env);
+    applyRedactPatch(next, patch);
+    const target = file(env);
+    await fs.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
+    await writeJSON(target, next);
+    return next;
+  });
 }
 
 /**
@@ -117,12 +137,14 @@ export async function writeSettings(patch, env = process.env) {
  * somehow unusable.
  */
 export async function writeSetting(patch, env = process.env) {
-  const next = await mergeSettings({}, env);
-  applyRedactPatch(next, patch);
-  const target = file(env);
-  await fs.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
-  await writeJSON(target, next);
-  return next;
+  return serial(env, async () => {
+    const next = await mergeSettings({}, env);
+    applyRedactPatch(next, patch);
+    const target = file(env);
+    await fs.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
+    await writeJSON(target, next);
+    return next;
+  });
 }
 
 // Reads the stored file and drops the read-side answers an older write left

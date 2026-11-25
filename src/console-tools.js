@@ -172,6 +172,17 @@ export function createLocalTools({ control, settings = null } = {}) {
     async lane_balance({ account } = {}) {
       const { accounts = [], activeId } = await need().accounts();
       if (!accounts.length) return "还没有登录任何账号。";
+      // The list may be served by a path that does not attach the figures
+      // (an injected control centre, an older caller). Fetch the missing
+      // ones rather than reporting every account as unavailable. The map is
+      // local: mutating the rows would write into state another caller holds.
+      const creditsById = new Map();
+      if (accounts.some((item) => !item.credits) && typeof need().accountUsage === "function") {
+        await Promise.all(accounts.map(async (item) => {
+          if (item.credits) return;
+          creditsById.set(item.id, await need().accountUsage(item.id).catch(() => null));
+        }));
+      }
       const wanted = String(account || "").trim().toLowerCase();
       const matched = wanted
         ? accounts.filter((item) => String(item.label || "").toLowerCase().includes(wanted) || String(item.id || "").toLowerCase().includes(wanted))
@@ -179,8 +190,8 @@ export function createLocalTools({ control, settings = null } = {}) {
       if (!matched.length) return `没有找到名称或 id 匹配「${account}」的账号。`;
       const lines = [];
       for (const item of matched) {
-        // The list already carries each account's own credits figure.
-        const credits = item.credits || null;
+        // The list normally carries each account's own credits figure.
+        const credits = item.credits || creditsById.get(item.id) || null;
         const marks = [item.id === activeId ? "（当前路由）" : "", item.routable ? "" : "（未参与模型池）"].filter(Boolean).join("");
         lines.push(`- ${item.label || item.id}${marks}：${formatCredits(credits)}`);
       }
@@ -483,7 +494,10 @@ export async function executeWriteTool(control, tool, args = {}, { exportDocumen
         || models.find((m) => String(m.name || "").toLowerCase().includes(wanted));
       if (!model) throw new Error(`没有找到模型「${String(a.model || "")}」`);
       const enabled = a.enabled !== false;
-      await control.setModelEnabled(model.id, enabled);
+      // The status row names the provider that serves the model; without it
+      // the write targets the bare id and the provider-scoped entry the
+      // desktop page saved stays in the allowlist.
+      await control.setModelEnabled(model.id, enabled, model.provider || model.owned_by || "");
       return `已${enabled ? "启用" : "停用"}模型「${model.name || model.id}」`;
     }
     case "lane_daily_checkin": {

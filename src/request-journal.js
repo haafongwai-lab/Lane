@@ -163,7 +163,13 @@ export function credited(usage = {}) {
 // a calibrated price the row stays uncosted — no number beats a wrong one.
 export function estimatedCredits(request = {}, price) {
   if (!Number.isFinite(price) || price <= 0) return null;
-  return ((request.inputTokens || 0) + (request.outputTokens || 0)) / 1_000_000 * price;
+  // The calibrated price is credits per million BILLABLE tokens (input not
+  // served from cache, plus output) — the unit the vendor bills on. Pricing
+  // by total tokens charged a cache-heavy request as if it had been read cold.
+  const input = Number(request.inputTokens) || 0;
+  const cached = Math.min(Number(request.cachedTokens) || 0, input);
+  const billable = Math.max(0, input - cached) + (Number(request.outputTokens) || 0);
+  return billable / 1_000_000 * price;
 }
 
 export class RequestJournal {
@@ -180,6 +186,8 @@ export class RequestJournal {
     this.shared = shared;
     this.requests = [];
     this.saveTimer = null;
+    this.retryTimer = null;
+    this.retryDelay = 0;
     this.writing = Promise.resolve();
     this.writeFailed = false;
     // Changes not yet appended. Each entry is the row as it stood when the
@@ -335,11 +343,21 @@ export class RequestJournal {
       // refuses to go away (a running instance still holding it) cannot grow
       // the journal without bound.
       const { rows: deduped } = parseLog(merged);
-      fs.writeFileSync(
-        this.file,
-        `${deduped.map((row) => `${JSON.stringify(row)}\n`).join("")}`,
-        { encoding: "utf8", mode: 0o600 }
-      );
+      // Built beside the log and renamed into place, exactly as compact()
+      // does: a crash midway through a bare writeFileSync would leave a
+      // truncated file, and this rewrite carries the whole history.
+      const temp = `${this.file}.${process.pid}.migrate.tmp`;
+      try {
+        fs.writeFileSync(
+          temp,
+          `${deduped.map((row) => `${JSON.stringify(row)}\n`).join("")}`,
+          { encoding: "utf8", mode: 0o600 }
+        );
+        fs.renameSync(temp, this.file);
+      } catch (error) {
+        try { fs.rmSync(temp, { force: true }); } catch {}
+        throw error;
+      }
       this.migratedStamp = stamp;
       writeStamp(this.stampFile, stamp);
       // Only now is the legacy file redundant. A failure to remove it is
@@ -721,11 +739,23 @@ export class RequestJournal {
     // ping that reports no cache fields must not turn a known hit back into
     // the "—" an unknown cache renders as.
     request.cacheUnknown = request.cacheUnknown === false ? false : unknownNow;
-    // A hit can never exceed the input it came from. The count is cumulative
-    // within a request and normally arrives in the final chunk, so a later
-    // chunk carrying only this build's known-stale `cached_tokens: 0` must not
-    // erase a real hit an earlier chunk reported. Keep the largest figure
-    // seen, still clamped to the input it came from.
+    // `cache_read_input_tokens` is Anthropic's own independent count: Trae
+    // sends it beside `prompt_tokens`, and when it is larger, `prompt_tokens`
+    // excludes the cached prefix rather than containing it (the vendored
+    // plugin judges the same question by size). Clamping it to the prompt
+    // count recorded 100% cache use and almost no billable input — measured:
+    // prompt 2000 + cached 18000 became billable 50 instead of 2050. The
+    // other spellings (`prompt_cache_hit_tokens`, `cached_tokens`) do count
+    // inside the prompt, so a bogus figure there is still clamped.
+    const independentRead = Number(usage.cache_read_input_tokens ?? usage.cacheReadInputTokens);
+    if (Number.isFinite(independentRead) && independentRead > (request.inputTokens || 0)) {
+      request.inputTokens = (request.inputTokens || 0) + independentRead;
+      request.totalTokens = Math.max(request.totalTokens || 0, request.inputTokens + (request.outputTokens || 0));
+    }
+    // The count is cumulative within a request and normally arrives in the
+    // final chunk, so a later chunk carrying only this build's known-stale
+    // `cached_tokens: 0` must not erase a real hit an earlier chunk reported.
+    // Keep the largest figure seen, still clamped to the input it came from.
     const clamped = Math.min(cached, request.inputTokens || cached);
     const previous = Number.isFinite(request.cachedTokens) ? request.cachedTokens : 0;
     request.cachedTokens = Math.max(previous, clamped);
@@ -809,12 +839,31 @@ export class RequestJournal {
     this.saveTimer.unref?.();
   }
 
+  /**
+   * A write that failed puts its rows back in `pending`; this schedules the
+   * attempt that actually carries them, since no new request may arrive to
+   * trigger `save()` again. Kept separate from `saveTimer` so a real change
+   * can still write immediately while the retry waits out its backoff.
+   */
+  retryWrite() {
+    if (this.retryTimer) return;
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      this.write();
+    }, this.retryDelay || SAVE_DEBOUNCE_MS);
+    this.retryTimer.unref?.();
+  }
+
   // Cancels the debounce and writes now. Awaited by shutdown and by every
   // request's finish.
   flush() {
     if (this.saveTimer) {
       clearTimeout(this.saveTimer);
       this.saveTimer = null;
+    }
+    if (this.retryTimer) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
     }
     return this.write();
   }
@@ -867,13 +916,20 @@ export class RequestJournal {
       // Solved is solved: a failure after a successful write must be
       // reported again, not swallowed by the last outage's flag.
       this.writeFailed = false;
+      this.retryDelay = 0;
       if (this.appends >= COMPACT_AFTER) await this.compact();
     } catch (error) {
       // The rows are put back so the next write carries them; dropping them
-      // here would lose a completed request's accounting silently.
+      // here would lose a completed request's accounting silently. Putting
+      // them back is not enough on its own: nothing else schedules a write,
+      // so with no further traffic they would sit in memory until shutdown
+      // or a crash. The retry is scheduled with a growing delay so a full
+      // disk is not hammered once per 250ms forever.
       for (const row of rows) {
         if (!this.pending.has(row.id)) this.pending.set(row.id, row);
       }
+      this.retryDelay = Math.min((this.retryDelay || SAVE_DEBOUNCE_MS) * 2, 30_000);
+      this.retryWrite();
       // A journal that cannot be written must at least say so: losing the
       // day's accounting silently (disk full, directory deleted) reads as a
       // gateway that records nothing. Once per failure streak — the flag

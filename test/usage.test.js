@@ -217,3 +217,27 @@ test("a row with no usable start time is ignored", () => {
 test("localDateKey pads a date the way the series does", () => {
   assert.equal(localDateKey(new Date(2026, 0, 5)), "2026-01-05");
 });
+
+test("calibration and estimates use billable tokens, so hot and cold rows agree", () => {
+  // Pricing by total tokens averaged a 990k-cache-hit request (0.5 credit)
+  // with a cold read (5 credits) into 2.75/M, then charged both profiles the
+  // same estimate. The bill is computed from tokens not served from cache,
+  // plus output, so that is the comparable unit.
+  const rows = [
+    request({ id: "hot", model: "hy3", credits: 0.5, creditsSource: "upstream", inputTokens: 1_000_000, cachedTokens: 990_000, totalTokens: 1_000_000 }),
+    request({ id: "cold", model: "hy3", credits: 5, creditsSource: "upstream", inputTokens: 1_000_000, cachedTokens: 0, totalTokens: 1_000_000 })
+  ];
+  const rates = billedRates(rows);
+  // 5.5 credits over 1,010,000 billable tokens.
+  assert.ok(Math.abs(rates.get("hy3") - 5.5 / 1.01) < 1e-9, `rate ${rates.get("hy3")}`);
+
+  const report = summary([
+    request({ id: "new-cold", model: "hy3", creditsSource: "estimate", inputTokens: 1_000_000, cachedTokens: 0, totalTokens: 1_000_000 }),
+    request({ id: "new-hot", model: "hy3", creditsSource: "estimate", inputTokens: 1_000_000, cachedTokens: 990_000, totalTokens: 1_000_000 })
+  ], { range: "today", now: NOW, rateFor: (id) => rates.get(id) ?? null });
+  // Cold pays for its full million; hot pays for the 10k it actually read.
+  const cold = report.models.find((row) => row.model === "hy3");
+  assert.ok(cold, "the model is present");
+  assert.ok(Math.abs(report.totals.estimatedCredits - (1_000_000 + 10_000) / 1e6 * (5.5 / 1.01)) < 1e-6,
+    `estimated ${report.totals.estimatedCredits}`);
+});

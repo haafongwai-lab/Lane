@@ -78,6 +78,25 @@ test("the Excel workbook turns each table into a sheet", () => {
   assert.match(parts.get("xl/worksheets/sheet1.xml"), /<t xml:space="preserve">a<\/t>/);
 });
 
+test("a numeric cell is written as a number, not as text", () => {
+  // The header branch used to be the only path that could write <v>, and it
+  // was never taken, so 42 landed as an inline string a spreadsheet cannot
+  // sum or sort. A decimal string becomes a number too; an identifier that
+  // only looks numeric ("007") and a formatted figure ("1.20") stay text.
+  const parts = new Map(unzip(toXlsx("| 名称 | 数量 |\n|---|---|\n| 苹果 | 42 |\n| 编号 | 007 |")));
+  const sheet = parts.get("xl/worksheets/sheet1.xml");
+  assert.match(sheet, /<c r="B2"><v>42<\/v><\/c>/, "42 is a numeric cell");
+  assert.match(sheet, /<c r="A2" t="inlineStr">/, "a label stays text");
+  assert.match(sheet, /<c r="B3" t="inlineStr">/, "007 keeps its leading zeros");
+});
+
+test("control characters are stripped so Word does not call the file corrupt", () => {
+  const parts = new Map(unzip(toDocx("正文\u0000含有\u0008控制字符")));
+  const document = parts.get("word/document.xml");
+  assert.doesNotMatch(document, /\u0000|\u0008/, "no bare NUL or backspace survives");
+  assert.match(document, /正文含有控制字符/);
+});
+
 test("an answer without a table still yields one openable sheet", () => {
   const parts = new Map(unzip(toXlsx("只是一段文字\n第二行")));
   assert.ok(parts.has("xl/worksheets/sheet1.xml"));

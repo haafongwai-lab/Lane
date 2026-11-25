@@ -130,16 +130,28 @@ function creditSplit(request, rateFor) {
     return { credits: request.credits, estimatedCredits: 0 };
   }
   const price = Number(rateFor(request.model)) || 0;
-  const estimated = price > 0
-    ? ((request.inputTokens || 0) + (request.outputTokens || 0)) / 1_000_000 * price
-    : 0;
+  const estimated = price > 0 ? billableTokens(request) / 1_000_000 * price : 0;
   return { credits: 0, estimatedCredits: estimated };
 }
 
 /**
- * The calibrated price of each model, as credits per million tokens, read
- * from the journal's own upstream-billed rows. A model needs at least
- * CALIBRATION_MIN_TOKENS billed tokens before its average is trusted: one
+ * The tokens a charge is actually computed from: input not served from cache,
+ * plus output.
+ *
+ * A cached prompt costs a fraction of a cold one, so pricing by total tokens
+ * made the same model's hot and cold requests look like one price. That
+ * figure is what the vendor bills on, so it is also the only comparable unit.
+ */
+export function billableTokens(request = {}) {
+  const input = Number(request.inputTokens) || 0;
+  const cached = Math.min(Number(request.cachedTokens) || 0, input);
+  return Math.max(0, input - cached) + (Number(request.outputTokens) || 0);
+}
+
+/**
+ * The calibrated price of each model, as credits per million billable tokens,
+ * read from the journal's own upstream-billed rows. A model needs at least
+ * CALIBRATION_MIN_TOKENS billable tokens before its average is trusted: one
  * tiny request makes a wildly wrong price, and no price at all is better
  * than a fabricated one.
  */
@@ -147,7 +159,7 @@ export function billedRates(requests = []) {
   const billed = new Map();
   for (const request of requests) {
     if (request?.creditsSource !== "upstream" || !Number.isFinite(request.credits) || request.credits <= 0) continue;
-    const tokens = (request.inputTokens || 0) + (request.outputTokens || 0);
+    const tokens = billableTokens(request);
     if (tokens <= 0) continue;
     const entry = billed.get(request.model) || { credits: 0, tokens: 0 };
     entry.credits += request.credits;

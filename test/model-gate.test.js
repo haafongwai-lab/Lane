@@ -63,6 +63,18 @@ test("the allowlist is scoped to the provider that owns the model", async (t) =>
   assert.deepEqual((await restrictModels(models, env)).map((m) => m.owned_by), ["trae"]);
 });
 
+test("disabling without a provider turns off the provider-scoped entry too", async (t) => {
+  // The 问答 panel disables by the id its list shows, with no provider. The
+  // desktop page had saved `workbuddy:hy3`, so deleting only the bare `hy3`
+  // left the scoped key in place and the model kept being served.
+  const env = await tempEnv(t);
+  await setModelEnabled("hy3", true, env, "workbuddy");
+  const models = [{ id: "hy3", bareId: "hy3", owned_by: "workbuddy" }];
+  assert.equal((await restrictModels(models, env)).length, 1);
+  await setModelEnabled("hy3", false, env);
+  assert.equal((await restrictModels(models, env)).length, 0, "the model is really switched off");
+});
+
 test("a corrupt models.json keeps the last good selection and reports the damage", async (t) => {
   const env = await tempEnv(t);
   await setModelEnabled("a", true, env);

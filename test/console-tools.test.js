@@ -135,6 +135,19 @@ test("a bad account filter says so rather than returning everything", async () =
   assert.match(text, /没有找到/);
 });
 
+test("the balance tool reads a credit meter the list did not attach", async () => {
+  // The gateway's accounts() did not attach credits, so the tool answered
+  // "额度不可用" for every account; only this file's stub supplied the figure.
+  const control = {
+    accounts: async () => ({ accounts: [{ id: "a1", label: "主账号", routable: true }], activeId: "a1" }),
+    accountUsage: async () => ({ left: 120, limit: 500, plan: "Free" })
+  };
+  const { impl } = createLocalTools({ control });
+  const text = await impl.lane_balance({});
+  assert.match(text, /剩余 120 \/ 500 积分/);
+  assert.doesNotMatch(text, /额度不可用/);
+});
+
 test("the tools only read; nothing that mutates Lane is reachable", async () => {
   const { control, calls } = stubControl();
   const { impl } = createLocalTools({ control });

@@ -112,7 +112,15 @@ export function zip(entries) {
 
 // ---- Markdown → blocks ----------------------------------------------------
 
+// XML 1.0 forbids most C0 control characters outright: a bare NUL (or any of
+// \u0001-\u0008, \u000B, \u000C, \u000E-\u001F) makes Word report the whole
+// document corrupt. A chat answer can carry them (a pasted binary blob, a
+// mangled tool result), so they are dropped before escaping. Tab, newline and
+// carriage return stay — they are legal and meaningful in Word text.
+const XML_INVALID = /[\u0000-\u0008\u000B\u000C\u000E-\u001F￾￿]/g;
+
 const escapeXml = (value) => String(value ?? "")
+  .replace(XML_INVALID, "")
   .replace(/&/g, "&amp;")
   .replace(/</g, "&lt;")
   .replace(/>/g, "&gt;")
@@ -581,13 +589,32 @@ function colName(index) {
   return name;
 }
 
+// A plain decimal literal — no exponent, no leading zeros, at most 15 digits
+// before the point (Excel's own precision limit). `007`, `1e5` and `1.20`
+// stay text, so an identifier or a formatted figure keeps its spelling.
+const NUMERIC_TEXT = /^-?(?:0|[1-9]\d{0,14})(?:\.\d{1,10})?$/;
+
+/** The number a cell stands for, or null when the cell is text. */
+function cellNumber(value) {
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value !== "string") return null;
+  const text = value.trim();
+  if (!NUMERIC_TEXT.test(text)) return null;
+  const number = Number(text);
+  return Number.isFinite(number) ? number : null;
+}
+
 function sheetXml(rows, { header = false } = {}) {
   const body = rows.map((row, rowIndex) => {
     const cells = row.map((value, colIndex) => {
       const ref = `${colName(colIndex)}${rowIndex + 1}`;
-      const isNumber = header === false && typeof value === "number" && Number.isFinite(value);
       const style = header && rowIndex === 0 ? ' s="1"' : "";
-      if (isNumber) return `<c r="${ref}"${style}><v>${value}</v></c>`;
+      // A numeric cell is written as a number, not text: a spreadsheet that
+      // stores 42 as a string cannot sum or sort it. The header row is the
+      // one row whose values are labels, so it is always text.
+      const isHeader = header && rowIndex === 0;
+      const number = cellNumber(value);
+      if (!isHeader && number !== null) return `<c r="${ref}"${style}><v>${number}</v></c>`;
       // A cell holds text, never markup: inline formulas flatten to Unicode
       // so a spreadsheet stays a spreadsheet.
       const cellText = String(value ?? "").replace(/\$([^$\n]+)\$/g, (m, tex) => mathToText(tex));

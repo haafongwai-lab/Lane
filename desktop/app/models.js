@@ -19,7 +19,12 @@ export function renderModels(models, freeAllowance = null, gate = null) {
   // or removed; `models` is the agent-facing subset the gateway serves.
   const rowsData = Array.isArray(models) && models.length ? models : [];
   if (!rowsData.length) {
-    list.innerHTML = '<div class="empty">登录账号后可读取模型目录。</div>';
+    // An unreadable account store is not a signed-out one: saying "sign in"
+    // sent the user to a login that was already done, while the real fault
+    // (a locked accounts.json) cleared itself on the next poll.
+    list.innerHTML = state.snapshot?.providerUnavailable
+      ? '<div class="empty">账号数据暂时无法读取，模型目录未更新（稍后自动重试）。</div>'
+      : '<div class="empty">登录账号后可读取模型目录。</div>';
     return;
   }
   // A live search narrows what the page shows without touching the allowlist.

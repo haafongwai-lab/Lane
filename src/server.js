@@ -22,7 +22,7 @@ import {
 import { randomUUID } from "node:crypto";
 import { withAliases, resolveModel, nearestEffort, isLaneAlias } from "./aliases.js";
 import { projectOf } from "./project.js";
-import { proxyChat, proxyProtocol, projectFields } from "./relay.js";
+import { proxyChat, proxyProtocol, projectFields, isStreamRequest } from "./relay.js";
 import { cooldowns, nextCandidate } from "./failover.js";
 import { redactForLog } from "./redact.js";
 import { isLoopbackHost } from "./config.js";
@@ -322,7 +322,7 @@ export function createApp({ provider = new FallbackProvider(), control = null, e
           failover,
           accountId: servedCodex?.accountId || "",
           model: body.model,
-          stream: Boolean(body.stream),
+          stream: isStreamRequest(body),
           convert: (payload) => chatToResponses(payload, body.model, `resp_${id}`),
           gather: (text, state) => responsesObjectFromStream(text, state, body.model),
           streamConvert: (text, state) => responsesStreamFromChat(text, state, body.model),
@@ -433,7 +433,7 @@ export function createApp({ provider = new FallbackProvider(), control = null, e
           failover,
           accountId: served?.accountId || "",
           model: body.model,
-          stream: Boolean(body.stream),
+          stream: isStreamRequest(body),
           // A thinking model can stay silent for tens of seconds before its
           // first token; open the Anthropic stream at once and ping while it
           // works, or Claude Desktop hangs up mid-generation.

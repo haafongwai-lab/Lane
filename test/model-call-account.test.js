@@ -270,3 +270,41 @@ test("the Anthropic and Responses routes resolve the account too", async () => {
     "no protocol path sends on the bare route provider"
   );
 });
+
+test("two accounts sharing an id prefix still get distinct folded ids", async (t) => {
+  // Folded ids used the first eight characters of the account id. Real ids
+  // often share them (CodeArts' `iam::<domain>:user:<name>`, consecutive
+  // uids), so both folded ids were the same string and the second account
+  // could not be addressed at all.
+  const env = await tempEnv(t);
+  const ids = ["1000000001", "1000000002", "1000000003"];
+  const accounts = ids.map((id) => ({ id, label: id, provider: "workbuddy", site: "workbuddy", enabled: true, routable: true }));
+  const models = Object.fromEntries(ids.map((id) => [id, [{ id: "hy3", name: "Hy3" }]]));
+  const router = new ProviderRouter({ env, workbuddy: fakeProvider("workbuddy", accounts, models), trae: fakeProvider("trae", [], {}) });
+  await setModelEnabled("hy3", true, env, "workbuddy");
+  const catalogue = await router.catalogueMerged();
+  const folded = catalogue.find((row) => row.id === "hy3").sharedWith;
+  assert.equal(folded.length, 2);
+  const foldedIds = folded.map((item) => item.id);
+  assert.equal(new Set(foldedIds).size, 2, `folded ids must differ: ${foldedIds.join(", ")}`);
+  // Each folded id reaches the account it names.
+  for (const item of folded) {
+    const resolved = await router.resolveModel(item.id);
+    assert.equal(resolved.accountId, item.ownerAccountId, `${item.id} resolves to its own account`);
+  }
+});
+
+test("an unreadable account store is reported, not shown as an empty pool", async (t) => {
+  // A locked accounts.json (or an undecryptable envelope) used to be caught
+  // into an empty list, which read exactly like "signed out" and let the
+  // status poll rewrite the agent catalogues with nothing.
+  const env = await tempEnv(t);
+  const broken = fakeProvider("workbuddy", [], {});
+  broken.accounts = async () => { throw Object.assign(new Error("EBUSY"), { code: "EBUSY" }); };
+  const router = new ProviderRouter({ env, workbuddy: broken, trae: fakeProvider("trae", [], {}) });
+  const listing = await router.accountListing();
+  assert.equal(listing.accounts.length, 0);
+  assert.equal(listing.failed.length, 1);
+  assert.equal(listing.failed[0].provider, "workbuddy");
+  assert.equal(await router.accountsReadable(), false);
+});

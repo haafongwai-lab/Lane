@@ -630,6 +630,31 @@ test("converting the same legacy file twice is idempotent", async (t) => {
   assert.equal(readLog(dir).length, 1);
 });
 
+test("a failed append is retried without waiting for more traffic", async (t) => {
+  // A write that failed put its rows back in `pending` but scheduled nothing,
+  // so with no further requests they sat in memory until shutdown — or were
+  // lost on a crash.
+  const dir = tempDir(t);
+  const journal = new RequestJournal({ dir });
+  const record = journal.start({ agent: "codex", endpoint: "/v1/responses", model: "hy3" });
+  await journal.flush();
+  // Make the directory unwritable for the next append by replacing the log
+  // with a directory of the same name — appendFile then fails with EISDIR.
+  const log = path.join(dir, "activity.jsonl");
+  fs.rmSync(log, { force: true });
+  fs.mkdirSync(log);
+  journal.note(record.id, { firstTextMs: 42 });
+  await journal.write();
+  assert.ok(journal.pending.has(record.id), "the row is back in pending");
+  assert.ok(journal.retryTimer, "and a retry is scheduled");
+  // Restore the file: the scheduled retry is what carries the row, with no
+  // further journal activity at all.
+  fs.rmdirSync(log);
+  await journal.flush();
+  const stored = readLog(dir).find((row) => row.id === record.id);
+  assert.equal(stored?.firstTextMs, 42);
+});
+
 test("a legacy file that will not go away does not grow the log", async (t) => {
   // A running instance can hold activity.json open, so the conversion may
   // find it again on the next start. Content-wise that is idempotent; the
@@ -898,4 +923,26 @@ test("another model's traffic is not the baseline for an incremental judgement",
   journal.judgeAll();
   assert.equal(journal.list().find((r) => r.id === first.id).anomaly, undefined,
     "and a full re-judge agrees");
+});
+
+test("an independent cache read larger than the prompt grows the input", async (t) => {
+  // Trae reports cache_read_input_tokens beside prompt_tokens; when it is
+  // larger, prompt_tokens excludes the cached prefix. Clamping recorded 100%
+  // cache use and almost no billable input — measured: prompt 2000 + cached
+  // 18000 became billable 50 instead of 2050.
+  const dir = tempDir(t);
+  const journal = new RequestJournal({ dir });
+  const record = journal.start({ agent: "trae", endpoint: "/v1/chat/completions", model: "hy3" });
+  journal.usage(record.id, {
+    prompt_tokens: 2000,
+    completion_tokens: 50,
+    total_tokens: 2050,
+    cache_read_input_tokens: 18000,
+    credit: 1
+  });
+  const [row] = journal.list();
+  assert.equal(row.inputTokens, 20000, "the cached prefix is part of the prompt");
+  assert.equal(row.cachedTokens, 18000);
+  assert.equal(row.cacheUnknown, false, "a named cache figure is knowledge");
+  await journal.flush();
 });

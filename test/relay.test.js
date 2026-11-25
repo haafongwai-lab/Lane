@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { upstreamEvents, isSSE, projectFields } from "../src/relay.js";
+import { upstreamEvents, isSSE, projectFields, isStreamRequest } from "../src/relay.js";
 
 /**
  * The relay layer used to be reachable only through a live HTTP request.
@@ -130,4 +130,16 @@ test("isSSE tells a body that carries events from one that does not", () => {
 test("projectFields flattens a project and defaults to empty", () => {
   assert.deepEqual(projectFields({ id: "p1", name: "lane" }), { project: "p1", projectName: "lane" });
   assert.deepEqual(projectFields(null), { project: "", projectName: "" });
+});
+
+test("one stream rule answers the same for every protocol", () => {
+  // The OpenAI path read `stream === true` while the protocol paths read
+  // `Boolean(stream)`, so {"stream": 1} was JSON on one route and SSE on the
+  // other. "false" and 0 must stay off — a truthiness test would stream.
+  for (const body of [{ stream: true }, { stream: 1 }, { stream: "true" }]) {
+    assert.equal(isStreamRequest(body), true, JSON.stringify(body));
+  }
+  for (const body of [{ stream: false }, { stream: 0 }, { stream: "false" }, {}, null]) {
+    assert.equal(isStreamRequest(body), false, JSON.stringify(body));
+  }
 });

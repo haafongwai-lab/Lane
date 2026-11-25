@@ -23,6 +23,10 @@ import { writeTextAtomic } from "./agents/store.js";
  */
 
 const FILE = "credit-consumption.json";
+// The journal keeps 120 days, and the chart never asks for more. A ledger day
+// entry is a few dozen bytes; without a window the file grows for the life of
+// the install, one entry per account per day, and every read parses all of it.
+const KEEP_DAYS = 120;
 
 function dayKey(at) {
   const date = new Date(at);
@@ -90,6 +94,12 @@ export async function recordConsumption({ env = process.env, accountId, usage, a
     const entry = { used, consumed, at };
     account.days[date] = entry;
     state.accounts[id] = account;
+    // Drop days older than the journal's own window. Keyed by the local date
+    // string, so the comparison is on the key, not on a parsed timestamp.
+    const cutoff = dayKey(at - KEEP_DAYS * 24 * 60 * 60 * 1000);
+    for (const day of Object.keys(account.days)) {
+      if (day < cutoff) delete account.days[day];
+    }
     await writeTextAtomic(fileOf(env), `${JSON.stringify(state, null, 2)}\n`);
     return { date, ...entry };
   });

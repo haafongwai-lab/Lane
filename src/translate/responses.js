@@ -146,7 +146,9 @@ export function chatToResponses(payload, model, id) {
 
 export function responsesStreamFromChat(chunkText, state, model) {
   const out = [];
-  let responseId = `resp_${state.id}`;
+  // A later call on the same state (the relay's synthesized finish) must
+  // reuse the id response.created already announced.
+  let responseId = state.responseId || `resp_${state.id}`;
   for (const payload of parseSSEData(chunkText)) {
     if (payload.error) {
       const message = typeof payload.error === "string"
@@ -161,7 +163,14 @@ export function responsesStreamFromChat(chunkText, state, model) {
     const choice = payload.choices?.[0];
     if (!choice) continue;
     const delta = choice.delta || {};
-    if (payload.id) responseId = payload.id.startsWith("resp_") ? payload.id : `resp_${payload.id}`;
+    // The id is fixed by response.created and must not move afterwards: the
+    // stream already announced it, and a finish chunk (often one Lane
+    // synthesizes itself, with no id at all) would otherwise close the
+    // response under a different id than it was opened with.
+    if (payload.id && !state.started) {
+      responseId = payload.id.startsWith("resp_") ? payload.id : `resp_${payload.id}`;
+      state.responseId = responseId;
+    }
     // What the upstream actually answered with. `started` only says a
     // choice-bearing event arrived — a role-only or empty delta sets it — so
     // the relay's empty-answer guard reads this flag instead. Without it an
@@ -429,7 +438,7 @@ function finishResponsesItems(out, state) {
   }
 }
 
-function responseCompleted(state, model, usage, responseId = `resp_${state.id}`) {
+function responseCompleted(state, model, usage, responseId = state.responseId || `resp_${state.id}`) {
   const incomplete = state.finishReason === "length";
   const output = [];
   for (const entry of state.items || []) {

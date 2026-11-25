@@ -104,6 +104,24 @@ test("a successful sign-in re-runs that account's check-in instead of waiting fo
   assert.match(source, /runCheckins\(\{ provider: instance, env, only: \[account\.id\] \}\)/);
 });
 
+test("a round just after midnight judges the day it was told about", async () => {
+  // The status endpoint answers with yesterday's date. looksCheckedIn asked
+  // the wall clock for "today", so a round whose own clock still said the
+  // 21st read the status against the 22nd and claimed a second time.
+  const { env } = await tempEnv();
+  const { calls, fetchImpl } = responder({
+    status: { code: 0, data: { last_checkin_date: "2026-10-21" } }
+  });
+  const run = await runCheckins({
+    provider: fakeProvider(),
+    env,
+    now: at("2026-10-21T23:59:00"),
+    fetchImpl
+  });
+  assert.equal(run.results[0].status, "done", "the day the round belongs to is checked in");
+  assert.equal(calls.length, 1, "no claim is made for it");
+});
+
 test("a second run the same day makes no request at all", async () => {
   const { env } = await tempEnv();
   const first = responder();
@@ -371,4 +389,22 @@ test("the international build is never asked for a check-in", async () => {
   assert.equal(run.results[0].status, "unavailable");
   assert.match(run.results[0].message, /自动发放/);
   assert.equal(calls.length, 0);
+});
+
+test("a router-shaped provider still runs the claim under its outbound guard", async () => {
+  // The router has no withEgress of its own; asking it skipped the guard and
+  // a check-in under "enforce" reached whatever host the plugin named. The
+  // guard belongs to the provider that owns the account.
+  const { env } = await tempEnv();
+  const guarded = [];
+  const inner = fakeProvider();
+  inner.withEgress = async (work) => { guarded.push("on"); return work(); };
+  const router = {
+    accounts: async () => [ACCOUNT],
+    providerForAccount: () => inner
+  };
+  const { fetchImpl } = responder();
+  const run = await runCheckins({ provider: router, env, now: at("2026-10-22T10:00:00"), fetchImpl });
+  assert.equal(run.results[0].status, "done");
+  assert.ok(guarded.length >= 1, "the claim ran inside the owning provider's egress window");
 });

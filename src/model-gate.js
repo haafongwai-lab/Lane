@@ -158,6 +158,15 @@ export async function setModelEnabled(id, enabled, env = process.env, provider =
       // A legacy bare id was a choice for every provider; removing this row
       // removes that broad choice rather than leaving it to reappear.
       allowed.delete(name);
+      // A caller that names no provider (the 问答 panel disables a model by
+      // the id its list shows) must still switch the model off. The desktop
+      // page writes `workbuddy:hy3`; deleting only the bare `hy3` left that
+      // key in place and the model kept being served. Removing every
+      // provider's key for this id is the only reading of "disable" that
+      // cannot leave a stale one behind.
+      if (!provider) {
+        for (const known of PROVIDER_PREFIXES) allowed.delete(`${known}:${bareOf(name)}`);
+      }
     }
     await writeTextAtomic(
       path.join(dataDir(env), FILE),
