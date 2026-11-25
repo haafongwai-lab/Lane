@@ -75,8 +75,10 @@ const ANOMALY_CREDITS = Number(process.env.LANE_ALERT_CREDITS) || 5;
 // losing the cache discount multiplies a charge by 10x to 100x.
 const ANOMALY_CACHE_MIN_REUSE = 0.5;
 // How far above its comparable requests a charge must land before it is worth
-// interrupting the user about.
-const ANOMALY_RATIO = Number(process.env.LANE_ALERT_RATIO) || 2;
+// interrupting the user about. Compared on price per billable token, so the
+// number means "this request was priced N times its peers" rather than "this
+// request was bigger".
+const ANOMALY_PRICE_RATIO = Number(process.env.LANE_ALERT_RATIO) || 3;
 // How many comparable requests must already be in the journal before the
 // comparison means anything. A model seen a handful of times has no "usual".
 const ANOMALY_PEERS = 3;
@@ -85,7 +87,14 @@ const ANOMALY_PEERS = 3;
 // their cache reuse is within this much of each other, since an uncached
 // prefix and a cached one are billed at different rates.
 const ANOMALY_SIZE_SPAN = 3;
-const ANOMALY_REUSE_SPAN = 0.25;
+// Cache share is the one dimension that moves a charge by an order of
+// magnitude on its own: a 500k prompt served 99% from cache costs ~0.7 credits
+// while the same prompt read 75% from cache costs ~9. A span of 0.25 let those
+// two sit in the same comparison, so every request that merely lost a quarter
+// of its cache discount was flagged against peers that had not lost any.
+// Peers are now held to a much tighter reuse band, which is what the comment
+// above claims the comparison already did.
+const ANOMALY_REUSE_SPAN = 0.08;
 
 // The identity of the legacy array this log has already absorbed: its mtime
 // and size. Persisted rather than held in memory, because the conversion has
@@ -366,43 +375,6 @@ export class RequestJournal {
   }
 
   /**
-   * The charge a request is judged against: the median of comparable
-   * requests made before it.
-   *
-   * Comparable means the same model, a prompt of a similar size, and a
-   * similar cache share — those are the two things that move a charge by
-   * orders of magnitude, and holding them fixed leaves only the price. A
-   * median rather than a mean, so one runaway request does not raise the bar
-   * that decides whether the next one is a runaway.
-   *
-   * Returns null until enough comparable rows exist to call anything usual:
-   * a model seen a handful of times has no baseline, and saying nothing is
-   * the honest answer.
-   */
-  typicalCharge(request, pool) {
-    const size = request.inputTokens || 0;
-    const reuse = size ? (request.cachedTokens || 0) / size : 0;
-    const seen = [];
-    for (const row of pool) {
-      if (row.id === request.id) continue;
-      // Only what had already happened: a later request must not rewrite the
-      // judgement of an earlier one, or a reload would not reproduce what the
-      // live run showed.
-      if (row.startedAt > request.startedAt) continue;
-      if (row.creditsSource !== "upstream") continue;
-      if (!Number.isFinite(row.credits) || row.credits <= 0) continue;
-      const rowSize = row.inputTokens || 0;
-      if (!rowSize) continue;
-      if (rowSize * ANOMALY_SIZE_SPAN < size || size * ANOMALY_SIZE_SPAN < rowSize) continue;
-      if (Math.abs((row.cachedTokens || 0) / rowSize - reuse) > ANOMALY_REUSE_SPAN) continue;
-      seen.push(row.credits);
-    }
-    if (seen.length < ANOMALY_PEERS) return null;
-    seen.sort((a, b) => a - b);
-    return seen[Math.floor(seen.length / 2)];
-  }
-
-  /**
    * Sets or clears a row's anomaly flag from the current rule.
    *
    * Only an upstream-billed charge can be anomalous: a row whose cost came
@@ -422,10 +394,54 @@ export class RequestJournal {
       ? (request.cachedTokens || 0) / request.inputTokens
       : 0;
     if (reuse < ANOMALY_CACHE_MIN_REUSE) return;
-    const typical = this.typicalCharge(request, pool);
-    if (typical === null) return;
-    if (billed >= typical * ANOMALY_RATIO) request.anomaly = true;
+    // Compare prices, not totals. A total mixes prompt size, cache share and
+    // the vendor's own re-read count, so two rows of the same size and cache
+    // share legitimately differ 2.6x; their price per billable token does not.
+    const price = this.priceOf(request);
+    if (price === null) return;
+    const typical = this.typicalPrice(request, pool);
+    if (typical === null || !(typical > 0)) return;
+    if (price >= typical * ANOMALY_PRICE_RATIO) request.anomaly = true;
   }
+
+  /**
+   * A request's price per billable token — what one credit buys once the cache
+   * discount is accounted for.
+   *
+   * This is the only figure comparable across requests. The charge is computed
+   * from the tokens actually billed (input not served from cache, plus the
+   * output), so a request that re-read more of its prompt costs more while
+   * being priced identically. Comparing totals therefore flags correct charges
+   * in bulk; comparing prices flags the ones whose price itself moved.
+   */
+  priceOf(request) {
+    const billable = (request.inputTokens || 0) - (request.cachedTokens || 0) + (request.outputTokens || 0);
+    if (!(billable > 0) || !Number.isFinite(request.credits)) return null;
+    return request.credits / billable;
+  }
+
+  /** The median price of a request's comparable peers, or null. */
+  typicalPrice(request, pool) {
+    const size = request.inputTokens || 0;
+    const reuse = size ? (request.cachedTokens || 0) / size : 0;
+    const seen = [];
+    for (const row of pool) {
+      if (row.id === request.id) continue;
+      if (row.startedAt > request.startedAt) continue;
+      if (row.creditsSource !== "upstream") continue;
+      if (!Number.isFinite(row.credits) || row.credits <= 0) continue;
+      const rowSize = row.inputTokens || 0;
+      if (!rowSize) continue;
+      if (rowSize * ANOMALY_SIZE_SPAN < size || size * ANOMALY_SIZE_SPAN < rowSize) continue;
+      if (Math.abs((row.cachedTokens || 0) / rowSize - reuse) > ANOMALY_REUSE_SPAN) continue;
+      const price = this.priceOf(row);
+      if (price !== null) seen.push(price);
+    }
+    if (seen.length < ANOMALY_PEERS) return null;
+    seen.sort((a, b) => a - b);
+    return seen[Math.floor(seen.length / 2)];
+  }
+
 
   /**
    * Re-judges every stored row.

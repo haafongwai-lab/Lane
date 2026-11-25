@@ -812,3 +812,58 @@ test("an upstream error is masked before it reaches the journal file", async (t)
   assert.doesNotMatch(row.error, /sk-abcdefghijklmnopqrstuvwx|Hunter2!/);
   assert.match(row.error, /«redacted»/);
 });
+
+test("a correct charge in a split price cluster is not flagged", async (t) => {
+  // Measured on this machine: at 500k tokens and ~75% cache reuse the same
+  // model bills either ~3.9 or ~8.5 credits depending on how many tokens the
+  // vendor re-read. The two clusters are far enough apart that their combined
+  // median sits in the empty valley between them, and every row of the upper
+  // cluster looked twice the "usual" price while being billed correctly. A
+  // whole DSH session of correct charges carried the anomaly mark this way.
+  const dir = tempDir(t);
+  const journal = new RequestJournal({ dir });
+  const size = 500_000;
+  const cached = 375_000; // 75% reuse
+  const seed = (credit, out) => {
+    const row = journal.start({ agent: "dsh", endpoint: "/v1/chat/completions", model: "deepseek-v4.1-flash" });
+    journal.usage(row.id, {
+      prompt_tokens: size,
+      prompt_tokens_details: { cached_tokens: cached },
+      completion_tokens: out,
+      credit
+    });
+  };
+  // The lower cluster (a light re-read) and the upper one (a heavier re-read)
+  // both exist and are both correct.
+  for (let i = 0; i < 4; i += 1) seed(3.9, 200);
+  for (let i = 0; i < 4; i += 1) seed(8.5, 200);
+  const row = journal.start({ agent: "dsh", endpoint: "/v1/chat/completions", model: "deepseek-v4.1-flash" });
+  journal.usage(row.id, {
+    prompt_tokens: size,
+    prompt_tokens_details: { cached_tokens: cached },
+    completion_tokens: 192,
+    credit: 8.69
+  });
+  const judged = journal.list().find((r) => r.id === row.id);
+  assert.equal(judged.anomaly, undefined, "the same price as its own cluster is not an anomaly");
+});
+
+test("a price several times its peers' is still flagged", async (t) => {
+  // Price, not total: same size and cache share, but four times the credits
+  // per billable token.
+  const dir = tempDir(t);
+  const journal = new RequestJournal({ dir });
+  const size = 500_000;
+  const cached = 375_000;
+  for (let i = 0; i < 4; i += 1) {
+    const peer = journal.start({ agent: "dsh", endpoint: "/v1/chat/completions", model: "deepseek-v4.1-flash" });
+    journal.usage(peer.id, {
+      prompt_tokens: size, prompt_tokens_details: { cached_tokens: cached }, completion_tokens: 200, credit: 2
+    });
+  }
+  const row = journal.start({ agent: "dsh", endpoint: "/v1/chat/completions", model: "deepseek-v4.1-flash" });
+  journal.usage(row.id, {
+    prompt_tokens: size, prompt_tokens_details: { cached_tokens: cached }, completion_tokens: 200, credit: 8
+  });
+  assert.equal(journal.list().find((r) => r.id === row.id).anomaly, true);
+});
