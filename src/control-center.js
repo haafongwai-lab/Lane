@@ -4,6 +4,7 @@ import { allowedModels, modelGateCorrupt, restrictModels, setModelEnabled } from
 import { readState } from "./agents/store.js";
 import { codexConfigPath, claudePaths } from "./agents/paths.js";
 import { RequestJournal } from "./request-journal.js";
+import { redactionFeed } from "./redaction-feed.js";
 import { connectCodex, disconnectCodex, syncCodexCatalog } from "./agents/codex.js";
 import {
   connectClaudeDesktop,
@@ -403,6 +404,18 @@ export function createControlCenter({
 
   return {
     journal,
+
+    // The 脱敏 page's read side. The snapshot is masked only; revealing an
+    // original is deliberately local-only (IPC) and never a control-plane
+    // route, because plaintext must not cross a socket.
+    redactionFeed: () => redactionFeed.state(),
+
+    revealRedaction: (id) => redactionFeed.reveal(id),
+
+    clearRedaction: () => {
+      redactionFeed.reset();
+      return { ok: true };
+    },
 
     invalidateUsage,
 

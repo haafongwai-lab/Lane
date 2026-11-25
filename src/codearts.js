@@ -322,6 +322,7 @@ export class CodeArtsProvider extends WorkBuddyProvider {
       ? redactBody(roles, {
         vault: this.secrets,
         issued: issuedSecrets,
+        source: "codearts",
         rules,
         allowlist: settings.redactAllowlist,
         custom: settings.redactCustom
@@ -363,6 +364,6 @@ export class CodeArtsProvider extends WorkBuddyProvider {
     } finally {
       clearTimeout(timer);
     }
-    return restoreResponse(response, this.secrets, issuedSecrets);
+    return restoreResponse(response, this.secrets, issuedSecrets, { source: "codearts" });
   }
 }

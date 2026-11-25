@@ -235,6 +235,7 @@ export class QoderProvider extends WorkBuddyProvider {
       ? redactBody(body, {
         vault: this.secrets,
         issued: issuedSecrets,
+        source: "qoder",
         rules,
         allowlist: settings.redactAllowlist,
         custom: settings.redactCustom
@@ -276,6 +277,6 @@ export class QoderProvider extends WorkBuddyProvider {
     } finally {
       clearTimeout(timer);
     }
-    return restoreResponse(response, this.secrets, issuedSecrets);
+    return restoreResponse(response, this.secrets, issuedSecrets, { source: "qoder" });
   }
 }

@@ -562,6 +562,7 @@ export class WorkBuddyProvider {
       ? redactBody(prepared.body, {
         vault: this.secrets,
         issued: issuedSecrets,
+        source: "workbuddy",
         rules,
         allowlist: settings.redactAllowlist,
         custom: settings.redactCustom
@@ -627,7 +628,7 @@ export class WorkBuddyProvider {
       }
     }
     const named = await restoreToolNames(response, prepared.names);
-    return restoreResponse(named, this.secrets, issuedSecrets);
+    return restoreResponse(named, this.secrets, issuedSecrets, { source: "workbuddy" });
   }
 
   async activate(id) {

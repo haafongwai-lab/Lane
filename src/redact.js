@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { redactionFeed } from "./redaction-feed.js";
 
 /**
  * Reversible redaction for text Lane sends upstream.
@@ -373,7 +374,7 @@ export class SecretVault {
   }
 }
 
-function replacementFor(vault, issued = null) {
+function replacementFor(vault, issued = null, context = {}) {
   return (value, type) => {
     if (!vault) return LOG_MASK;
     const token = vault.placeholder(value, type);
@@ -381,10 +382,19 @@ function replacementFor(vault, issued = null) {
     // call may restore. Without the set, a token any other request produced
     // was a global lookup key into the process-wide vault, so echoing one
     // back in a later turn disclosed that requester's plaintext.
-    if (issued) {
-      const id = token.slice(token.lastIndexOf(":") + 1, -2);
-      issued.add(id);
-    }
+    const id = token.slice(token.lastIndexOf(":") + 1, -2);
+    if (issued) issued.add(id);
+    // The feed keeps the masked preview and a link back to the vault; the
+    // value itself never enters the row. A log-only mask (vault null) returns
+    // above and records nothing.
+    redactionFeed.noteReplacement({
+      vault,
+      value,
+      type,
+      source: context.source,
+      path: context.path,
+      secretId: id
+    });
     return token;
   };
 }
@@ -398,9 +408,9 @@ function listOf(value, max = 200) {
     .slice(0, max);
 }
 
-export function redactText(text, { vault = null, personal = true, rules = DEFAULT_RULES, allowlist = [], custom = [], issued = null } = {}) {
+export function redactText(text, { vault = null, personal = true, rules = DEFAULT_RULES, allowlist = [], custom = [], issued = null, source = "unknown", path = "" } = {}) {
   if (typeof text !== "string" || !text) return text;
-  const mark = replacementFor(vault, issued);
+  const mark = replacementFor(vault, issued, { source, path });
   const effective = resolveRules(rules, { personal });
   const saved = [];
   // The sentinel is unique per call: those two bytes can arrive inside the
@@ -453,24 +463,26 @@ export function redactText(text, { vault = null, personal = true, rules = DEFAUL
 const CREDENTIAL_KEY = /(?:api[_-]?key|apikey|secret|token|password|passwd|pwd|cookie|authorization|credential|session[_-]?id|sessionid|sid)$/i;
 
 /** Redacts every string in a JSON-like request body. */
-export function redactBody(body, { vault, personal = true, rules = DEFAULT_RULES, allowlist = [], custom = [], issued = null } = {}) {
-  if (typeof body === "string") return redactText(body, { vault, personal, rules, allowlist, custom, issued });
-  if (Array.isArray(body)) return body.map((item) => redactBody(item, { vault, personal, rules, allowlist, custom, issued }));
+export function redactBody(body, { vault, personal = true, rules = DEFAULT_RULES, allowlist = [], custom = [], issued = null, source = "unknown", path = "" } = {}) {
+  if (typeof body === "string") return redactText(body, { vault, personal, rules, allowlist, custom, issued, source, path });
+  if (Array.isArray(body)) return body.map((item, index) => redactBody(item, {
+    vault, personal, rules, allowlist, custom, issued, source, path: path ? `${path}[${index}]` : `[${index}]`
+  }));
   if (body && typeof body === "object") {
-    const mark = replacementFor(vault, issued);
     const effective = resolveRules(rules, { personal });
     const out = {};
     for (const [key, value] of Object.entries(body)) {
+      const keyPath = path ? `${path}.${key}` : key;
       // A credential-shaped key masks its value whole — an opaque token has
       // no sk-/eyJ- shape the value rules could catch. The user's switches
       // still govern the header spellings; assignments have no off switch.
       if (typeof value === "string" && !value.includes("{{secret:") && CREDENTIAL_KEY.test(key)) {
         if (/cookie$/i.test(key) && effective.cookie === false) { out[key] = value; continue; }
         if (/authorization$/i.test(key) && effective.authHeader === false) { out[key] = value; continue; }
-        out[key] = mark(value, "password");
+        out[key] = replacementFor(vault, issued, { source, path: keyPath })(value, "password");
         continue;
       }
-      out[key] = redactBody(value, { vault, personal, rules, allowlist, custom, issued });
+      out[key] = redactBody(value, { vault, personal, rules, allowlist, custom, issued, source, path: keyPath });
     }
     return out;
   }
@@ -494,16 +506,31 @@ function restoreJson(value, restore) {
  * which is exactly the framing the stream uses; a placeholder split across
  * network chunks is reassembled before it is matched.
  */
-export function restoreResponse(response, vault, issued = null) {
+export function restoreResponse(response, vault, issued = null, { source = "unknown" } = {}) {
   if (!vault || !response) return response;
   if (response.status === 204) return response;
   // Only markers this call actually sent may be expanded. Passing a set is
   // optional for callers doing a standalone restore (tests, legacy callers);
   // the provider chat path always supplies one.
-  const restore = issued
-    ? (text) => text.replace(PLACEHOLDER, (match, type, id) =>
-      (issued.has(id) && vault.byId.get(id)?.type === type ? vault.byId.get(id).value : match))
-    : (text) => vault.restore(text);
+  //
+  // Each placeholder is recorded once per response even when it appears many
+  // times (or across many SSE lines): the feed is a record of what was
+  // restored, not a count of substitutions. Expansion itself still happens
+  // at every occurrence.
+  const recorded = new Set();
+  const restore = (text) => {
+    if (!text || !vault.byId.size) return text;
+    return String(text).replace(PLACEHOLDER, (match, type, id) => {
+      const stored = vault.byId.get(id);
+      if (!stored || stored.type !== type) return match;
+      if (issued && !issued.has(id)) return match;
+      if (!recorded.has(id)) {
+        recorded.add(id);
+        redactionFeed.noteRestore({ value: stored.value, type, source, path: "" });
+      }
+      return stored.value;
+    });
+  };
   const contentType = String(response.headers?.get?.("content-type") || "");
   const headers = new Headers(response.headers);
   headers.delete("content-length");

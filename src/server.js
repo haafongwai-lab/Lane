@@ -754,6 +754,15 @@ async function controlRoute(req, res, url, control, env = process.env) {
       json(res, 200, await control.status());
       return;
     }
+    // The 脱敏 page's snapshot when a follower polls the owner. Masked rows
+    // only; the reveal path is IPC-only by design, so there is no route here
+    // that could return a plaintext value over the socket.
+    if (req.method === "GET" && url.pathname === "/lane/redaction") {
+      json(res, 200, typeof control.redactionFeed === "function"
+        ? control.redactionFeed()
+        : { rows: [], total: 0, dropped: 0, max: 0 });
+      return;
+    }
     if (req.method === "GET" && url.pathname === "/lane/activity") {
       json(res, 200, { data: control.activity() });
       return;

@@ -227,6 +227,7 @@ export class TraeProvider extends WorkBuddyProvider {
       ? redactBody(body, {
         vault: this.secrets,
         issued: issuedSecrets,
+        source: "trae",
         rules,
         allowlist: settings.redactAllowlist,
         custom: settings.redactCustom
@@ -268,6 +269,6 @@ export class TraeProvider extends WorkBuddyProvider {
     } finally {
       clearTimeout(timer);
     }
-    return restoreResponse(response, this.secrets, issuedSecrets);
+    return restoreResponse(response, this.secrets, issuedSecrets, { source: "trae" });
   }
 }
