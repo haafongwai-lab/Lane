@@ -58,15 +58,15 @@ test("every control-center shared-guard write has a matching forward route", () 
   }
 });
 
-function liftWriters(base, ownsGateway, fetchImpl, headers) {
+function liftWriters(base, ownsGateway, fetchImpl, headers, followerVerified = true) {
   const from = MAIN.indexOf("async function ownerWrite(");
   const to = MAIN.indexOf("function showWindow(", from);
   assert.ok(from >= 0 && to > from, "ownerWrite is still in main.js");
-  // The fourth argument stands in for main.js's own controlHeaders(), which
-  // lives above ownerWrite in the source and reads the token file lazily;
-  // the test supplies the sandbox's real token directly.
-  return new Function("GATEWAY", "ownsGateway", "fetch", "controlHeaders",
-    MAIN.slice(from, to) + "\nreturn { ownerWrite, controlWrite };")(base, ownsGateway, fetchImpl, headers);
+  // The extra arguments stand in for main.js's own controlHeaders() and its
+  // follower handshake state, which live above ownerWrite in the source; the
+  // test supplies the sandbox's real token and a verified peer directly.
+  return new Function("GATEWAY", "ownsGateway", "fetch", "controlHeaders", "followerVerified",
+    MAIN.slice(from, to) + "\nreturn { ownerWrite, controlWrite };")(base, ownsGateway, fetchImpl, headers, followerVerified);
 }
 
 test("a forwarded MCP write lands in the owner's registry", async (t) => {
@@ -190,4 +190,17 @@ test("onSignIn replaces its listener and can be removed", () => {
   assert.match(PRELOAD, /let signInListener = null/);
   assert.match(PRELOAD, /ipcRenderer\.removeListener\("lane:signin", signInListener\)/);
   assert.match(PRELOAD, /offSignIn: \(\) => \{/);
+});
+
+test("an unverified follower forwards no control write and sends no token", async () => {
+  // A local process that answers /healthz is not proof it is Lane. Until the
+  // handshake succeeds, nothing leaves this window: no token, no write.
+  let calls = 0;
+  const fetchImpl = async () => { calls += 1; return new Response("{}", { status: 200 }); };
+  const writers = liftWriters("http://127.0.0.1:1", false, fetchImpl, () => ({ "x-lane-token": "t" }), false);
+  await assert.rejects(
+    () => writers.controlWrite("/lane/mcp", {}, async () => ({ ok: true })),
+    /无法确认已运行的 Lane 网关身份/
+  );
+  assert.equal(calls, 0, "the request never left the process");
 });

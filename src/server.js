@@ -26,8 +26,16 @@ import { proxyChat, proxyProtocol, projectFields, isStreamRequest } from "./rela
 import { cooldowns, nextCandidate } from "./failover.js";
 import { redactForLog } from "./redact.js";
 import { isLoopbackHost } from "./config.js";
-import { CONTROL_TOKEN_HEADER, ensureControlToken, tokenMatches } from "./control-token.js";
+import {
+  CONTROL_TOKEN_HEADER,
+  HANDSHAKE_PATH,
+  ensureControlToken,
+  handshakeNonce,
+  handshakeProof,
+  tokenMatches
+} from "./control-token.js";
 import { GATEWAY_TOKEN as CLAUDE_GATEWAY_TOKEN } from "./agents/claude-desktop.js";
+import { readAgentKeys, dataPlaneAllowed as dataPlaneAllowedCredential } from "./agent-keys.js";
 
 const require = createRequire(import.meta.url);
 
@@ -117,6 +125,18 @@ export function createApp({ provider = new FallbackProvider(), control = null, e
     try {
       if (url.pathname.startsWith("/lane/")) {
         await controlRoute(req, res, url, control, env);
+        return;
+      }
+      // The data plane spends the signed-in account's credits, so it needs a
+      // credential that is actually secret. /healthz stays open (it reports
+      // no account state), and Lane's own panel is this process's caller.
+      if (url.pathname !== "/healthz" && url.pathname !== "/" && !(await dataPlaneAllowed(req, url, env))) {
+        errorJSON(
+          res,
+          401,
+          "Lane's data plane requires the agent key this install was wired with; re-connect the client in Lane",
+          "invalid_api_key"
+        );
         return;
       }
       if (
@@ -579,6 +599,40 @@ function gatewayCredential(req) {
   return typeof key === "string" ? key.trim() : "";
 }
 
+/**
+ * Which wired agent a data-plane request comes from.
+ *
+ * Codex is the one client Lane cannot give a credential: its provider table
+ * has no header or env-key field Lane can write, so a key for it would have
+ * nowhere to live. Its route therefore keeps the previous behaviour, which is
+ * a known residual gap rather than an oversight — closing it needs a Codex
+ * config field that does not exist yet.
+ */
+function dataPlaneAgent(req, url) {
+  if (url.pathname.startsWith("/backend-api/codex/")) return "codex";
+  if (url.pathname === "/v1/messages") return isClaudeDesktop(req) ? "claude-desktop" : "zcode";
+  if (url.pathname === "/v1/responses") return isDsh(req) ? "dsh" : "codex";
+  if (isVscode(req)) return "vscode";
+  if (isDsh(req)) return "dsh";
+  return "openai";
+}
+
+/**
+ * Whether a data-plane request may spend the signed-in account's credits.
+ *
+ * Lane's own panel runs in this process and is exempt (its marker header is
+ * not a credential and grants nothing elsewhere). Every other agent that has
+ * a key on file must present it; an agent with no key keeps its previous
+ * behaviour until its connector can write one.
+ */
+async function dataPlaneAllowed(req, url, env) {
+  if (isLaneConsole(req)) return true;
+  const agent = dataPlaneAgent(req, url);
+  const keys = await readAgentKeys(env).catch(() => ({}));
+  if (!keys[agent]) return true;
+  return dataPlaneAllowedCredential(gatewayCredential(req), { [agent]: keys[agent] });
+}
+
 function isClaudeDesktop(req) {
   if (gatewayCredential(req) === CLAUDE_GATEWAY_TOKEN) return true;
   const ua = String(req.headers["user-agent"] || "");
@@ -669,6 +723,28 @@ async function controlRoute(req, res, url, control, env = process.env) {
   // The data plane (/v1/*, /healthz) stays open to the local agents that
   // were wired with the public placeholder key.
   const expected = await ensureControlToken(env).catch(() => null);
+  // The follower handshake: a window proves it holds the same token before it
+  // will forward any control write. It is answered WITHOUT the token, and it
+  // proves the gateway in return, so a process that merely claimed the port
+  // cannot harvest a window's credential.
+  if (req.method === "GET" && url.pathname === HANDSHAKE_PATH) {
+    if (!expected) {
+      errorJSON(res, 503, "the control plane has no token yet", "not_found");
+      return;
+    }
+    const clientNonce = String(url.searchParams.get("nonce") || "");
+    if (!/^[0-9a-f]{32}$/.test(clientNonce)) {
+      errorJSON(res, 400, "a handshake needs a 32-hex nonce", "invalid_request_error");
+      return;
+    }
+    const serverNonce = handshakeNonce();
+    json(res, 200, {
+      name: NAME,
+      nonce: serverNonce,
+      proof: handshakeProof(expected, clientNonce, serverNonce)
+    });
+    return;
+  }
   if (!expected || !tokenMatches(req.headers[CONTROL_TOKEN_HEADER], expected)) {
     errorJSON(res, 403, "control API requires the local token (x-lane-token); read it from the data directory", "forbidden");
     return;

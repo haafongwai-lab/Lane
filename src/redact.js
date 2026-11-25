@@ -21,7 +21,10 @@ import { randomBytes } from "node:crypto";
  * quadratic backtracking on the chat path.
  */
 
-const PLACEHOLDER = /\{\{secret:([a-z_]+):([0-9a-f]{8})\}\}/g;
+// 128 bits, not 32: an eight-hex-digit id is small enough to guess from one
+// observed placeholder, and the vault is shared across requests in a process.
+const PLACEHOLDER_ID = "[0-9a-f]{32}";
+const PLACEHOLDER = new RegExp(`\\{\\{secret:([a-z_]+):(${PLACEHOLDER_ID})\\}\\}`, "g");
 const LOG_MASK = "«redacted»";
 
 /** The public rule vocabulary used by settings.json and the settings page. */
@@ -330,17 +333,17 @@ export class SecretVault {
     }
     let id;
     do {
-      id = randomBytes(4).toString("hex");
+      id = randomBytes(16).toString("hex");
     } while (this.byId.has(id));
     const token = `{{secret:${type}:${id}}}`;
-    const entry = { token, value: text, type };
+    const entry = { id, token, value: text, type };
     this.byValue.set(key, entry);
     this.byId.set(id, entry);
     while (this.byValue.size > this.max) {
       const oldestKey = this.byValue.keys().next().value;
       const oldest = this.byValue.get(oldestKey);
       this.byValue.delete(oldestKey);
-      this.byId.delete(oldest.token.match(/:([0-9a-f]{8})/)[1]);
+      this.byId.delete(oldest.id);
     }
     return token;
   }
@@ -354,8 +357,20 @@ export class SecretVault {
   }
 }
 
-function replacementFor(vault) {
-  return (value, type) => (vault ? vault.placeholder(value, type) : LOG_MASK);
+function replacementFor(vault, issued = null) {
+  return (value, type) => {
+    if (!vault) return LOG_MASK;
+    const token = vault.placeholder(value, type);
+    // A marker generated on THIS call is the only one a response for this
+    // call may restore. Without the set, a token any other request produced
+    // was a global lookup key into the process-wide vault, so echoing one
+    // back in a later turn disclosed that requester's plaintext.
+    if (issued) {
+      const id = token.slice(token.lastIndexOf(":") + 1, -2);
+      issued.add(id);
+    }
+    return token;
+  };
 }
 
 function listOf(value, max = 200) {
@@ -367,9 +382,9 @@ function listOf(value, max = 200) {
     .slice(0, max);
 }
 
-export function redactText(text, { vault = null, personal = true, rules = DEFAULT_RULES, allowlist = [], custom = [] } = {}) {
+export function redactText(text, { vault = null, personal = true, rules = DEFAULT_RULES, allowlist = [], custom = [], issued = null } = {}) {
   if (typeof text !== "string" || !text) return text;
-  const mark = replacementFor(vault);
+  const mark = replacementFor(vault, issued);
   const effective = resolveRules(rules, { personal });
   const saved = [];
   // The sentinel is unique per call: those two bytes can arrive inside the
@@ -422,11 +437,11 @@ export function redactText(text, { vault = null, personal = true, rules = DEFAUL
 const CREDENTIAL_KEY = /(?:api[_-]?key|apikey|secret|token|password|passwd|pwd|cookie|authorization|credential|session[_-]?id|sessionid|sid)$/i;
 
 /** Redacts every string in a JSON-like request body. */
-export function redactBody(body, { vault, personal = true, rules = DEFAULT_RULES, allowlist = [], custom = [] } = {}) {
-  if (typeof body === "string") return redactText(body, { vault, personal, rules, allowlist, custom });
-  if (Array.isArray(body)) return body.map((item) => redactBody(item, { vault, personal, rules, allowlist, custom }));
+export function redactBody(body, { vault, personal = true, rules = DEFAULT_RULES, allowlist = [], custom = [], issued = null } = {}) {
+  if (typeof body === "string") return redactText(body, { vault, personal, rules, allowlist, custom, issued });
+  if (Array.isArray(body)) return body.map((item) => redactBody(item, { vault, personal, rules, allowlist, custom, issued }));
   if (body && typeof body === "object") {
-    const mark = replacementFor(vault);
+    const mark = replacementFor(vault, issued);
     const effective = resolveRules(rules, { personal });
     const out = {};
     for (const [key, value] of Object.entries(body)) {
@@ -439,19 +454,19 @@ export function redactBody(body, { vault, personal = true, rules = DEFAULT_RULES
         out[key] = mark(value, "password");
         continue;
       }
-      out[key] = redactBody(value, { vault, personal, rules, allowlist, custom });
+      out[key] = redactBody(value, { vault, personal, rules, allowlist, custom, issued });
     }
     return out;
   }
   return body;
 }
 
-function restoreJson(value, vault) {
-  if (typeof value === "string") return vault.restore(value);
-  if (Array.isArray(value)) return value.map((item) => restoreJson(item, vault));
+function restoreJson(value, restore) {
+  if (typeof value === "string") return restore(value);
+  if (Array.isArray(value)) return value.map((item) => restoreJson(item, restore));
   if (value && typeof value === "object") {
     const out = {};
-    for (const [key, item] of Object.entries(value)) out[key] = restoreJson(item, vault);
+    for (const [key, item] of Object.entries(value)) out[key] = restoreJson(item, restore);
     return out;
   }
   return value;
@@ -463,9 +478,16 @@ function restoreJson(value, vault) {
  * which is exactly the framing the stream uses; a placeholder split across
  * network chunks is reassembled before it is matched.
  */
-export function restoreResponse(response, vault) {
+export function restoreResponse(response, vault, issued = null) {
   if (!vault || !response) return response;
   if (response.status === 204) return response;
+  // Only markers this call actually sent may be expanded. Passing a set is
+  // optional for callers doing a standalone restore (tests, legacy callers);
+  // the provider chat path always supplies one.
+  const restore = issued
+    ? (text) => text.replace(PLACEHOLDER, (match, type, id) =>
+      (issued.has(id) && vault.byId.get(id)?.type === type ? vault.byId.get(id).value : match))
+    : (text) => vault.restore(text);
   const contentType = String(response.headers?.get?.("content-type") || "");
   const headers = new Headers(response.headers);
   headers.delete("content-length");
@@ -475,9 +497,9 @@ export function restoreResponse(response, vault) {
     return response.text().then((text) => {
       let body = text;
       try {
-        body = JSON.stringify(restoreJson(JSON.parse(text), vault));
+        body = JSON.stringify(restoreJson(JSON.parse(text), restore));
       } catch {
-        body = vault.restore(text);
+        body = restore(text);
       }
       return new Response(body, { status: response.status, statusText: response.statusText, headers });
     });
@@ -494,12 +516,12 @@ export function restoreResponse(response, vault) {
         while ((at = buffer.indexOf("\n")) >= 0) {
           const line = buffer.slice(0, at + 1);
           buffer = buffer.slice(at + 1);
-          controller.enqueue(encoder.encode(vault.restore(line)));
+          controller.enqueue(encoder.encode(restore(line)));
         }
       },
       flush(controller) {
         buffer += decoder.decode();
-        if (buffer) controller.enqueue(encoder.encode(vault.restore(buffer)));
+        if (buffer) controller.enqueue(encoder.encode(restore(buffer)));
       }
     }));
     return new Response(stream, { status: response.status, statusText: response.statusText, headers });

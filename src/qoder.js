@@ -224,6 +224,9 @@ export class QoderProvider extends WorkBuddyProvider {
       redactAllowlist: [],
       redactCustom: []
     }));
+    // Markers generated for THIS request only; a later response cannot
+    // expand a token minted for another caller.
+    const issuedSecrets = new Set();
     const rules = resolveRules(settings.redactRules, {
       secrets: settings.redactSecrets !== false,
       personal: settings.redactPersonal !== false
@@ -231,6 +234,7 @@ export class QoderProvider extends WorkBuddyProvider {
     const outgoing = settings.redactSecrets !== false
       ? redactBody(body, {
         vault: this.secrets,
+        issued: issuedSecrets,
         rules,
         allowlist: settings.redactAllowlist,
         custom: settings.redactCustom
@@ -272,6 +276,6 @@ export class QoderProvider extends WorkBuddyProvider {
     } finally {
       clearTimeout(timer);
     }
-    return restoreResponse(response, this.secrets);
+    return restoreResponse(response, this.secrets, issuedSecrets);
   }
 }

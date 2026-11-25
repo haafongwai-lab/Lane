@@ -3,6 +3,7 @@ import path from "node:path";
 import { claudePaths } from "./paths.js";
 import { readJSON, writeJSON, readState, writeState } from "./store.js";
 import { gatewayBase } from "../config.js";
+import { ensureAgentKey } from "../agent-keys.js";
 
 const PROFILE_ID = "00000000-0000-4000-8000-6c616e650001";
 const PROFILE_NAME = "lane";
@@ -12,11 +13,11 @@ const PROFILE_NAME = "lane";
 // credential it was given, whatever User-Agent that runtime happens to send.
 export const GATEWAY_TOKEN = ["lane", "claude-desktop"].join("-");
 
-function profile(gateway) {
+function profile(gateway, agentKey = GATEWAY_TOKEN) {
   return {
     inferenceProvider: "gateway",
     inferenceGatewayBaseUrl: gateway,
-    inferenceGatewayApiKey: GATEWAY_TOKEN,
+    inferenceGatewayApiKey: agentKey,
     inferenceGatewayAuthScheme: "bearer",
     disableDeploymentModeChooser: true,
     coworkEgressAllowedHosts: ["*"]
@@ -59,7 +60,7 @@ export async function connectClaudeDesktop({
     await writeJSON(set.modeConfig, mode);
     await writeJSON(set.threePConfig, threeP);
 
-    await writeJSON(path.join(set.library, `${PROFILE_ID}.json`), profile(gateway));
+    await writeJSON(path.join(set.library, `${PROFILE_ID}.json`), profile(gateway, await ensureAgentKey("claude-desktop", env)));
     const metaPath = path.join(set.library, "_meta.json");
     const meta = await readJSON(metaPath);
     meta.appliedId = PROFILE_ID;

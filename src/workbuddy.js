@@ -551,6 +551,9 @@ export class WorkBuddyProvider {
     const prepared = await prepareChat({ ...body, stream: true }, { hideDsh: settings.hideDsh !== false, env: this.env });
     // Redact after the plugin's own request preparation: what it writes is
     // what is actually sent, and every string in it is a possible carrier.
+    // Markers generated for THIS request only; a later response cannot
+    // expand a token minted for another caller.
+    const issuedSecrets = new Set();
     const rules = resolveRules(settings.redactRules, {
       secrets: settings.redactSecrets !== false,
       personal: settings.redactPersonal !== false
@@ -558,6 +561,7 @@ export class WorkBuddyProvider {
     const outgoing = settings.redactSecrets !== false
       ? redactBody(prepared.body, {
         vault: this.secrets,
+        issued: issuedSecrets,
         rules,
         allowlist: settings.redactAllowlist,
         custom: settings.redactCustom
@@ -623,7 +627,7 @@ export class WorkBuddyProvider {
       }
     }
     const named = await restoreToolNames(response, prepared.names);
-    return restoreResponse(named, this.secrets);
+    return restoreResponse(named, this.secrets, issuedSecrets);
   }
 
   async activate(id) {

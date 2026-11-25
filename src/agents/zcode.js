@@ -3,6 +3,7 @@ import path from "node:path";
 import os from "node:os";
 import { readState, writeState, writeTextAtomic } from "./store.js";
 import { gatewayBase } from "../config.js";
+import { ensureAgentKey } from "../agent-keys.js";
 
 /**
  * ZCode keeps its providers in a plain JSON file: each entry in
@@ -113,7 +114,9 @@ export async function connectZcode({
     enabled: true,
     config: {
       group: "standard-personal",
-      access: { type: "api-key", apiKey: "lane" },
+      // A key this install minted, not the public "lane": the gateway now
+      // refuses the public value once an agent has been re-connected.
+      access: { type: "api-key", apiKey: await ensureAgentKey("zcode", env) },
       api: { type: API_TYPE, baseUrl: String(gateway).replace(/\/+$/, "") },
       personalModelIds: ids,
       modelOrder: ids

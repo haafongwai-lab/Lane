@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { dataDir } from "./config.js";
 import { restrictToOwner } from "./agents/store.js";
 
@@ -84,3 +84,40 @@ export function tokenMatches(candidate, expected) {
 
 /** The header name the control plane expects the token in. */
 export const CONTROL_TOKEN_HEADER = "x-lane-token";
+
+// ---- follower handshake ----------------------------------------------------
+//
+// A desktop window that finds a gateway already listening becomes a follower:
+// it stops owning the data and forwards control writes to that process. The
+// only thing separating a real Lane from any other local server that answers
+// /healthz is that it holds this data directory's control token — so the
+// window must make the peer prove it before it sends a single control write
+// (or the token itself). The proof is an HMAC over both nonces: the server
+// proves it holds the token, the window proves it holds the same token, and
+// neither side ever puts the token on the wire.
+
+export const HANDSHAKE_PATH = "/lane/hello";
+
+/** HMAC-SHA256(token, clientNonce | "|" | serverNonce), hex. */
+export function handshakeProof(token, clientNonce, serverNonce) {
+  return createHmac("sha256", String(token || ""))
+    .update(`${String(clientNonce || "")}|${String(serverNonce || "")}`)
+    .digest("hex");
+}
+
+/** A fresh random nonce for one handshake. */
+export function handshakeNonce() {
+  return randomBytes(16).toString("hex");
+}
+
+/** Constant-time check of a proof the peer sent back. */
+export function proofMatches(candidate, expected) {
+  const a = String(candidate || "");
+  const b = String(expected || "");
+  if (!a || a.length !== b.length) return false;
+  try {
+    return timingSafeEqual(Buffer.from(a, "hex"), Buffer.from(b, "hex"));
+  } catch {
+    return false;
+  }
+}

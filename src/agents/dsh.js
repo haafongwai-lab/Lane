@@ -3,6 +3,7 @@ import path from "node:path";
 import os from "node:os";
 import { readState, writeState, writeTextAtomic } from "./store.js";
 import { gatewayBase } from "../config.js";
+import { ensureAgentKey } from "../agent-keys.js";
 
 /**
  * DeepSeek Harness's model providers, as its current release reads them.
@@ -171,7 +172,7 @@ function locateProviders(lines, range) {
  * effort a model does not declare, and a model entry with no `reasoning` key
  * declares nothing at all — the failure this module was written after.
  */
-function providerBlock(models, entryIndent, gateway) {
+function providerBlock(models, entryIndent, gateway, agentKey = "lane") {
   const pad = " ".repeat(entryIndent);
   const inner = " ".repeat(entryIndent + 2);
   const item = " ".repeat(entryIndent + 4);
@@ -186,8 +187,8 @@ function providerBlock(models, entryIndent, gateway) {
     // client sends no User-Agent of its own, so without a marker every one of
     // its requests is journaled as a generic OpenAI client's.
     `${inner}  X-Lane-Client: dsh`,
-    `${inner}  Authorization: Bearer lane`,
-    `${inner}apiKey: lane`
+    `${inner}  Authorization: Bearer ${agentKey}`,
+    `${inner}apiKey: ${agentKey}`
   ];
   if (!models.length) {
     lines.push(`${inner}models: []`);
@@ -301,7 +302,7 @@ export async function connectDsh({ env = process.env, gateway = gatewayBase(), p
   const piRange = locateEntry(lines, PI_AI_ENTRY);
   const providers = locateProviders(lines, piRange);
   const entryIndent = providers?.entryIndent ?? 6;
-  const block = providerBlock(models, entryIndent, gateway);
+  const block = providerBlock(models, entryIndent, gateway, await ensureAgentKey("dsh", env));
 
   let next;
   if (!hadFile) {

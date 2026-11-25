@@ -56,7 +56,9 @@ test("connecting writes a Lane custom-endpoint group and default model", async (
   assert.equal(groups[0].apiType, "chat-completions");
   assert.equal(groups[0].models[0].id, "lane/deepseek-v4.1-flash");
   assert.equal(groups[0].models[0].url, "http://127.0.0.1:3426/v1/chat/completions");
-  assert.equal(groups[0].models[0].requestHeaders.Authorization, "Bearer lane");
+  // A per-install key, not the public "lane": the gateway refuses the public
+  // value once this agent has been connected.
+  assert.match(groups[0].models[0].requestHeaders.Authorization, /^Bearer [0-9a-f]{64}$/);
   assert.equal(groups[0].models[0].contextWindow, 1000000);
   assert.equal(groups[1].name, "Ollama", "user's group preserved");
 });

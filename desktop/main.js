@@ -20,7 +20,14 @@ import { createLocalTools, WRITE_TOOL_DEFS, WRITE_TOOL_LABELS, executeWriteTool 
 import { DOC_FORMATS, toHtml, toDocx, toXlsx, readBlocks } from "../src/doc-export.js";
 import { toPptx } from "../src/ppt-export.js";
 import { POSTER_SIZES, normalizePosterSpec, posterFileName, posterHtml } from "../src/poster-export.js";
-import { CONTROL_TOKEN_HEADER, ensureControlToken } from "../src/control-token.js";
+import {
+  CONTROL_TOKEN_HEADER,
+  HANDSHAKE_PATH,
+  ensureControlToken,
+  handshakeNonce,
+  handshakeProof,
+  proofMatches
+} from "../src/control-token.js";
 import { redactForLog } from "../src/redact.js";
 import { repetitionLoop, withoutRepetitionLoop } from "../src/repetition.js";
 
@@ -246,14 +253,46 @@ async function stopGateway() {
   });
 }
 
+/**
+ * Whether the gateway on this port is a Lane this window may follow.
+ *
+ * A 200 from /healthz proves nothing: any local process can answer it, and
+ * the follower path then sends that process the control token on every write.
+ * The handshake makes the peer prove it holds this data directory's token
+ * without putting the token on the wire, so a squatter that claimed the port
+ * learns nothing it can use. A gateway too old to answer /lane/hello is
+ * followed read-only — the window still shows its status, but forwards no
+ * control write and sends no token.
+ */
 async function healthy() {
   try {
     const response = await fetch(`${GATEWAY}/healthz`, { signal: AbortSignal.timeout(1200) });
     if (!response.ok) return false;
-    // A 200 alone can be any local server that happens to answer /healthz;
-    // only another Lane is one this window should follow.
     const body = await response.json().catch(() => ({}));
-    return body?.name === "lane";
+    if (body?.name !== "lane") return false;
+  } catch {
+    return false;
+  }
+  // Owned gateways are this process; only a follower's peer must prove it.
+  followerVerified = ownsGateway ? false : await verifyFollower();
+  return true;
+}
+
+let followerVerified = false;
+
+/** The HMAC handshake; false for an older gateway or a peer without the token. */
+async function verifyFollower() {
+  try {
+    const token = await ensureControlToken();
+    const nonce = handshakeNonce();
+    const response = await fetch(`${GATEWAY}${HANDSHAKE_PATH}?nonce=${nonce}`, {
+      signal: AbortSignal.timeout(1500)
+    });
+    if (!response.ok) return false;
+    const body = await response.json().catch(() => null);
+    if (!body?.proof || !/^[0-9a-f]{32}$/.test(String(body.nonce || ""))) return false;
+    // The peer must have signed OUR nonce. That is what a squatter cannot do.
+    return proofMatches(body.proof, handshakeProof(token, nonce, body.nonce));
   } catch {
     return false;
   }
@@ -307,7 +346,15 @@ async function fetchExternalStatus() {
       ownsGateway: false
     };
   }
-  return { ...await control.status(), ownsGateway: false };
+  const status = await control.status();
+  // A follower that could not prove the gateway holds the token shows its
+  // local view and says why writes will be refused, rather than failing
+  // silently when the user clicks something.
+  return {
+    ...status,
+    ownsGateway: false,
+    followerReadOnly: ownsGateway ? false : !followerVerified
+  };
 }
 
 /**
@@ -322,6 +369,10 @@ async function fetchExternalStatus() {
 // The gateway requires it on every /lane/* route; the file is owner-only, so
 // another Windows session can read neither it nor this window's meaning.
 function controlHeaders(extra = {}) {
+  // Never hand the token to a peer that has not proved it holds the same one.
+  // This is the only place a follower's credential leaves the process, so the
+  // gate belongs here rather than at each call site.
+  if (!ownsGateway && !followerVerified) return { ...extra };
   return { [CONTROL_TOKEN_HEADER]: readControlTokenSync(), ...extra };
 }
 
@@ -361,7 +412,16 @@ async function ownerWrite(pathname, body, { timeoutMs = 15_000 } = {}) {
 
 /** Owned windows act locally; followers forward to the gateway they follow. */
 function controlWrite(pathname, body, local, timeoutMs) {
-  return ownsGateway ? local() : ownerWrite(pathname, body, { timeoutMs });
+  if (ownsGateway) return local();
+  // A peer that never proved it holds this directory's token gets no write:
+  // forwarding one would hand a squatter the credential or let it act as
+  // Lane. The message names the real cause instead of a bare 403.
+  if (!followerVerified) {
+    return Promise.reject(new Error(
+      "无法确认已运行的 Lane 网关身份，已拒绝写入；请退出另一个 Lane 进程后重试"
+    ));
+  }
+  return ownerWrite(pathname, body, { timeoutMs });
 }
 
 function showWindow() {
@@ -1647,7 +1707,7 @@ handleIpc("lane:test", async () => {
   try {
     const response = await fetch(`${GATEWAY}/v1/responses`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", "x-lane-client": "lane" },
       body: JSON.stringify({
         model: model || undefined,
         input: "Reply with exactly LANE_OK",

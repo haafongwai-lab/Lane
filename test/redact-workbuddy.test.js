@@ -64,7 +64,7 @@ test("the provider sends a placeholder and restores the streamed answer", async 
 
   assert.equal(calls.length, 1);
   assert.doesNotMatch(JSON.stringify(calls[0]), /ghp_abcdefghijklmnopqrstuvwxyz012345/);
-  assert.match(JSON.stringify(calls[0]), /\{\{secret:api_key:[0-9a-f]{8}\}\}/);
+  assert.match(JSON.stringify(calls[0]), /\{\{secret:api_key:[0-9a-f]{32}\}\}/);
   assert.match(text, /my token is ghp_abcdefghijklmnopqrstuvwxyz012345/);
 });
 

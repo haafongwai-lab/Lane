@@ -41,7 +41,9 @@ test("connect writes a self-sufficient lane provider and puts it first in the or
   assert.equal(rule.providerName, "Lane");
   assert.equal(rule.enabled, true);
   assert.equal(rule.config.group, "standard-personal");
-  assert.deepEqual(rule.config.access, { type: "api-key", apiKey: "lane" });
+  // A per-install key, not the public "lane" the gateway now refuses.
+  assert.equal(rule.config.access.type, "api-key");
+  assert.match(rule.config.access.apiKey, /^[0-9a-f]{64}$/);
   assert.deepEqual(rule.config.api, {
     type: "anthropic-messages",
     baseUrl: "http://127.0.0.1:3426"

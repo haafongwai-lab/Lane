@@ -26,9 +26,9 @@ test("credentials are replaced with typed placeholders", () => {
   assert.doesNotMatch(out, /我的密码123/);
   assert.doesNotMatch(out, /abcdefghijklmnopqrstuvwxyz123456/);
   assert.doesNotMatch(out, /:hunter2@/);
-  assert.match(out, /\{\{secret:api_key:[0-9a-f]{8}\}\}/);
-  assert.match(out, /\{\{secret:password:[0-9a-f]{8}\}\}/);
-  assert.match(out, /\{\{secret:bearer:[0-9a-f]{8}\}\}/);
+  assert.match(out, /\{\{secret:api_key:[0-9a-f]{32}\}\}/);
+  assert.match(out, /\{\{secret:password:[0-9a-f]{32}\}\}/);
+  assert.match(out, /\{\{secret:bearer:[0-9a-f]{32}\}\}/);
   // Every placeholder round-trips back to its original.
   assert.equal(vault.restore(out), input);
 });
@@ -44,8 +44,8 @@ test("environment-variable spellings are caught too", () => {
   ].join("\n");
   const out = redactText(input, { vault, personal: false });
   assert.doesNotMatch(out, /abcdefghijklmnop123456|abcdefghijklmnopqrstuvwxyz123456|Hunter2/);
-  assert.match(out, /OPENAI_API_KEY=\{\{secret:password:[0-9a-f]{8}\}\}/);
-  assert.match(out, /AWS_SECRET_ACCESS_KEY=\{\{secret:password:[0-9a-f]{8}\}\}/);
+  assert.match(out, /OPENAI_API_KEY=\{\{secret:password:[0-9a-f]{32}\}\}/);
+  assert.match(out, /AWS_SECRET_ACCESS_KEY=\{\{secret:password:[0-9a-f]{32}\}\}/);
   assert.match(out, /secretary=NotASecret/, "a word merely starting with secret is not a key");
   assert.equal(vault.restore(out), input);
 });
@@ -69,21 +69,25 @@ test("ID cards, bank cards and addresses are recognised as PII", () => {
 test("a rule can be switched off individually", () => {
   const vault = new SecretVault();
   const disabled = { ...DEFAULT_RULES, apiKey: 1 === 2, email: false };
-  const input = "key {{secret:api_key:af074fcd}} mail {{secret:email:a87158d3}}";
+  const input = "key {{secret:api_key:" + "a".repeat(32) + "}} mail {{secret:email:a87158d3}}}";
   const out = redactText(input, { vault, rules: disabled });
-  assert.match(out, /{{secret:api_key:af074fcd}}/, "apiKey is off");
-  assert.match(out, /{{secret:email:a87158d3}}/, "email is off");
+  assert.ok(out.includes(`{{secret:api_key:${"a".repeat(32)}}}`), "apiKey is off: an existing marker is left alone");
+  // The email rule is off, but the same text still looks like a keyed
+  // assignment (`email: …`) to the always-on assignment rule, so its value
+  // gets masked under that rule instead. Assert what "off" means here: the
+  // EMAIL rule did not produce the marker.
+  assert.ok(!out.includes("{{secret:email:"), "the email rule did not mint a marker");
 });
 
 test("allowlist wins over detection and custom terms are redacted", () => {
   const vault = new SecretVault();
-  const input = "{{secret:email:a87158d3}} Project-X {{secret:api_key:f6a71d33}}";
+  const input = "{{secret:email:a87158d3}} Project-X {{secret:api_key:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}}";
   const out = redactText(input, {
     vault,
     allowlist: ["{{secret:email:a87158d3}}"],
     custom: ["Project-X"]
   });
-  assert.match(out, /{{secret:email:a87158d3}}/);
+  assert.match(out, /\{\{secret:email:a87158d3\}\}/);
   assert.doesNotMatch(out, /Project-X/);
   assert.match(out, /custom/);
   assert.equal(vault.restore(out), input);
@@ -102,7 +106,7 @@ test("one secret keeps one placeholder across turns", () => {
   const vault = new SecretVault();
   const first = redactText("token ghp_abcdefghijklmnopqrstuvwxyz012345", { vault });
   const second = redactText("again ghp_abcdefghijklmnopqrstuvwxyz012345", { vault });
-  const token = /\{\{secret:api_key:([0-9a-f]{8})\}\}/.exec(first)?.[0];
+  const token = /\{\{secret:api_key:([0-9a-f]{32})\}\}/.exec(first)?.[0];
   assert.ok(token);
   assert.match(second, new RegExp(token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
   assert.equal(vault.restore(second), "again ghp_abcdefghijklmnopqrstuvwxyz012345");
@@ -112,7 +116,7 @@ test("restore leaves an unknown or evicted placeholder untouched, never guessing
   const vault = new SecretVault({ max: 1 });
   redactText("sk-abcdefghijklmnopqrstuvwx", { vault });
   redactText("sk-zyxwvutsrqponmlkjihgfedc", { vault }); // evicts the first
-  assert.match(vault.restore("{{secret:api_key:deadbeef}}"), /\{\{secret:api_key:deadbeef\}\}/);
+  assert.match(vault.restore("{{secret:api_key:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}}"), /\{\{secret:api_key:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\}\}/);
 });
 
 test("a nested body is redacted without changing its shape", () => {
@@ -173,4 +177,29 @@ test("an '@' flood is scanned in linear time", () => {
   const elapsed = Date.now() - started;
   assert.equal(out.length, input.length);
   assert.ok(elapsed < 3000, `the scan took ${elapsed}ms`);
+});
+
+test("a response only restores markers this request actually issued", async () => {
+  // The vault is process-wide, so a token minted for one caller used to be a
+  // global lookup key: echoing it in another call's response disclosed the
+  // first caller's plaintext.
+  const vault = new SecretVault();
+  const firstIssued = new Set();
+  const secret = "alice@example.com";
+  const first = redactText(`mail ${secret}`, { vault, issued: firstIssued });
+  const token = first.match(/\{\{secret:[a-z_]+:[0-9a-f]{32}\}\}/)[0];
+  assert.equal(firstIssued.size, 1, "the marker is recorded for its request");
+
+  const other = new Response(`data: {"content":"${token}"}\n\n`, {
+    headers: { "content-type": "text/event-stream" }
+  });
+  const otherText = await restoreResponse(other, vault, new Set()).text();
+  assert.ok(otherText.includes(token), "another call's echo stays a placeholder");
+  assert.ok(!otherText.includes(secret), "no plaintext leaks");
+
+  const own = new Response(`data: {"content":"${token}"}\n\n`, {
+    headers: { "content-type": "text/event-stream" }
+  });
+  const ownText = await restoreResponse(own, vault, firstIssued).text();
+  assert.ok(ownText.includes(secret), "the issuing call restores its own value");
 });

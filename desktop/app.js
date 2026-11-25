@@ -143,8 +143,17 @@ function render() {
   // tooltip, and one toast per new failure.
   const startError = state.snapshot.startError || "";
   const laneState = $("#lane-state");
-  laneState.textContent = startError ? "启动失败" : state.snapshot.starting ? "启动中…" : "运行中";
-  laneState.title = startError;
+  // A follower that could not prove the running gateway holds this data
+  // directory's token is attached read-only: the status is still shown, but
+  // every control write will be refused. Saying "运行中" alone left the user
+  // clicking switches that could never take effect.
+  const readOnly = state.snapshot.followerReadOnly === true;
+  laneState.textContent = startError
+    ? "启动失败"
+    : state.snapshot.starting ? "启动中…" : readOnly ? "只读跟随" : "运行中";
+  laneState.title = startError || (readOnly
+    ? "无法确认已运行网关的身份，本次窗口只读；请退出另一个 Lane 进程后重试"
+    : "");
   if (startError && startError !== state.lastStartErrorToasted) {
     state.lastStartErrorToasted = startError;
     toast(`网关启动失败：${startError}`, true);

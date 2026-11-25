@@ -4,6 +4,7 @@ import path from "node:path";
 import os from "node:os";
 import { readState, writeState, writeTextAtomic } from "./store.js";
 import { gatewayBase } from "../config.js";
+import { ensureAgentKey } from "../agent-keys.js";
 
 /**
  * VS Code's own Chat (the Copilot Chat panel built into VS Code Stable since
@@ -128,7 +129,7 @@ function modelId(model) {
   return `${TOKEN_PREFIX}${model.id}`;
 }
 
-function laneGroup(models, gateway) {
+function laneGroup(models, gateway, agentKey = LOCAL_TOKEN) {
   const list = Array.isArray(models) && models.length ? models : [{ id: "auto", name: "Auto" }];
   return {
     name: VSCODE_GROUP_NAME,
@@ -145,7 +146,7 @@ function laneGroup(models, gateway) {
         vision: Boolean(model.image || model.vision),
         contextWindow: context,
         maxOutputTokens: Math.min(output, Math.floor(context / 4)),
-        requestHeaders: { Authorization: `Bearer ${LOCAL_TOKEN}` }
+        requestHeaders: { Authorization: `Bearer ${agentKey}` }
       };
       if (Array.isArray(model.efforts) && model.efforts.length) {
         entry.supportsReasoningEffort = model.efforts;
@@ -267,7 +268,7 @@ export async function connectVscode({
     ? state.vscode?.previousDefault
     : document["chat.defaultModel"];
   const next = list.filter((group) => !isLaneGroup(group));
-  next.unshift(laneGroup(models.length ? models : [first], gateway));
+  next.unshift(laneGroup(models.length ? models : [first], gateway, await ensureAgentKey("vscode", env)));
   await writeJson(paths.models, next);
   // The settings file is the user's, comments included; patch it in place
   // when the shape allows, and only rewrite — dropping comments — otherwise.
@@ -309,7 +310,7 @@ export async function syncVscodeCatalog({ env = process.env, models = [] } = {})
   const list = Array.isArray(groups) ? groups : [];
   const first = models[0] || { id: "auto", name: "Auto" };
   const next = list.filter((group) => !isLaneGroup(group));
-  next.unshift(laneGroup(models.length ? models : [first], saved.gateway));
+  next.unshift(laneGroup(models.length ? models : [first], saved.gateway, await ensureAgentKey("vscode", env)));
   await writeJson(paths.models, next);
   if (String(document["chat.defaultModel"] || "").startsWith(TOKEN_PREFIX)) {
     if (!(await writeStringSetting(paths.settings, settings, "chat.defaultModel", modelId(first)))) {

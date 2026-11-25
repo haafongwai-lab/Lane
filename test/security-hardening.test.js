@@ -6,7 +6,13 @@ import path from "node:path";
 import { assertLoopbackHost, gatewayBase, isLoopbackHost } from "../src/config.js";
 import { protectText, unprotectText } from "../src/secure-auth.js";
 import { createServer } from "../src/server.js";
-import { ensureControlToken } from "../src/control-token.js";
+import {
+  HANDSHAKE_PATH,
+  ensureControlToken,
+  handshakeNonce,
+  handshakeProof,
+  proofMatches
+} from "../src/control-token.js";
 import { createEgressGuard, EgressBlocked } from "../src/egress.js";
 import { redactText, redactForLog } from "../src/redact.js";
 
@@ -174,4 +180,137 @@ test("a pathological prompt cannot drive the matcher quadratic", () => {
   const startedCjk = Date.now();
   redactText(cjk, { personal: true });
   assert.ok(Date.now() - startedCjk < 10_000, "the address rule scanned 2 MB of CJK in bounded time");
+});
+
+test("the follower handshake proves the token without sending it", async () => {
+  // A follower used to send its control token to whatever answered /healthz,
+  // so any local process that claimed the port harvested the credential. The
+  // handshake makes the gateway sign the window's nonce instead.
+  const server = createServer({ control: { status: async () => ({}) } });
+  const base = await listen(server);
+  try {
+    const token = await ensureControlToken();
+    const nonce = handshakeNonce();
+    const response = await fetch(`${base}${HANDSHAKE_PATH}?nonce=${nonce}`);
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    assert.match(body.nonce, /^[0-9a-f]{32}$/);
+    assert.equal(body.proof, handshakeProof(token, nonce, body.nonce), "the gateway signs our nonce");
+    // The token itself never crosses the wire.
+    assert.equal(JSON.stringify(body).includes(token), false);
+    // A wrong nonce is refused, and the handshake does not open the control plane.
+    assert.equal((await fetch(`${base}${HANDSHAKE_PATH}?nonce=short`)).status, 400);
+    assert.equal((await fetch(`${base}/lane/status`)).status, 403);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("a squatter that answers healthz cannot pass the handshake", async () => {
+  // The fake peer answers /healthz like Lane and even /lane/hello, but it
+  // does not hold the token, so its proof is wrong.
+  const http = await import("node:http");
+  const fake = http.createServer((req, res) => {
+    res.writeHead(200, { "content-type": "application/json" });
+    if (req.url.startsWith("/lane/hello")) {
+      res.end(JSON.stringify({ name: "lane", nonce: "b".repeat(32), proof: "c".repeat(64) }));
+      return;
+    }
+    res.end(JSON.stringify({ name: "lane" }));
+  });
+  const base = await listen(fake);
+  try {
+    const token = await ensureControlToken();
+    const nonce = handshakeNonce();
+    const body = await (await fetch(`${base}${HANDSHAKE_PATH}?nonce=${nonce}`)).json();
+    assert.equal(proofMatches(body.proof, handshakeProof(token, nonce, body.nonce)), false);
+  } finally {
+    await new Promise((resolve) => fake.close(resolve));
+  }
+});
+
+test("the data plane refuses the public legacy key once a real key exists", async () => {
+  // `lane` and `lane-claude-desktop` are constants in this repository, so any
+  // local process could present them and spend the account's credits. Once a
+  // connector has minted a per-install key, only that key is accepted.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lane-plane-"));
+  const env = { LANE_DATA_DIR: dir };
+  const provider = { async listModels() { return []; }, async chat() { throw new Error("unused"); } };
+  const server = createServer({ provider, env });
+  const base = await listen(server);
+  try {
+    const { ensureAgentKey } = await import("../src/agent-keys.js");
+    const key = await ensureAgentKey("vscode", env);
+    assert.match(key, /^[0-9a-f]{64}$/);
+
+    // VS Code identifies itself by user agent; that is the route its key
+    // guards. Codex has no key yet, which is the documented residual gap.
+    const vscode = (authorization) => fetch(`${base}/v1/chat/completions`, {
+      method: "POST",
+      headers: {
+        authorization,
+        "content-type": "application/json",
+        "user-agent": "GitHubCopilotChat/0.30.0"
+      },
+      body: JSON.stringify({ model: "auto", messages: [{ role: "user", content: "hi" }] })
+    });
+    assert.equal((await vscode("Bearer lane")).status, 401, "the public value no longer opens the data plane");
+    assert.notEqual((await vscode(`Bearer ${key}`)).status, 401, "a minted key passes the gate");
+
+    const health = await fetch(`${base}/healthz`);
+    assert.equal(health.status, 200, "health stays open: it reports no account state");
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("an install with no keys yet keeps its existing clients working", async () => {
+  // A machine that never re-connected still sends the legacy values; refusing
+  // them would break every agent at once with no way to recover in the UI.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lane-plane-legacy-"));
+  const env = { LANE_DATA_DIR: dir };
+  const provider = { async listModels() { return []; }, async chat() { throw new Error("unused"); } };
+  const server = createServer({ provider, env });
+  const base = await listen(server);
+  try {
+    const response = await fetch(`${base}/v1/chat/completions`, {
+      method: "POST",
+      headers: {
+        authorization: "Bearer lane",
+        "content-type": "application/json",
+        "user-agent": "GitHubCopilotChat/0.30.0"
+      },
+      body: JSON.stringify({ model: "auto", messages: [{ role: "user", content: "hi" }] })
+    });
+    assert.notEqual(response.status, 401, "the legacy value still works before any key exists");
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a key minted for one agent does not open another agent's route", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lane-plane-scope-"));
+  const env = { LANE_DATA_DIR: dir };
+  const provider = { async listModels() { return []; }, async chat() { throw new Error("unused"); } };
+  const server = createServer({ provider, env });
+  const base = await listen(server);
+  try {
+    const { ensureAgentKey } = await import("../src/agent-keys.js");
+    const vscodeKey = await ensureAgentKey("vscode", env);
+    // A VS Code key presented on the Codex route is not a Codex key.
+    const response = await fetch(`${base}/backend-api/codex/models`, {
+      headers: { authorization: `Bearer ${vscodeKey}` }
+    });
+    assert.equal(response.status, 200, "codex has no key of its own yet, so its route stays as it was");
+    await ensureAgentKey("codex", env);
+    const now = await fetch(`${base}/backend-api/codex/models`, {
+      headers: { authorization: `Bearer ${vscodeKey}` }
+    });
+    assert.equal(now.status, 401, "once codex has its own key, another agent's does not count");
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
