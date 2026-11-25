@@ -93,7 +93,7 @@ $("#egress-menu")?.addEventListener("click", (event) => {
   const root = $("#egress-select");
   setEgressSelection(root, item.dataset.value);
   closeEgressMenu();
-  saveRedact({ egressMode: item.dataset.value });
+  saveEgress(item.dataset.value);
 });
 
 // A menu that stays open while the page scrolls or another control is clicked
@@ -177,56 +177,23 @@ $("#hide-dsh").addEventListener("change", async (event) => {
   }
 });
 
-// Request redaction: both switches write the same settings object. The
-// originals never enter settings.json — only these booleans do.
-async function saveRedact(patch) {
-  const secretsBox = $("#redact-secrets");
-  const personalBox = $("#redact-personal");
-  const ruleBoxes = $$("#redact-details [data-redact-rule]");
-  const allowlist = $("#redact-allowlist");
-  const custom = $("#redact-custom");
+// Request redaction used to write both switches and the rule details here.
+// Those controls now live on the 脱敏 page; this one function remains for the
+// outbound guard, which shares the same settings call but stays in 设置.
+async function saveEgress(mode) {
   state.redactPending = true;
-  for (const node of [secretsBox, personalBox, allowlist, custom, ...ruleBoxes]) {
-    if (node) node.disabled = true;
-  }
   try {
-    const result = await window.lane.redactSettings(patch);
-    if (secretsBox) secretsBox.checked = result.redactSecrets !== false;
-    if (personalBox) personalBox.checked = result.redactPersonal !== false;
-    for (const box of ruleBoxes) {
-      box.checked = result.redactRules?.[box.dataset.redactRule] !== false;
-    }
-    if (allowlist && document.activeElement !== allowlist) {
-      allowlist.value = (result.redactAllowlist || []).join("\n");
-    }
-    if (custom && document.activeElement !== custom) {
-      custom.value = (result.redactCustom || []).join("\n");
-    }
-    toast(patch.redactSecrets === false ? "已关闭请求脱敏" : "请求脱敏设置已更新");
+    await window.lane.redactSettings({ egressMode: mode });
+    toast(
+      mode === "enforce" ? "已拦截第三方域名"
+        : mode === "off" ? "已关闭出站域名守卫"
+          : "出站域名守卫只记录"
+    );
   } catch (error) {
     toast(error.message || "设置失败", true);
   } finally {
-    for (const node of [secretsBox, personalBox, allowlist, custom, ...ruleBoxes]) {
-      if (node) node.disabled = false;
-    }
     state.redactPending = false;
   }
-}
-$("#redact-secrets").addEventListener("change", (event) => saveRedact({ redactSecrets: event.target.checked }));
-$("#redact-personal").addEventListener("change", (event) => saveRedact({ redactPersonal: event.target.checked }));
-for (const box of $$("#redact-details [data-redact-rule]")) {
-  box.addEventListener("change", (event) => {
-    saveRedact({ redactRules: { [event.target.dataset.redactRule]: event.target.checked } });
-  });
-}
-const lines = (value) => value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-for (const field of [$("#redact-allowlist"), $("#redact-custom")]) {
-  field?.addEventListener("change", () => {
-    saveRedact({
-      redactAllowlist: lines($("#redact-allowlist").value),
-      redactCustom: lines($("#redact-custom").value)
-    });
-  });
 }
 
 $("#theme-seg").addEventListener("click", (event) => {
