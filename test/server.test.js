@@ -1171,6 +1171,64 @@ test("an upstream whose stream answers nothing is an error on every protocol", a
   }
 });
 
+test("a streamed answer with no content is an error on the Anthropic and Responses paths too", async () => {
+  // The Anthropic stream opens message_start before the first byte so a
+  // thinking model cannot time the client out. That early open set the same
+  // flag the empty-answer guard read, so an upstream that only ever sent
+  // heartbeats came out as a 200 with an empty message and a "complete"
+  // journal row. The Responses path had the mirror-image hole: its guard
+  // never learned the flag was undefined. Both must report the failure.
+  const shapes = {
+    "heartbeat only": ": keep-alive\n\n",
+    "empty choices": 'data: {"choices":[]}\n\n',
+    "empty delta": 'data: {"choices":[{"index":0,"delta":{},"finish_reason":null}]}\n\n'
+  };
+  for (const [label, stream] of Object.entries(shapes)) {
+    const provider = {
+      async listModels() { return [{ id: "auto", name: "Auto" }]; },
+      async chat() {
+        return new Response(stream, { headers: { "content-type": "text/event-stream" } });
+      }
+    };
+    const finished = [];
+    const control = {
+      journal: {
+        start: () => ({ id: "r1", startedAt: Date.now() }),
+        note() {},
+        usage() {},
+        finish: (id, values) => finished.push(values)
+      },
+      invalidateUsage() {}
+    };
+    const server = createServer({ provider, control });
+    const base = await listen(server);
+    try {
+      const messages = await fetch(`${base}/v1/messages`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ model: "auto", stream: true, max_tokens: 10, messages: [{ role: "user", content: "hi" }] })
+      });
+      const messageText = await messages.text();
+      assert.match(messageText, /no usable events/, `messages stream, ${label}`);
+      assert.doesNotMatch(messageText, /message_stop/, `no clean ending on an empty answer, ${label}`);
+
+      const responses = await fetch(`${base}/v1/responses`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ model: "auto", stream: true, input: "hi" })
+      });
+      const responseText = await responses.text();
+      assert.match(responseText, /no usable events/, `responses stream, ${label}`);
+      assert.doesNotMatch(responseText, /response\.completed/, `no clean ending on an empty answer, ${label}`);
+
+      assert.equal(finished.length, 2, `both requests are journalled, ${label}`);
+      assert.deepEqual(finished.map((row) => row.status), ["error", "error"], `both are failures, ${label}`);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  }
+});
+
 test("heartbeats and usage pings do not count as answers, content does", async () => {
   const provider = {
     async listModels() { return [{ id: "auto", name: "Auto" }]; },

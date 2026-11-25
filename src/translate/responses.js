@@ -162,8 +162,20 @@ export function responsesStreamFromChat(chunkText, state, model) {
     if (!choice) continue;
     const delta = choice.delta || {};
     if (payload.id) responseId = payload.id.startsWith("resp_") ? payload.id : `resp_${payload.id}`;
+    // What the upstream actually answered with. `started` only says a
+    // choice-bearing event arrived — a role-only or empty delta sets it — so
+    // the relay's empty-answer guard reads this flag instead. Without it an
+    // upstream that ends after its role chunk produced a "completed"
+    // response with an empty output.
+    if (delta.content || delta.tool_calls?.length || choice.finish_reason) {
+      state.contentSeen = true;
+    }
     if (!state.started) {
       state.started = true;
+      // Explicitly false, not left undefined: the relay's guard reads
+      // `contentSeen ?? started`, and an undefined flag would fall back to
+      // the "started" answer this one exists to correct.
+      state.contentSeen = false;
       state.items = [];
       state.nextOutputIndex = 0;
       out.push(sseData({
@@ -224,6 +236,7 @@ export function responsesObjectFromStream(chunkText, state, model) {
   if (whole) {
     // A whole response object is the answer.
     state.started = true;
+    state.contentSeen = true;
     if (whole.usage && typeof whole.usage === "object") state.usage = whole.usage;
     return whole;
   }
@@ -251,6 +264,7 @@ export function responsesObjectFromStream(chunkText, state, model) {
     // state.started: words, tool calls, or a finish decision.
     if (delta.content || delta.tool_calls?.length || choice.finish_reason) {
       state.started = true;
+      state.contentSeen = true;
     }
     if (delta.content) text += delta.content;
     for (const part of delta.tool_calls || []) {

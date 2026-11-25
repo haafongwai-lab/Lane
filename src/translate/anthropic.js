@@ -162,8 +162,15 @@ export function anthropicStreamFromChat(chunkText, state, model) {
     // The first token the client can actually see, as opposed to the stream
     // being open: the journal's firstTextMs means the former.
     if (delta.content || delta.tool_calls?.length) state.firstTextAt ??= Date.now();
+    // `started` cannot answer "did anything arrive": open() sets it before
+    // the first byte so a thinking model cannot time the client out, so a
+    // stream that never produces content still reads as started. The relay's
+    // empty-answer guard keys off this flag instead.
     if (!state.started) {
       startAnthropic(out, state, model, payload.usage);
+    }
+    if (delta.content || delta.tool_calls?.length || choice.finish_reason) {
+      state.contentSeen = true;
     }
     // A payload after message_stop would open a new block the protocol has
     // no place for; the stream has said everything it is going to.
@@ -208,6 +215,7 @@ export function anthropicMessageFromStream(chunkText, state, model) {
   if (events.some((payload) => !payload.choices && payload?.type === "message")) {
     // A whole Anthropic message came through: that is the answer.
     state.started = true;
+    state.contentSeen = true;
     return events.find((payload) => payload?.type === "message");
   }
   const message = {
@@ -289,6 +297,7 @@ export function anthropicMessageFromStream(chunkText, state, model) {
 
 function initAnthropicState(state) {
   state.started = true;
+  state.contentSeen = false;
   state.block = -1;
   state.openType = "";
   state.toolBlocks = new Map();

@@ -516,7 +516,16 @@ export async function proxyProtocol(res, provider, chat, options) {
       }
       const tail = options.streamConvert(decoder.finish(), state);
       if (tail) res.write(tail);
-      if (!state.started) throw Object.assign(new Error("upstream returned no usable events"), { status: 502 });
+      // "Nothing usable arrived" is about content, not about the stream being
+      // open. The Anthropic path opens message_start before the first byte so
+      // a thinking model cannot time the client out, which sets `started`;
+      // keying the guard off that reported an upstream that sent only
+      // heartbeats as a successful empty answer. Converters that track
+      // `contentSeen` say whether words, tool calls or a finish decision ever
+      // came; the ones that do not still fall back to `started`.
+      if (!(state.contentSeen ?? state.started)) {
+        throw Object.assign(new Error("upstream returned no usable events"), { status: 502 });
+      }
       if (!state.finished) {
         const ending = options.finish(state);
         if (ending) res.write(ending);
