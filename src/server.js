@@ -6,6 +6,8 @@ import { FallbackProvider } from "./provider.js";
 import {
   anthropicToChat,
   anthropicStreamFromChat,
+  anthropicStreamOpen,
+  anthropicStreamPing,
   anthropicStreamError,
   anthropicMessageFromStream,
   chatToAnthropic
@@ -432,6 +434,11 @@ export function createApp({ provider = new FallbackProvider(), control = null, e
           accountId: served?.accountId || "",
           model: body.model,
           stream: Boolean(body.stream),
+          // A thinking model can stay silent for tens of seconds before its
+          // first token; open the Anthropic stream at once and ping while it
+          // works, or Claude Desktop hangs up mid-generation.
+          open: (state) => anthropicStreamOpen(state, body.model),
+          ping: anthropicStreamPing,
           convert: (payload) => chatToAnthropic(payload, body.model, `msg_${id}`),
           gather: (text, state) => anthropicMessageFromStream(text, state, body.model),
           streamConvert: (text, state) => anthropicStreamFromChat(text, state, body.model),

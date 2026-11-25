@@ -159,6 +159,9 @@ export function anthropicStreamFromChat(chunkText, state, model) {
     const choice = payload.choices?.[0];
     if (!choice) continue;
     const delta = choice.delta || {};
+    // The first token the client can actually see, as opposed to the stream
+    // being open: the journal's firstTextMs means the former.
+    if (delta.content || delta.tool_calls?.length) state.firstTextAt ??= Date.now();
     if (!state.started) {
       startAnthropic(out, state, model, payload.usage);
     }
@@ -284,13 +287,16 @@ export function anthropicMessageFromStream(chunkText, state, model) {
   return message;
 }
 
-function startAnthropic(out, state, model, usage) {
+function initAnthropicState(state) {
   state.started = true;
   state.block = -1;
   state.openType = "";
   state.toolBlocks = new Map();
   state.textBlocks = [];
-  out.push(sseData({
+}
+
+function anthropicMessageStart(state, model, usage) {
+  return sseData({
     type: "message_start",
     message: {
       id: `msg_${state.id}`,
@@ -302,7 +308,32 @@ function startAnthropic(out, state, model, usage) {
       stop_sequence: null,
       usage: { input_tokens: usage?.prompt_tokens || 0, output_tokens: 0 }
     }
-  }));
+  });
+}
+
+/**
+ * Opens the stream before the upstream has produced anything.
+ *
+ * A thinking model can spend 10-20s before its first token, and a client that
+ * receives no bytes in that window hangs up. Sending message_start at once
+ * gives it a stream to read; the real input-token count still rides on the
+ * usage report the journal keeps, and the first delta follows when it comes.
+ */
+export function anthropicStreamOpen(state, model) {
+  if (state.started) return "";
+  initAnthropicState(state);
+  return anthropicMessageStart(state, model, null);
+}
+
+/** A keep-alive frame for the wait before the first token. */
+export function anthropicStreamPing() {
+  return sseData({ type: "ping" });
+}
+
+function startAnthropic(out, state, model, usage) {
+  if (state.started) return;
+  initAnthropicState(state);
+  out.push(anthropicMessageStart(state, model, usage));
 }
 
 function openAnthropicText(out, state) {

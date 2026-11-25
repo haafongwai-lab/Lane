@@ -480,18 +480,39 @@ export async function proxyProtocol(res, provider, chat, options) {
       res.on("close", () => {
         if (!res.writableEnded) upstream.body?.cancel?.()?.catch?.(() => {});
       });
+      // Open the stream before the first token. A thinking model can take
+      // 10-20s to produce one, and a client that hears nothing until then
+      // hangs up (Claude Desktop did): it had no message_start to read.
+      const opening = options.open?.(state);
+      if (opening) res.write(opening);
+      // …and keep the socket alive while the model is still working, so an
+      // idle-timeout cannot fire between the open and the first delta.
+      const pingTimer = options.ping
+        ? setInterval(() => {
+            if (!res.writableEnded && !res.destroyed) res.write(options.ping());
+          }, 5000)
+        : null;
+      pingTimer?.unref?.();
       const decoder = new SSEDecoder();
       // First *content*, not first byte: heartbeats and usage-only pings are
-      // chunks too, and the converters raise state.started only on a payload
-      // with choices.
+      // chunks too, and the converters raise firstTextAt only when an answer
+      // carries text or a tool call.
       let notedText = false;
-      for await (const chunk of upstream.body || []) {
-        const converted = options.streamConvert(decoder.push(chunk), state);
-        if (converted) res.write(converted);
-        if (!notedText && state.started && options.record) {
-          notedText = true;
-          options.control?.journal.note(options.record.id, { firstTextMs: Date.now() - options.record.startedAt });
+      try {
+        for await (const chunk of upstream.body || []) {
+          const converted = options.streamConvert(decoder.push(chunk), state);
+          if (converted) res.write(converted);
+          if (!notedText && (state.firstTextAt || (!options.open && state.started)) && options.record) {
+            notedText = true;
+            options.control?.journal.note(options.record.id, {
+              firstTextMs: state.firstTextAt
+                ? state.firstTextAt - options.record.startedAt
+                : Date.now() - options.record.startedAt
+            });
+          }
         }
+      } finally {
+        if (pingTimer) clearInterval(pingTimer);
       }
       const tail = options.streamConvert(decoder.finish(), state);
       if (tail) res.write(tail);

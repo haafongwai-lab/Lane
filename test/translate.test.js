@@ -4,6 +4,8 @@ import {
   anthropicToChat,
   chatToAnthropic,
   anthropicStreamFromChat,
+  anthropicStreamOpen,
+  anthropicStreamPing,
   anthropicMessageFromStream
 } from "../src/translate/anthropic.js";
 import {
@@ -474,4 +476,22 @@ test("every Anthropic stream frame names its event for the SDK", () => {
 
 test("a bare string frame stays data-only", () => {
   assert.equal(sseData("[DONE]"), "data: [DONE]\n\n");
+});
+
+test("the Anthropic stream opens before the first token and pings while it waits", () => {
+  const state = { id: "abc" };
+  const open = anthropicStreamOpen(state, "hy4flash-free");
+  assert.match(open, /^event: message_start\n/);
+  assert.equal(state.started, true, "the stream counts as open");
+  // The first real delta must not open a second message.
+  const next = anthropicStreamFromChat(
+    'data: {"choices":[{"index":0,"delta":{"content":"hi"}}]}',
+    state,
+    "hy4flash-free"
+  );
+  assert.doesNotMatch(next, /message_start/);
+  assert.match(next, /content_block_delta/);
+  assert.ok(state.firstTextAt > 0, "the first visible token is still recorded");
+  // A client that hears nothing while the model thinks gets a well-formed ping.
+  assert.equal(anthropicStreamPing(), 'event: ping\ndata: {"type":"ping"}\n\n');
 });
