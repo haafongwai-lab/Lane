@@ -13,7 +13,7 @@ import {
   responsesObjectFromStream
 } from "../src/translate/responses.js";
 import { SSEDecoder } from "../src/translate/stream.js";
-import { parseSSEData } from "../src/translate/common.js";
+import { parseSSEData, sseData } from "../src/translate/common.js";
 
 test("Anthropic messages become Chat Completions messages", () => {
   const out = anthropicToChat({
@@ -453,4 +453,25 @@ test("Responses non-stream request gathers the upstream tool stream", () => {
   assert.equal(response.output[1].call_id, "call_1");
   assert.equal(response.output[1].arguments, '{"cmd":"dir"}');
   assert.equal(response.usage.total_tokens, 12);
+});
+
+test("every Anthropic stream frame names its event for the SDK", () => {
+  // Anthropic's client reads the SSE `event:` field, not data.type. A frame
+  // without it is dropped, which made Claude Desktop fall back to a
+  // non-streamed request and wait for the whole answer before showing text.
+  const wire = anthropicStreamFromChat(toolStream, { id: "abc" }, "auto");
+  const frames = wire.split("\n\n").filter(Boolean);
+  assert.ok(frames.length > 4);
+  for (const frame of frames) {
+    const lines = frame.split("\n");
+    assert.match(lines[0], /^event: /, "every frame starts with its event name");
+    const data = lines.find((line) => line.startsWith("data: "));
+    assert.ok(data, "and still carries its JSON");
+    assert.equal(lines[0].slice("event: ".length), JSON.parse(data.slice(6)).type,
+      "the event name matches the payload type");
+  }
+});
+
+test("a bare string frame stays data-only", () => {
+  assert.equal(sseData("[DONE]"), "data: [DONE]\n\n");
 });

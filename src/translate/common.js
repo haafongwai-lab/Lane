@@ -22,7 +22,14 @@ export function contentParts(content) {
 }
 
 export function sseData(event) {
-  return `data: ${typeof event === "string" ? event : JSON.stringify(event)}\n\n`;
+  const payload = typeof event === "string" ? event : JSON.stringify(event);
+  // A streaming client dispatches on the SSE `event:` field, not on the JSON
+  // `type` inside the data. Anthropic's SDK (Claude Desktop's included) only
+  // recognises message_start / content_block_delta / … when that field names
+  // them; data-only frames were dropped whole, which is what made Claude
+  // Desktop fall back to a non-streamed request and wait for the full answer.
+  const name = event && typeof event === "object" && typeof event.type === "string" ? event.type : "";
+  return `${name ? `event: ${name}\n` : ""}data: ${payload}\n\n`;
 }
 
 // SSE frames one event per blank line, and consecutive data: lines of the
