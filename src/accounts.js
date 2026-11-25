@@ -3,8 +3,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { dataDir } from "./config.js";
 import { readAuth, writeAuth } from "./auth-store.js";
-import { protectText, unprotectText } from "./secure-auth.js";
-import { parsePid, processAlive } from "./pid.js";
+import { isProtectedText, protectText, unprotectText } from "./secure-auth.js";
 import { writeTextAtomic } from "./agents/store.js";
 
 /**
@@ -42,14 +41,6 @@ const queues = new Map();
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function lockHolder(file) {
-  try {
-    return parsePid(await fs.readFile(file, "utf8"));
-  } catch {
-    return Number.NaN;
-  }
-}
-
 // The in-process queue keeps one Lane's writes in order; a lock file keeps
 // two processes (the gateway and a `lane` CLI command) from reading the same
 // state and dropping each other's change. A lock left by a crashed holder is
@@ -60,6 +51,10 @@ const LOCK_WAIT_MS = 15_000;
 export async function crossProcessLock(key, work, { waitMs = LOCK_WAIT_MS } = {}) {
   const lock = `${key}.lock`;
   const start = Date.now();
+  // The token says which claim is ours. The pid alone cannot: a lock can be
+  // broken and re-taken while its old holder is still finishing up, and the
+  // old holder's unconditional rm then deleted the new holder's seat.
+  const token = `${process.pid} ${randomUUID()}`;
   const wait = async (message = "accounts file is locked by another Lane; try again") => {
     if (Date.now() - start > waitMs) throw new Error(message);
     await sleep(75);
@@ -74,7 +69,7 @@ export async function crossProcessLock(key, work, { waitMs = LOCK_WAIT_MS } = {}
   for (;;) {
     try {
       const handle = await fs.open(lock, "wx", 0o600);
-      await handle.write(`${process.pid} ${new Date().toISOString()}`);
+      await handle.write(token);
       await handle.close();
       break;
     } catch (error) {
@@ -90,22 +85,24 @@ export async function crossProcessLock(key, work, { waitMs = LOCK_WAIT_MS } = {}
     // Windows recycles pids, and judging liveness by pid alone used to wedge
     // every contender for as long as the unrelated process lived. Breaking it
     // is a rename, not a delete: a rename is exclusive, so two waiters that
-    // both judged the lock stale cannot both come out holding the seat. The
-    // moved file is checked before it is dropped — if it is a fresh claim a
-    // parallel starter created in the gap, putting it back costs a retry
-    // instead of stranding that holder unlocked with a second writer inside
-    // the critical section.
+    // both judged the lock stale cannot both come out holding the seat.
     const aside = `${lock}.${process.pid}.${randomUUID().slice(0, 8)}.stale`;
     const moved = await fs.rename(lock, aside).then(() => true, () => false);
-    if (!moved) continue;
-    const breaker = await lockHolder(aside);
+    if (!moved) {
+      // Another waiter broke it first. Waiting here is what keeps a refused
+      // rename from spinning this loop without sleep or a deadline.
+      await wait();
+      continue;
+    }
     // rename preserves mtime, so the aside answers the same freshness
-    // question: a live holder on a fresh claim goes back where it was.
+    // question. A fresh one is a claim made in the gap between our staleness
+    // read and the rename (or a holder that is still alive): putting it back
+    // costs a retry instead of stranding that holder unlocked.
     const asideAge = await fs.stat(aside).then(
       (info) => Date.now() - info.mtimeMs,
       () => Number.POSITIVE_INFINITY
     );
-    if (!Number.isNaN(breaker) && breaker !== process.pid && processAlive(breaker) && asideAge <= LOCK_STALE_MS) {
+    if (asideAge <= LOCK_STALE_MS) {
       await fs.rename(aside, lock).catch(() => fs.rm(aside, { force: true }).catch(() => {}));
       await wait();
       continue;
@@ -115,15 +112,27 @@ export async function crossProcessLock(key, work, { waitMs = LOCK_WAIT_MS } = {}
   // A holder that heartbeats keeps the lock fresh, so a waiter's stale
   // reading always means the holder is really gone — the pid may name some
   // unrelated process Windows recycled, and that must not block the break.
+  const ownsLock = async () => {
+    try {
+      return (await fs.readFile(lock, "utf8")) === token;
+    } catch {
+      return false;
+    }
+  };
   const heartbeat = setInterval(() => {
-    fs.utimes(lock, new Date(), new Date()).catch(() => {});
+    ownsLock()
+      .then((mine) => (mine ? fs.utimes(lock, new Date(), new Date()) : undefined))
+      .catch(() => {});
   }, 5_000);
   heartbeat.unref?.();
   try {
     return await work();
   } finally {
     clearInterval(heartbeat);
-    await fs.rm(lock, { force: true }).catch(() => {});
+    // Only release a lock that is still ours: a holder that stalled past the
+    // stale window can have its lock broken and re-taken, and an
+    // unconditional rm then deleted the new holder's seat.
+    if (await ownsLock()) await fs.rm(lock, { force: true }).catch(() => {});
   }
 }
 
@@ -142,6 +151,13 @@ function fileOf(env) {
   return path.join(dataDir(env), FILE);
 }
 
+function undecryptable(cause) {
+  return Object.assign(
+    new Error(`${FILE} is encrypted with a key this process cannot use; the file was left in place`),
+    { code: "EAUTHDECRYPT", cause }
+  );
+}
+
 export async function readAccounts(env = process.env) {
   let raw;
   try {
@@ -150,8 +166,20 @@ export async function readAccounts(env = process.env) {
     if (error?.code !== "ENOENT") throw error;
     return emptyState();
   }
+  let decoded = raw;
+  if (isProtectedText(raw)) {
+    try {
+      decoded = await unprotectText(raw);
+    } catch (error) {
+      // A well-formed envelope this process cannot open — DPAPI under another
+      // Windows user, or PowerShell unavailable. That is not a corrupt file:
+      // moving it aside (as the SyntaxError branch below does for broken
+      // bytes) would strand every signed-in account and let the next write
+      // drop the legacy mirror. Surface the failure and leave the bytes.
+      throw undecryptable(error);
+    }
+  }
   try {
-    const decoded = await unprotectText(raw).catch(() => raw);
     const parsed = JSON.parse(decoded);
     // An account written before sites existed carries no `site`; give it the
     // domestic default on the way in, so every reader sees one and a later
@@ -173,6 +201,10 @@ export async function readAccounts(env = process.env) {
       : accounts.some((item) => item.id === stored) ? stored : "";
     return { version: 1, activeId, accounts };
   } catch (error) {
+    // A well-formed envelope whose plaintext is not the store is likewise
+    // not a broken file this store may discard; only a malformed envelope
+    // (truncated, hand-edited) is treated as the recoverable broken case.
+    if (error instanceof SyntaxError && isProtectedText(raw)) throw undecryptable(error);
     if (error instanceof SyntaxError) {
       // A truncated or hand-edited file must not be silently replaced: the
       // bytes move aside so every account can be recovered from them, and

@@ -157,8 +157,11 @@ test("SSE decoding survives arbitrary chunk boundaries", () => {
   const decoder = new SSEDecoder();
   const encoder = new TextEncoder();
   assert.equal(decoder.push(encoder.encode("data: {\"a\"")), "");
-  assert.equal(decoder.push(encoder.encode(":1}\n\ndata: 2\n")), 'data: {"a":1}\n\ndata: 2\n');
-  assert.equal(decoder.finish(), "");
+  // The second piece completes the first event and starts the next; only the
+  // completed event is handed out, the partial one stays buffered.
+  assert.equal(decoder.push(encoder.encode(":1}\n\ndata: 2\n")), 'data: {"a":1}\n\n');
+  // Ending the stream makes the buffered line its own last event.
+  assert.equal(decoder.finish(), "data: 2\n\n");
 });
 
 const toolStream = [
@@ -195,6 +198,22 @@ test("Anthropic stream translates tool calls and closes every block", () => {
   );
   assert.equal(events.at(-1).type, "message_stop");
   assert.deepEqual(state.usage, { prompt_tokens: 7, completion_tokens: 5, total_tokens: 12 });
+});
+
+test("the final usage carries the input count message_start could not know", () => {
+  // message_start is sent before the upstream reports anything, so its
+  // input_tokens are 0. The message_delta closing the stream is where the
+  // real count must arrive; an SDK merges that usage into the finished
+  // message, which is what Claude Desktop's context meter reads.
+  const stream = [
+    'data: {"choices":[{"index":0,"delta":{"content":"hi"}}]}',
+    'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":98765,"completion_tokens":7,"total_tokens":98772}}',
+    ""
+  ].join("\n\n");
+  const events = sseEvents(anthropicStreamFromChat(stream, { id: "abc" }, "auto"));
+  const delta = events.find((event) => event.type === "message_delta");
+  assert.equal(delta.usage.input_tokens, 98765);
+  assert.equal(delta.usage.output_tokens, 7);
 });
 
 test("Anthropic stream keeps parallel tool calls as separate blocks", () => {

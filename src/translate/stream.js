@@ -1,9 +1,14 @@
 /**
- * Splits a byte stream into whole SSE lines, holding back the incomplete tail
- * until more arrives.
+ * Splits a byte stream into whole SSE events, holding back the incomplete
+ * tail until more arrives.
  *
- * The buffer is bounded. `take()` only ever emits complete lines, so a
- * single line that never ends — an upstream stuck mid-write, a proxy feeding
+ * An event ends at its blank line. `take()` emits only up to that boundary,
+ * because an event's `data:` lines concatenate with newlines: flushing each
+ * line separately cut a JSON payload wrapped across two `data:` lines into
+ * two half-documents that parseSSEData then rejected as non-JSON (502).
+ *
+ * The buffer is bounded. `take()` only ever emits complete events, so an
+ * event that never ends — an upstream stuck mid-write, a proxy feeding
  * garbage — would otherwise grow the buffer for as long as the stream lasts.
  * A probe pushed 40 MB with no newline and the heap grew by 155 MB: nothing
  * stopped it, and parseSSEData's own size guard could not help because it
@@ -49,8 +54,17 @@ export class SSEDecoder {
   }
 
   take() {
-    const lines = this.buffer.split(/\r?\n/);
-    this.buffer = lines.pop() || "";
-    return lines.length ? `${lines.join("\n")}\n` : "";
+    // Everything through the last blank line in the buffer is made of
+    // complete events; whatever follows is an event still arriving. A blank
+    // line is an empty (or whitespace-only) line, matching the flush rule
+    // parseSSEData applies.
+    const boundary = /\r?\n[^\S\r\n]*\r?\n/g;
+    let end = 0;
+    let match;
+    while ((match = boundary.exec(this.buffer))) end = match.index + match[0].length;
+    if (!end) return "";
+    const out = this.buffer.slice(0, end);
+    this.buffer = this.buffer.slice(end);
+    return out;
   }
 }

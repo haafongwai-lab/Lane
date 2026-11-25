@@ -162,3 +162,15 @@ test("the log mask is one-way", () => {
   assert.doesNotMatch(masked, /sk-abc|alice@example\.com/);
   assert.match(masked, /«redacted»/);
 });
+
+test("an '@' flood is scanned in linear time", () => {
+  // The email rule searched the whole text for the domain's dot; with no dot
+  // anywhere that walked back to the start at every '@', so a 1MB body took
+  // seconds on the main thread — and the data plane accepts 64MB bodies.
+  const input = "@".repeat(1024 * 1024);
+  const started = Date.now();
+  const out = redactText(input, { personal: true });
+  const elapsed = Date.now() - started;
+  assert.equal(out.length, input.length);
+  assert.ok(elapsed < 3000, `the scan took ${elapsed}ms`);
+});

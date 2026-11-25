@@ -142,8 +142,13 @@ function makeEmailPattern() {
         while (begin > 0 && at - begin < 128 && LOCAL.test(text[begin - 1])) begin -= 1;
         let end = at + 1;
         while (end < text.length && end - (at + 1) < 256 && DOMAIN.test(text[end])) end += 1;
-        const dotted = text.lastIndexOf(".", end - 1);
-        const tld = dotted > at ? text.slice(dotted + 1, end) : "";
+        // Look for the dot inside the bounded domain span only. Asking the
+        // whole text (lastIndexOf without a start bound walked backwards to
+        // the beginning whenever there was no dot anywhere) made a body full
+        // of `@` quadratic: 4MB took 26s on the request path.
+        const domain = text.slice(at + 1, end);
+        const dotted = domain.lastIndexOf(".");
+        const tld = dotted >= 0 ? domain.slice(dotted + 1) : "";
         if (at > begin && tld.length >= 2 && tld.length <= 16 && /^[A-Za-z]+$/.test(tld)) {
           const match = [text.slice(begin, end)];
           match.index = begin;

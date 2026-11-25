@@ -173,3 +173,14 @@ test("the plan's own not-models list decides what counts as free", () => {
   assert.equal(a.freeRequestsToday, 2, "no list: every answered request counts");
   assert.deepEqual(a.freeModels, []);
 });
+
+test("a journal at the documented row-cap override does not overflow the stack", () => {
+  // LANE_JOURNAL_MAX_ROWS is a documented override. Math.max(...rows) threw
+  // "Maximum call stack size exceeded" around 125k arguments and took the
+  // whole /lane/status answer down with it.
+  const count = 150_000;
+  const rows = Array.from({ length: count }, (_, index) => row("hy3", { at: NOW - count + index, tokens: 1 }));
+  const a = freeAllowance(usage(), rows, { now: NOW });
+  assert.equal(a.freeRequestsTotal, count);
+  assert.equal(a.lastFreeAt, NOW - 1);
+});

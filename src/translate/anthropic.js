@@ -189,12 +189,21 @@ export function anthropicStreamFromChat(chunkText, state, model) {
     if (choice.finish_reason && !state.finished) {
       state.finished = true;
       finishAnthropicBlocks(out, state);
+      const reported = state.usage || {};
+      const usage = {
+        output_tokens: payload.usage?.completion_tokens || reported.completion_tokens || 0
+      };
+      // message_start had to go out before the upstream reported anything,
+      // so its input_tokens read 0. This final frame is the one place the
+      // real count can still reach the client: SDKs merge message_delta's
+      // usage into the finished message, which is what the context meter
+      // reads. Only sent when the upstream actually reported one.
+      const inputTokens = Number(payload.usage?.prompt_tokens ?? reported.prompt_tokens);
+      if (Number.isFinite(inputTokens) && inputTokens > 0) usage.input_tokens = inputTokens;
       out.push(sseData({
         type: "message_delta",
         delta: { stop_reason: anthropicStop(choice.finish_reason), stop_sequence: null },
-        usage: {
-          output_tokens: payload.usage?.completion_tokens || state.usage?.completion_tokens || 0
-        }
+        usage
       }));
       out.push(sseData({ type: "message_stop" }));
     }

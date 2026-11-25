@@ -867,3 +867,35 @@ test("a price several times its peers' is still flagged", async (t) => {
   });
   assert.equal(journal.list().find((r) => r.id === row.id).anomaly, true);
 });
+
+test("another model's traffic is not the baseline for an incremental judgement", async (t) => {
+  const dir = tempDir(t);
+  const journal = new RequestJournal({ dir });
+  // A cheap model with a deep history: at the same prompt size and cache
+  // share it bills about a quarter of the price per billable token.
+  for (let i = 0; i < 4; i += 1) {
+    const cheap = journal.start({ agent: "codex", endpoint: "/v1/responses", model: "cheap-model" });
+    journal.usage(cheap.id, {
+      prompt_tokens: 100_000,
+      prompt_tokens_details: { cached_tokens: 55_000 },
+      completion_tokens: 100_000,
+      credit: 5
+    });
+  }
+  // The expensive model's first charge: it has no same-model baseline, so
+  // there is nothing for it to be an outlier against. Judging it against the
+  // cheap model's history flagged a correct charge, and the flag vanished on
+  // the next prune, when judgeAll re-grouped the pools by model.
+  const first = journal.start({ agent: "codex", endpoint: "/v1/responses", model: "expensive-model" });
+  journal.usage(first.id, {
+    prompt_tokens: 100_000,
+    prompt_tokens_details: { cached_tokens: 60_000 },
+    completion_tokens: 0,
+    credit: 5
+  });
+  assert.equal(journal.list().find((r) => r.id === first.id).anomaly, undefined,
+    "a cheap model's history is not this model's usual price");
+  journal.judgeAll();
+  assert.equal(journal.list().find((r) => r.id === first.id).anomaly, undefined,
+    "and a full re-judge agrees");
+});

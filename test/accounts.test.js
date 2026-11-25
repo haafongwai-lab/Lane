@@ -241,3 +241,42 @@ test("a corrupted accounts.json is kept aside, not silently replaced", async () 
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+test("an encrypted file this process cannot open is left in place", async () => {
+  // DPAPI failing (another Windows user, PowerShell blocked, a data
+  // directory copied between machines) is not a corrupt file. Treating the
+  // ciphertext as JSON moved a perfectly good accounts.json aside, and the
+  // next write then dropped every sign-in and the legacy mirror with it.
+  const { env, dir } = await tempEnv();
+  const file = path.join(dir, "accounts.json");
+  const envelope = `dpapi:${Buffer.from("not this user's ciphertext").toString("base64")}`;
+  try {
+    await fs.writeFile(file, envelope);
+    await assert.rejects(() => readAccounts(env), (error) => {
+      assert.equal(error.code, "EAUTHDECRYPT");
+      return true;
+    });
+    assert.equal(await fs.readFile(file, "utf8"), envelope, "the file is untouched");
+    await assert.rejects(fs.access(`${file}.corrupt`), { code: "ENOENT" }, "nothing was moved aside");
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a lock broken and re-taken is not released by its old holder", async () => {
+  // A holder that stalled past the stale window can have its claim broken
+  // and taken by another Lane. The old holder's finally then deleted the new
+  // holder's lock, leaving two writers inside the critical section.
+  const { dir } = await tempEnv();
+  const key = path.join(dir, "accounts.json");
+  const lock = `${key}.lock`;
+  try {
+    await crossProcessLock(key, async () => {
+      await fs.writeFile(lock, "999999 another-lane");
+    });
+    assert.equal(await fs.readFile(lock, "utf8"), "999999 another-lane",
+      "a lock this holder no longer owns stays with its new owner");
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

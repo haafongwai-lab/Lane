@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { SSEDecoder } from "../src/translate/stream.js";
+import { parseSSEData } from "../src/translate/common.js";
 
 /**
  * take() only ever emits complete lines, so a single line that never ends
@@ -48,6 +49,24 @@ test("an unterminated tail is flushed on finish", () => {
   assert.match(out, /"a":1/);
   assert.match(tail, /"b":2/);
   assert.equal(decoder.buffer, "", "the buffer is empty afterwards");
+});
+
+test("an event split across chunks is delivered whole, not line by line", () => {
+  // SSE joins an event's data: lines with newlines, so this is one JSON
+  // document. Flushing line by line handed parseSSEData `{"a":` and `1}`
+  // separately and it answered 502 for a stream that was entirely valid.
+  const decoder = new SSEDecoder();
+  const encoder = new TextEncoder();
+  assert.equal(decoder.push(encoder.encode('data: {"a":\n')), "", "nothing until the event ends");
+  assert.equal(decoder.push(encoder.encode("data: 1}\n")), "", "still inside the same event");
+  assert.deepEqual(parseSSEData(decoder.finish()), [{ a: 1 }]);
+});
+
+test("a complete event is handed out without waiting for the next one", () => {
+  const decoder = new SSEDecoder();
+  const out = decoder.push(new TextEncoder().encode('data: {"a":1}\n\n'));
+  assert.equal(out, 'data: {"a":1}\n\n');
+  assert.equal(decoder.buffer, "");
 });
 
 test("a multi-byte character split across chunks survives", () => {

@@ -175,7 +175,10 @@ export function freeAllowance(usage, rows = [], { now = Date.now(), accountId = 
     freeRequestsToday: todayRows.length,
     freeTokensToday: todayTokens,
     freeRequestsTotal: freeRows.length,
-    lastFreeAt: freeRows.length ? Math.max(...freeRows.map((row) => Number(row.startedAt) || 0)) : 0,
+    // A loop, not Math.max(...rows): the journal's row cap is configurable,
+    // and spreading ~125k arguments overflows the call stack — the whole
+    // /lane/status answer failed once the cap was raised.
+    lastFreeAt: freeRows.reduce((latest, row) => Math.max(latest, Number(row.startedAt) || 0), 0),
     // The latest reset across every exhausted model: the card's one line.
     refusedUntil,
     // Per-model, because the vendor refuses only the model that ran out and

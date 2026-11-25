@@ -80,6 +80,22 @@ export async function protectText(text) {
   }
 }
 
+/**
+ * Whether a value carries the DPAPI envelope in a shape that can decrypt.
+ *
+ * The distinction matters at the accounts file: a failure to open a
+ * well-formed envelope is this process's problem (another Windows user, or
+ * PowerShell unavailable), and the bytes must be left alone. A truncated or
+ * hand-edited envelope is a broken file, which the store keeps aside for
+ * recovery instead — that is a different branch.
+ */
+export function isProtectedText(value) {
+  const text = String(value ?? "");
+  if (!text.startsWith(PREFIX)) return false;
+  const body = text.slice(PREFIX.length);
+  return body.length > 0 && body.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(body);
+}
+
 export async function unprotectText(value) {
   const text = String(value ?? "");
   if (!text.startsWith(PREFIX)) return text;

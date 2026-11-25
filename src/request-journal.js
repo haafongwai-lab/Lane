@@ -381,7 +381,7 @@ export class RequestJournal {
    * from the token formula must never have the gateway alarming about its own
    * guess.
    */
-  judge(request, pool = this.requests) {
+  judge(request, pool = null) {
     request.anomaly = undefined;
     if (request.creditsSource !== "upstream") return;
     const billed = request.credits;
@@ -399,7 +399,13 @@ export class RequestJournal {
     // share legitimately differ 2.6x; their price per billable token does not.
     const price = this.priceOf(request);
     if (price === null) return;
-    const typical = this.typicalPrice(request, pool);
+    // Incremental judging (a usage report) has to compare against the same
+    // peer set judgeAll uses: one model's traffic. The default used to be the
+    // whole journal, so a cheap model's history could make an expensive
+    // model's first correct charge look like an outlier — and the flag then
+    // disappeared on the next prune, when judgeAll re-grouped by model.
+    const peers = pool || this.requests.filter((row) => (row.model || "") === (request.model || ""));
+    const typical = this.typicalPrice(request, peers);
     if (typical === null || !(typical > 0)) return;
     if (price >= typical * ANOMALY_PRICE_RATIO) request.anomaly = true;
   }
