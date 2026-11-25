@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { dataDir } from "./config.js";
 import { writeTextAtomic } from "./agents/store.js";
+import { crossProcessLock } from "./accounts.js";
 
 /**
  * The chat panel's session store: one JSON file in the data directory, shaped
@@ -13,6 +14,25 @@ import { writeTextAtomic } from "./agents/store.js";
 
 const FILE = "chat-sessions.json";
 const VERSION = 1;
+
+// Read-modify-write on one file must be serialised, exactly as accounts.json
+// and the model allowlist are. The renderer fires its saves without waiting
+// for the reply (desktop/app/chat.js:82), and Electron IPC handlers run
+// concurrently, so two saves that each read the store before either wrote it
+// ended with the later rename dropping the other's session — measured: two
+// concurrent saves persisted only one. The in-process queue orders this
+// window's calls; the cross-process lock covers a second Lane (the CLI, a
+// follower window) touching the same directory.
+const queues = new Map();
+
+function serial(env, work) {
+  const key = chatStorePath(env);
+  const previous = queues.get(key) || Promise.resolve();
+  const run = () => crossProcessLock(key, work);
+  const next = previous.then(run, run);
+  queues.set(key, next.catch(() => {}));
+  return next;
+}
 
 export function chatStorePath(env = process.env) {
   return path.join(dataDir(env), FILE);
@@ -60,48 +80,57 @@ export async function upsertSession(session, env = process.env) {
   if (!session || typeof session !== "object" || !String(session.id || "").trim()) {
     throw Object.assign(new Error("会话缺少 id"), { status: 400 });
   }
-  const store = await loadStore(env);
-  const id = String(session.id);
-  const record = { ...session, id, updatedAt: Number(session.updatedAt) || Date.now() };
-  const at = store.sessions.findIndex((entry) => entry?.id === id);
-  if (at >= 0) store.sessions[at] = record;
-  else store.sessions.push(record);
-  if (store.activeId === "") store.activeId = id;
-  return (await writeStore(store, env)).sessions.find((entry) => entry.id === id);
+  return serial(env, async () => {
+    const store = await loadStore(env);
+    const id = String(session.id);
+    const record = { ...session, id, updatedAt: Number(session.updatedAt) || Date.now() };
+    const at = store.sessions.findIndex((entry) => entry?.id === id);
+    if (at >= 0) store.sessions[at] = record;
+    else store.sessions.push(record);
+    if (store.activeId === "") store.activeId = id;
+    return (await writeStore(store, env)).sessions.find((entry) => entry.id === id);
+  });
 }
 
 export async function removeSession(id, env = process.env) {
-  const store = await loadStore(env);
-  const wanted = String(id || "");
-  const next = store.sessions.filter((entry) => entry?.id !== wanted);
-  if (next.length === store.sessions.length) return { removed: false, activeId: store.activeId };
-  const activeId = store.activeId === wanted ? (next[next.length - 1]?.id || "") : store.activeId;
-  await writeStore({ ...store, sessions: next, activeId }, env);
-  return { removed: true, activeId };
+  return serial(env, async () => {
+    const store = await loadStore(env);
+    const wanted = String(id || "");
+    const next = store.sessions.filter((entry) => entry?.id !== wanted);
+    if (next.length === store.sessions.length) return { removed: false, activeId: store.activeId };
+    const activeId = store.activeId === wanted ? (next[next.length - 1]?.id || "") : store.activeId;
+    await writeStore({ ...store, sessions: next, activeId }, env);
+    return { removed: true, activeId };
+  });
 }
 
 /** A manual rename stops the auto-titler for that session. */
 export async function renameSession(id, title, env = process.env) {
-  const store = await loadStore(env);
-  const wanted = String(id || "");
-  const entry = store.sessions.find((session) => session?.id === wanted);
-  if (!entry) throw Object.assign(new Error("没有这个会话"), { status: 404 });
-  entry.title = String(title || "").slice(0, 80);
-  entry.titleManual = true;
-  entry.updatedAt = Date.now();
-  await writeStore(store, env);
-  return entry;
+  return serial(env, async () => {
+    const store = await loadStore(env);
+    const wanted = String(id || "");
+    const entry = store.sessions.find((session) => session?.id === wanted);
+    if (!entry) throw Object.assign(new Error("没有这个会话"), { status: 404 });
+    entry.title = String(title || "").slice(0, 80);
+    entry.titleManual = true;
+    entry.updatedAt = Date.now();
+    await writeStore(store, env);
+    return entry;
+  });
 }
 
 /** Record which session the transcript shows, so a restart reopens it. */
 export async function setActiveSession(id, env = process.env) {
-  const store = await loadStore(env);
-  if (!store.sessions.some((entry) => entry?.id === String(id))) return store;
-  if (store.activeId === String(id)) return store;
-  return writeStore({ ...store, activeId: String(id) }, env);
+  return serial(env, async () => {
+    const store = await loadStore(env);
+    if (!store.sessions.some((entry) => entry?.id === String(id))) return store;
+    if (store.activeId === String(id)) return store;
+    return writeStore({ ...store, activeId: String(id) }, env);
+  });
 }
 
 /** Import: replace the whole store atomically after the caller validated the shape. */
 export async function replaceStore(sessions, activeId = "", env = process.env) {
-  return writeStore({ version: VERSION, activeId, sessions: Array.isArray(sessions) ? sessions : [] }, env);
+  return serial(env, () =>
+    writeStore({ version: VERSION, activeId, sessions: Array.isArray(sessions) ? sessions : [] }, env));
 }

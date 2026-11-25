@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { loadStore, upsertSession, removeSession, renameSession, replaceStore, chatStorePath } from "../src/chat-store.js";
+import { loadStore, upsertSession, removeSession, renameSession, replaceStore, setActiveSession, chatStorePath } from "../src/chat-store.js";
 
 async function tempEnv(t) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "lane-chatstore-"));
@@ -93,4 +93,48 @@ test("replace swaps the whole store atomically (the import path)", async (t) => 
   const store = await loadStore(env);
   assert.deepEqual(store.sessions.map((s) => s.id), ["s-1", "s-2"]);
   assert.equal(store.activeId, "s-2");
+});
+
+test("two saves fired at once both land in the store", async (t) => {
+  // The renderer persists a turn's end without awaiting the reply, and the
+  // IPC handlers run concurrently. Two read-modify-writes that each read the
+  // file before either wrote it used to leave only the last session on disk.
+  const env = await tempEnv(t);
+  const results = await Promise.allSettled([
+    upsertSession({ ...sessionA, id: "s-1", title: "一" }, env),
+    upsertSession({ ...sessionA, id: "s-2", title: "二" }, env)
+  ]);
+  assert.deepEqual(results.map((r) => r.status), ["fulfilled", "fulfilled"],
+    "neither write may fail on the shared temp file");
+  const store = await loadStore(env);
+  assert.deepEqual(store.sessions.map((s) => s.id).sort(), ["s-1", "s-2"],
+    "both sessions survive the race");
+});
+
+test("a save that races a delete does not resurrect the deleted session", async (t) => {
+  const env = await tempEnv(t);
+  await upsertSession({ ...sessionA, id: "s-keep" }, env);
+  await upsertSession({ ...sessionA, id: "s-gone" }, env);
+  // A turn ending on one session while another is deleted, in the same tick.
+  const [, removed] = await Promise.all([
+    upsertSession({ ...sessionA, id: "s-keep", title: "改过" }, env),
+    removeSession("s-gone", env)
+  ]);
+  assert.equal(removed.removed, true);
+  const store = await loadStore(env);
+  assert.deepEqual(store.sessions.map((s) => s.id), ["s-keep"], "the delete is not undone by the save");
+  assert.equal(store.sessions[0].title, "改过", "and the save is not lost to the delete");
+});
+
+test("selecting a session while another is saved keeps both changes", async (t) => {
+  const env = await tempEnv(t);
+  await upsertSession({ ...sessionA, id: "s-1" }, env);
+  await upsertSession({ ...sessionA, id: "s-2" }, env);
+  await Promise.all([
+    setActiveSession("s-2", env),
+    upsertSession({ ...sessionA, id: "s-3" }, env)
+  ]);
+  const store = await loadStore(env);
+  assert.deepEqual(store.sessions.map((s) => s.id), ["s-1", "s-2", "s-3"]);
+  assert.equal(store.activeId, "s-2", "the selection is not clobbered by the save");
 });
