@@ -50,6 +50,44 @@ test("environment-variable spellings are caught too", () => {
   assert.equal(vault.restore(out), input);
 });
 
+test("a flag under a key-shaped name is not a credential", () => {
+  // The assignment rules key off the NAME, so a config line that is a boolean
+  // under a credential-shaped name used to be masked. That is the literal
+  // shape of this module's own DEFAULT_RULES, so pasting redact.js into a
+  // prompt handed the model a placeholder where a boolean belonged - a config
+  // that no longer said what it meant.
+  const vault = new SecretVault();
+  const line = (name, value) => name + ": " + value;
+  const flags = [
+    line("apiKey", "true"),
+    line("apiKey", "false"),
+    line("api_key", "true"),
+    line("password", "null"),
+    line("token", "null"),
+    line("secret", "true")
+  ].join("\n");
+  assert.equal(redactText(flags, { vault, personal: false }), flags);
+  assert.equal(vault.byId.size, 0, "no placeholder was minted for a flag");
+});
+
+test("the flag exemption does not reach a real value", () => {
+  // The exemption is a closed set on purpose. A bare number can be a PIN, and
+  // a short word can be a real password, so neither is exempt - guessing
+  // wrong there leaks a credential, while guessing wrong the other way only
+  // costs one masked flag.
+  const vault = new SecretVault();
+  const line = (name, value) => name + ": " + value;
+  const secrets = [
+    line("apiKey", "sk-" + "test-0123456789ab"),
+    line("token", "a1234567890" + "abcdef"),
+    line("password", "hunter2"),
+    line("pwd", "123456")
+  ];
+  for (const entry of secrets) {
+    assert.notEqual(redactText(entry, { vault, personal: false }), entry, entry + " must stay masked");
+  }
+});
+
 test("ID cards, bank cards and addresses are recognised as PII", () => {
   const vault = new SecretVault();
   const input = [

@@ -197,11 +197,27 @@ const SEGMENT_MATCH_RULES = [
 const SEGMENT_CHUNK = 16384;
 const SEGMENT_OVERLAP = 4096;
 
+// A value that is a flag rather than a credential. The assignment rules key
+// off the NAME, so `apiKey: true` — a perfectly ordinary config line, and the
+// literal shape of this file's own DEFAULT_RULES — was masked, leaving the
+// model reading a placeholder where a boolean belonged. `false` and `null`
+// are the same story.
+//
+// Deliberately narrow: only the literals a config language reads as a flag.
+// A bare number can be a PIN or a numeric token, a short word can be a real
+// password (`hunter`), and `none` earns its place only because YAML and TOML
+// configs spell an explicit flag that way - so nothing else is exempt. Guessing
+// wrong there leaks a credential; guessing wrong the other way only costs one
+// masked flag. Every entry is at least four characters, which is what the
+// rules' own `{4,2048}` floor requires before a value reaches this check.
+const NOT_A_SECRET = /^(?:true|false|null|undefined|none)$/i;
+
 /** The line-local rules in application order; earlier rules win a region. */
 function lineRules(mark, effective) {
   const assignment = (type) => (match) => {
     const value = match[4];
     if (value.includes("{{secret:") || value === LOG_MASK) return null;
+    if (NOT_A_SECRET.test(value)) return null;
     return `${match[1]}${match[2]}${match[3]}${mark(value, type)}${match[3]}`;
   };
   const rules = [
