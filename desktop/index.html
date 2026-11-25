@@ -22,6 +22,7 @@
         <button class="nav" data-view="models"><span>模型</span></button>
         <button class="nav" data-view="camera"><i>◉</i><span>摄像头</span></button>
         <p>系统</p>
+        <button class="nav" data-view="redact"><i>⊘</i><span>脱敏</span></button>
         <button class="nav" data-view="extensions"><i>⧉</i><span>扩展</span></button>
       <button class="nav" data-view="plugins"><i>▣</i><span>插件</span></button>
         <button class="nav" data-view="activity"><i>≡</i><span>积分花费</span></button>
@@ -678,6 +679,60 @@
             <div class="usage-recent" id="usage-recent"><div class="empty">还没有请求。先用 Codex 发起一轮对话。</div></div>
           </article>
         </div>
+      </section>
+
+      <section class="view" id="view-redact">
+        <div class="heading-row">
+          <div><div class="eyebrow">脱敏</div><h1>看着秘密被替换</h1><p class="sub">发往上游的内容在这里逐条显示：哪一处被替换、哪一处被还原。预览默认是掩码，只有你点「显示原文」才会在本机看到原值。</p></div>
+          <div class="heading-actions redact-actions">
+            <label class="switch small" data-tip="关闭后，密钥类内容原样发往上游"><input type="checkbox" id="redact-secrets"><span></span></label>
+            <span class="soft-label">请求脱敏</span>
+            <label class="switch small" data-tip="邮箱、手机号、身份证、银行卡与地址"><input type="checkbox" id="redact-personal"><span></span></label>
+            <span class="soft-label">邮箱与手机号</span>
+          </div>
+        </div>
+
+        <article class="panel redact-feed-panel">
+          <div class="feed-head">
+            <div class="feed-title"><span class="overline">实时流水</span><span class="sheet-hint" id="redact-feed-count">本次 0 处</span></div>
+            <div class="feed-actions">
+              <span class="soft-label" id="redact-feed-mode">实时</span>
+              <button type="button" class="ghost" id="redact-pause">暂停</button>
+              <button type="button" class="ghost" id="redact-clear">清空</button>
+            </div>
+          </div>
+          <div class="feed-list" id="redact-feed">
+            <div class="feed-empty" id="redact-empty">还没有脱敏记录。在问答里发一句带密钥的话试试。</div>
+          </div>
+          <p class="sheet-note" id="redact-feed-note" hidden></p>
+        </article>
+
+        <article class="panel settings-sheet redact-rules-panel">
+          <section class="sheet-group">
+            <div class="sheet-head"><span class="overline">细项规则</span><span class="sheet-hint">按类别开关，也可加白名单/自定义词</span></div>
+            <div class="rule-grid">
+              <label><input type="checkbox" data-redact-rule="apiKey"> API Key</label>
+              <label><input type="checkbox" data-redact-rule="password"> 密码 / 密钥</label>
+              <label><input type="checkbox" data-redact-rule="bearer"> Bearer</label>
+              <label><input type="checkbox" data-redact-rule="jwt"> JWT</label>
+              <label><input type="checkbox" data-redact-rule="privateKey"> 私钥</label>
+              <label><input type="checkbox" data-redact-rule="email"> 邮箱</label>
+              <label><input type="checkbox" data-redact-rule="phone"> 手机号</label>
+              <label><input type="checkbox" data-redact-rule="idCard"> 身份证</label>
+              <label><input type="checkbox" data-redact-rule="bankCard"> 银行卡</label>
+              <label><input type="checkbox" data-redact-rule="address"> 地址</label>
+            </div>
+            <div class="rule-field">
+              <label for="redact-allowlist">不脱敏内容（每行一条，精确匹配）</label>
+              <textarea id="redact-allowlist" rows="2" spellcheck="false" placeholder="example.com"></textarea>
+            </div>
+            <div class="rule-field">
+              <label for="redact-custom">自定义敏感词（每行一条）</label>
+              <textarea id="redact-custom" rows="2" spellcheck="false" placeholder="内部项目名"></textarea>
+            </div>
+            <p class="sheet-note" id="redact-note" hidden></p>
+          </section>
+        </article>
       </section>
 
       <section class="view" id="view-settings">

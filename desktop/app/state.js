@@ -31,6 +31,7 @@ export const state = {
   usageAccountId: "",
   hideDshLoaded: false,
   hideDshPending: false,
+  egressLoaded: false,
   redactLoaded: false,
   redactPending: false,
   // A model switch still waiting on its command: the 3s poll re-renders the

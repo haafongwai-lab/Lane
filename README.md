@@ -149,6 +149,15 @@ calibrated price; the catalogue's `rate` is a relative multiplier, not a
 price. It is kept separate from WorkBuddy's whole-account meter, which
 cannot be split per request.
 
+The **脱敏** view is the live view of request redaction. Every replacement and
+restore is listed with its upstream source, request path, rule and a masked
+preview. **显示原文** asks the process that owns the vault for one value; that
+answer is returned in-process and never travels over the control socket. The
+rule switches, the allowlist and custom terms live on this page too. The feed
+is a bounded in-memory ring (200 rows) and is never written to disk. A second
+Lane window attached to another gateway sees the owner's masked snapshot but
+cannot reveal values it does not hold.
+
 Build the Windows installer and portable executable:
 
 ```powershell

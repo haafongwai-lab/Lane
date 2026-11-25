@@ -57,6 +57,16 @@ contextBridge.exposeInMainWorld("lane", {
   gatewaySettings: () => ipcRenderer.invoke("lane:gateway-settings"),
   hideDsh: (hideDsh) => ipcRenderer.invoke("lane:hide-dsh", { hideDsh }),
   redactSettings: (patch) => ipcRenderer.invoke("lane:redact-settings", patch),
+  // The 脱敏 page: a masked snapshot, an on-demand reveal (local process
+  // only), and the push channel that appends rows as they happen.
+  redactionFeed: () => ipcRenderer.invoke("lane:redaction-feed"),
+  redactionReveal: (id) => ipcRenderer.invoke("lane:redaction-reveal", { id }),
+  redactionClear: () => ipcRenderer.invoke("lane:redaction-clear"),
+  onRedaction: (callback) => {
+    const listener = (_event, value) => callback(value);
+    ipcRenderer.on("lane:redaction", listener);
+    return () => ipcRenderer.removeListener("lane:redaction", listener);
+  },
   saveGatewaySettings: (patch) => ipcRenderer.invoke("lane:save-gateway-settings", patch),
   setTheme: (mode) => ipcRenderer.invoke("lane:set-theme", { mode }),
   test: () => ipcRenderer.invoke("lane:test"),

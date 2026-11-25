@@ -1322,6 +1322,54 @@ h1 {
   resize: vertical;
 }
 .rule-field textarea:focus { outline: 2px solid var(--green); outline-offset: -1px; }
+
+/* ---- 脱敏: the live feed ------------------------------------------------- */
+/* One row per substitution. The columns keep time, rule, source, path and the
+   masked preview aligned down the list; a restore row drops the length and
+   the reveal button and says where the value went instead. */
+.redact-feed-panel { margin-bottom: 18px; }
+.redact-actions { align-items: center; }
+.redact-actions .soft-label { margin-right: 10px; }
+.feed-head { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: 14px; }
+.feed-title { display: flex; align-items: baseline; gap: 10px; }
+.feed-actions { display: flex; align-items: center; gap: 8px; }
+.feed-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  max-height: 420px;
+  overflow-y: auto;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-sm);
+  background: var(--line-soft);
+}
+.feed-empty { padding: 34px 18px; text-align: center; color: var(--faint); font-size: 12px; background: var(--panel-bg); }
+.feed-row {
+  display: grid;
+  grid-template-columns: 64px 92px 78px minmax(120px, 1fr) 96px 62px 78px;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  background: var(--panel-bg);
+  font-size: 11px;
+}
+.feed-row.restore { grid-template-columns: 64px 92px 78px minmax(120px, 1fr) 96px 1fr; }
+.feed-row.reveal { grid-template-columns: 64px 92px 78px 1fr; }
+.feed-time { color: var(--faint); font-variant-numeric: tabular-nums; }
+.feed-badge { justify-self: start; padding: 2px 7px; border-radius: 4px; color: var(--green-ink); background: var(--green-bg); font-weight: 600; white-space: nowrap; }
+.feed-badge.restore, .feed-badge.reveal { color: var(--muted); background: var(--line-soft); }
+.feed-source { color: var(--muted); text-transform: uppercase; letter-spacing: .4px; font-size: 10px; }
+.feed-path { color: var(--ink-soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.feed-preview { color: var(--ink-soft); font-family: var(--font-mono); font-size: 11px; overflow-wrap: anywhere; }
+.feed-preview.revealed { color: var(--ink); background: var(--green-bg); border-radius: 3px; padding: 1px 4px; }
+.feed-length, .feed-note { color: var(--faint); white-space: nowrap; }
+.feed-reveal { justify-self: end; white-space: nowrap; }
+.redact-rules-panel { padding-top: 4px; }
+@media (max-width: 1040px) {
+  .feed-row { grid-template-columns: 58px 82px 68px minmax(90px, 1fr) 86px 56px 70px; gap: 7px; }
+  .feed-row.restore { grid-template-columns: 58px 82px 68px minmax(90px, 1fr) 86px 1fr; }
+  .feed-row.reveal { grid-template-columns: 58px 82px 68px 1fr; }
+}
 /* The sheet's foot: identity on the left, version and the one exit action
    on the right, closed off by the same hairline that divides the groups. */
 .sheet-foot {

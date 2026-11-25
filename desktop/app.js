@@ -12,11 +12,15 @@ import { loadPlugins } from "./app/plugins.js";
 import { loadExtensions } from "./app/extensions.js";
 import { initCamera, cameraOnLeave } from "./app/camera-panel.js";
 import { setEgressSelection, renderEgress } from "./app/settings.js";
+import { redactOnEnter, redactOnLeave } from "./app/redact.js";
 
 export function go(view) {
   // Leaving the camera page must not leave the camera light on: the stream and
   // its detection loop are torn down before the next view is shown.
   if (state.activeView === "camera" && view !== "camera") cameraOnLeave();
+  // The 脱敏 page stops its push listener and polling when it is not open, and
+  // discards any value the user had temporarily revealed there.
+  if (state.activeView === "redact" && view !== "redact") redactOnLeave();
   state.activeView = view;
   // Entering the page always re-reads it: the status poll is paused while
   // it is open, so the figures would otherwise be as old as the last visit.
@@ -24,6 +28,7 @@ export function go(view) {
   if (view === "extensions") loadExtensions();
   if (view === "plugins") loadPlugins();
   if (view === "camera") initCamera();
+  if (view === "redact") redactOnEnter();
   if (view === "chat") { renderChatModels(); loadChatPrefs(); chatScroll(true); }
   // The chat view owns the page's bottom edge (its composer is sticky), so the
   // shell's own bottom padding — which would lift the sticky box by that much
@@ -233,37 +238,19 @@ function render() {
         .catch(() => { state.hideDshLoaded = false; });
     }
   }
-  // The redaction switches share one settings read: they are two halves of
-  // the same privacy surface.
-  const redactSecretsBox = $("#redact-secrets");
-  const redactPersonalBox = $("#redact-personal");
-  const redactRuleBoxes = $$("#redact-details [data-redact-rule]");
-  if ((redactSecretsBox || redactPersonalBox) && !state.redactPending) {
-    if (!state.redactLoaded) {
-      state.redactLoaded = true;
-      window.lane.gatewaySettings()
-        .then((settings) => {
-          if (state.redactPending) return;
-          if (redactSecretsBox) redactSecretsBox.checked = settings.redactSecrets !== false;
-          if (redactPersonalBox) redactPersonalBox.checked = settings.redactPersonal !== false;
-          for (const box of redactRuleBoxes) {
-            box.checked = settings.redactRules?.[box.dataset.redactRule] !== false;
-          }
-          const allowlist = $("#redact-allowlist");
-          if (allowlist && document.activeElement !== allowlist) {
-            allowlist.value = (settings.redactAllowlist || []).join("\n");
-          }
-          const custom = $("#redact-custom");
-          if (custom && document.activeElement !== custom) {
-            custom.value = (settings.redactCustom || []).join("\n");
-          }
-          const egressSelect = $("#egress-select");
-          if (egressSelect && document.activeElement !== $("#egress-trigger")) {
-            setEgressSelection(egressSelect, settings.egressMode || "monitor");
-          }
-        })
-        .catch(() => { state.redactLoaded = false; });
-    }
+  // The outbound guard's menu is the one privacy control still on this page;
+  // the request-redaction switches and rule details live on the 脱敏 page and
+  // load there. Reading the same settings object here keeps the menu in step.
+  const egressSelect = $("#egress-select");
+  if (egressSelect && !state.egressLoaded && !state.redactPending) {
+    state.egressLoaded = true;
+    window.lane.gatewaySettings()
+      .then((settings) => {
+        if (document.activeElement !== $("#egress-trigger")) {
+          setEgressSelection(egressSelect, settings.egressMode || "monitor");
+        }
+      })
+      .catch(() => { state.egressLoaded = false; });
   }
   renderEgress();
   // Every address shown in the UI derives from the snapshot, so a saved
@@ -408,6 +395,12 @@ export async function command(command, options = {}, success = "操作完成") {
 }
 
 $$(".nav").forEach((button) => button.addEventListener("click", () => go(button.dataset.view)));
+// In-page shortcuts ("前往「脱敏」" in 设置) use the same view switch as the
+// sidebar, so a moved control keeps one navigation path.
+document.addEventListener("click", (event) => {
+  const target = event.target.closest("[data-goto]");
+  if (target) go(target.dataset.goto);
+});
 $("#refresh-agents").addEventListener("click", () => refresh());
 $("#refresh-models").addEventListener("click", () => refresh());
 

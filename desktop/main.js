@@ -29,6 +29,7 @@ import {
   proofMatches
 } from "../src/control-token.js";
 import { redactForLog } from "../src/redact.js";
+import { redactionFeed } from "../src/redaction-feed.js";
 import { repetitionLoop, withoutRepetitionLoop } from "../src/repetition.js";
 
 const HOST = "127.0.0.1";
@@ -422,6 +423,34 @@ function controlWrite(pathname, body, local, timeoutMs) {
     ));
   }
   return ownerWrite(pathname, body, { timeoutMs });
+}
+
+// ---- 脱敏 feed -------------------------------------------------------------
+
+let redactionUnsubscribe = null;
+
+/**
+ * Pushes feed events into the window. Subscribed once, before the gateway
+ * starts serving: the feed is process-wide and always recording, so a request
+ * that happened while the page was closed is still in the ring buffer for the
+ * snapshot. A destroyed window is ignored rather than throwing inside the
+ * replacement path that recorded the row.
+ */
+function forwardRedactionFeed() {
+  if (redactionUnsubscribe) return;
+  redactionUnsubscribe = redactionFeed.subscribe((event) => {
+    if (!window || window.isDestroyed()) return;
+    try {
+      window.webContents.send("lane:redaction", event);
+    } catch {}
+  });
+}
+
+/** A follower reads the owner's masked snapshot; plaintext stays there. */
+async function fetchOwnerRedaction() {
+  const response = await fetch(`${GATEWAY}/lane/redaction`, { headers: controlHeaders() });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.json();
 }
 
 function showWindow() {
@@ -1576,6 +1605,46 @@ handleIpc("lane:redact-settings", async (_event, patch = {}) => {
   };
 });
 
+// The 脱敏 page's live feed. `redaction-feed` returns masked rows only; the
+// reveal channel is separate on purpose, so a page cannot accidentally
+// receive plaintext while polling for status. Follower windows read the
+// owner's snapshot over loopback but cannot reveal: the values live in the
+// owner process's vault, not this one.
+handleIpc("lane:redaction-feed", async () => {
+  await startGateway();
+  if (ownsGateway) return { ...control.redactionFeed(), readOnly: false };
+  try {
+    return { ...await fetchOwnerRedaction(), readOnly: true };
+  } catch (error) {
+    return {
+      rows: [],
+      total: 0,
+      dropped: 0,
+      max: 0,
+      readOnly: true,
+      error: error?.message || String(error)
+    };
+  }
+});
+handleIpc("lane:redaction-reveal", async (_event, { id } = {}) => {
+  await startGateway();
+  if (!ownsGateway) {
+    return {
+      ok: false,
+      reason: "follower",
+      message: "跟随模式无法显示原文：请求由另一个 Lane 进程服务，明文只存在于那个进程的内存里。"
+    };
+  }
+  return control.revealRedaction(String(id || ""));
+});
+handleIpc("lane:redaction-clear", async () => {
+  await startGateway();
+  if (!ownsGateway) {
+    return { ok: false, reason: "follower", message: "跟随模式不能清空另一个 Lane 进程的流水" };
+  }
+  return control.clearRedaction();
+});
+
 handleIpc("lane:save-gateway-settings", async (_event, patch) => {
   await startGateway();
   const port = Number(patch?.port);
@@ -1799,6 +1868,7 @@ handleIpc("lane:quit", async () => {
 
 app.whenReady().then(async () => {
   createWindow();
+  forwardRedactionFeed();
   // The OS switching light/dark while the page follows "system" changes the
   // native chrome too; keep the window's own base colour in step.
   nativeTheme.on("updated", () => {
@@ -1854,7 +1924,7 @@ app.whenReady().then(async () => {
           }
         };
         await capture("desktop-preview.png");
-        for (const view of ["chat", "agents", "accounts", "models", "camera", "settings", "activity"]) {
+        for (const view of ["chat", "agents", "accounts", "models", "camera", "redact", "settings", "activity"]) {
           await window.webContents.executeJavaScript(
             `document.querySelector('.nav[data-view="${view}"]')?.click()`
           );
