@@ -122,7 +122,10 @@ function applySnapshot(snapshot) {
   pendingRows = [];
   note(snapshot?.error ? `读取流水失败：${snapshot.error}` : "");
   if (readOnly) note("跟随模式：流水来自正在服务请求的另一个 Lane 进程，只读，且无法显示原文。");
-  renderFeed();
+  // A follower repaints from a poll every second. While paused, keep the rows
+  // we fetched but leave the surface alone, exactly as a pushed row does.
+  if (!paused) renderFeed();
+  else updateCount();
 }
 
 async function loadFeed({ quiet = false } = {}) {
@@ -158,6 +161,10 @@ function setPaused(value) {
     const next = pendingRows;
     pendingRows = [];
     appendRows(next);
+  } else if (!paused) {
+    // A follower's paused snapshots were stored without repainting; resuming
+    // is the point where the latest one becomes visible.
+    renderFeed();
   }
 }
 
