@@ -2559,6 +2559,10 @@ h1 {
 /* A single request whose cost stands out: the flag rides the cost cell. */
 .cost-flag { color: #b8860b; font-style: normal; font-size: 10px; }
 
+/* A stalled cache prefix: the hit rate is real but is being diluted by a
+   growing prompt. The flag rides the cache cell and explains itself on hover. */
+.cache-stall-flag { color: var(--muted); font-style: normal; font-size: 10px; cursor: help; }
+
 /* ---- dark theme: component adjustments ---------------------------------- */
 /* The token layer above flips every surface, text and control that uses a
    variable. These rules cover the few components whose colours are literal

@@ -543,6 +543,68 @@ function renderUsageModels(models, totals) {
   });
 }
 
+// A cache prefix that stops growing while the prompt keeps getting longer is
+// the shape behind a hit rate that slides steadily down a long conversation:
+// `cached_tokens` is pinned at one number while `input_tokens` climbs, so the
+// displayed `cached / input` falls even though nothing about the cache got
+// worse. Lane does not control the breakpoints (the client marks them and the
+// upstream decides what it reused), so the honest response is to flag the
+// pattern, not to massage the figure. See the 06:41 conversation on 2026-11-26
+// where a frozen 106,944 cached tokens rode an input that grew 108k → 186k and
+// the hit rate slid 99% → 57%.
+const CACHE_STALL_MIN_RUN = 5;
+
+/**
+ * Which rows in a newest-first window show a stalled cache prefix.
+ *
+ * For each account and model, walk back from the newest row. A run starts at
+ * the first pair of consecutive rows whose cached count is identical (> 0)
+ * while the input grew; it extends while that equality and growth hold, and
+ * is flagged once it reaches CACHE_STALL_MIN_RUN rows. Rows before the run,
+ * unknown-cache rows, other accounts/models and a shrinking input all break
+ * it. Returns a Set of row ids (object identity is not reliable across the
+ * status snapshot's JSON round trip).
+ */
+export function cacheStallFlags(rows = []) {
+  const flagged = new Set();
+  // The rows are newest first. Group them so two accounts interleaved in the
+  // feed never form a fake run out of each other's identical cache counts.
+  const groups = new Map();
+  for (const row of rows) {
+    if (!row?.id || row.cacheUnknown === true) continue;
+    const cached = Number(row.cachedTokens);
+    const input = Number(row.inputTokens);
+    if (!Number.isFinite(cached) || !Number.isFinite(input) || cached <= 0 || input <= 0) continue;
+    // A cached figure can never exceed the prompt it came from; such a row is
+    // bad data, not evidence of a stall.
+    if (cached > input) continue;
+    const key = `${row.accountId || ""}\u0000${row.model || ""}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push({ id: row.id, cached, input });
+  }
+  for (const group of groups.values()) {
+    let run = [];
+    const closeRun = () => {
+      if (run.length >= CACHE_STALL_MIN_RUN) for (const row of run) flagged.add(row.id);
+      run = [];
+    };
+    for (let i = 1; i < group.length; i += 1) {
+      const latest = group[i - 1];
+      const older = group[i];
+      // Newest first: latest.input > older.input means the prompt was growing
+      // as time moved forward. Equal cached counts on both sides is the stall.
+      if (latest.cached === older.cached && latest.input > older.input) {
+        if (!run.length) run = [latest];
+        run.push(older);
+      } else {
+        closeRun();
+      }
+    }
+    closeRun();
+  }
+  return flagged;
+}
+
 export function renderUsageRecent() {
   // Never truncate the snapshot in place: the route card and the activity
   // page read the same array, and a shorter list would silently shrink them.
@@ -564,6 +626,7 @@ export function renderUsageRecent() {
   // hides a column hides its label with it. The first cell is the select
   // box: tick rows to delete them, or the head box for all of them.
   const selectable = rows.filter((item) => item.status !== "running");
+  const stalled = cacheStallFlags(rows);
   const head = `<div class="recent-row recent-head">
     <input type="checkbox" class="recent-pick" id="recent-pick-all" aria-label="全选"${selectable.length ? "" : " disabled"}>
     <span>时间</span><span>来源</span><span>模型</span><span>状态</span>
@@ -578,6 +641,18 @@ export function renderUsageRecent() {
     // claimed a full miss the upstream never said.
     const cacheKnown = item.cachedTokens != null && item.cacheUnknown !== true;
     const cache = cacheKnown && item.inputTokens ? item.cachedTokens / item.inputTokens : 0;
+    // A stalled prefix is not a bad hit rate: the cached count is a real
+    // upstream figure that simply stopped growing while the prompt did. Say
+    // so on the affected rows rather than leaving the sliding percentage to
+    // read like a regression in Lane's accounting.
+    const cacheStalled = stalled.has(item.id);
+    const cacheTip = cacheStalled
+      ? [
+        "缓存前缀停滞：连续多条请求的缓存命中 token 未增长，而输入 token 持续变长，因此命中率被摊薄。",
+        "缓存断点由客户端标记、上游判定复用，Lane 只是如实显示上游上报的数字。",
+        `上游上报缓存 ${compact(item.cachedTokens)} token，本次输入 ${compact(item.inputTokens)} token。`
+      ].join("\n")
+      : "";
     const state = requestState(item);
     // A billed credit is the upstream's own number and the only one shown as
     // credits. An upstream that bills by cycle (Qoder, Trae) returns no
@@ -608,7 +683,7 @@ export function renderUsageRecent() {
       <span class="recent-model">${esc(item.model)}</span>
       <span class="recent-state ${state.tone}">${esc(state.text)}</span>
       <span class="recent-ctx">${item.contextWindow ? compact(item.contextWindow) : "—"}</span>
-      <span class="recent-cache">${cacheKnown && item.inputTokens ? percent(cache) : "—"}</span>
+      <span class="recent-cache"${cacheTip ? ` data-tip="${esc(cacheTip)}"` : ""}>${cacheKnown && item.inputTokens ? percent(cache) : "—"}${cacheStalled ? ' <i class="cache-stall-flag" aria-label="缓存前缀停滞">⏸</i>' : ""}</span>
       <span class="recent-cost"${costTip ? ` data-tip="${esc(costTip)}"` : ""}>${cost}${item.anomaly ? ' <i class="cost-flag" data-tip="同样大小、同样缓存命中率的请求通常远低于此">⚠ 异常</i>' : ""}</span>
     </div>`;
   }).join("");
