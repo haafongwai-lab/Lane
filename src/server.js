@@ -25,6 +25,7 @@ import { cooldowns, nextCandidate } from "./failover.js";
 import { redactForLog } from "./redact.js";
 import { isLoopbackHost } from "./config.js";
 import { CONTROL_TOKEN_HEADER, ensureControlToken, tokenMatches } from "./control-token.js";
+import { GATEWAY_TOKEN as CLAUDE_GATEWAY_TOKEN } from "./agents/claude-desktop.js";
 
 const require = createRequire(import.meta.url);
 
@@ -558,7 +559,21 @@ function fitEffort(body, model) {
 // (read out of the shipped claude.exe after the journal started filing its
 // requests under ZCode). Matching either keeps the catalogue Anthropic-shaped
 // for whichever runtime asks.
+//
+// A User-Agent is the weakest of the tells, though: a future shell or a fetch
+// that sends none falls straight through to "zcode", which is how Claude's
+// requests were filed under the wrong client. The bearer token Lane itself
+// wrote into Claude Desktop's gateway profile is the one mark that cannot
+// drift: it is part of the connection, and ZCode carries its own key.
+function gatewayCredential(req) {
+  const bearer = /^Bearer\s+(.+)$/i.exec(String(req.headers.authorization || "").trim());
+  if (bearer) return bearer[1].trim();
+  const key = req.headers["x-api-key"];
+  return typeof key === "string" ? key.trim() : "";
+}
+
 function isClaudeDesktop(req) {
+  if (gatewayCredential(req) === CLAUDE_GATEWAY_TOKEN) return true;
   const ua = String(req.headers["user-agent"] || "");
   if (/^claude-code\//i.test(ua)) return true;
   if (String(req.headers["x-service-name"] || "").toLowerCase() === "claude-code") return true;
@@ -569,7 +584,7 @@ function isClaudeDesktop(req) {
 // Anthropic protocol). The journal's source column owes each request to its
 // own client, and the Claude Desktop UA is the one reliable tell - the
 // Anthropic Messages wire otherwise looks the same from both.
-function messagesClientAgent(req) {
+export function messagesClientAgent(req) {
   if (isClaudeDesktop(req)) return "claude-desktop";
   if (isDsh(req)) return "dsh";
   return "zcode";

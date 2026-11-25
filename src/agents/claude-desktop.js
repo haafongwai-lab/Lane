@@ -8,7 +8,9 @@ const PROFILE_ID = "00000000-0000-4000-8000-6c616e650001";
 const PROFILE_NAME = "lane";
 // Claude Desktop sends this marker as its bearer token. The local gateway
 // performs no authentication, so the value is a fixed label, not a secret.
-const GATEWAY_TOKEN = ["lane", "claude-desktop"].join("-");
+// Exported so the gateway can attribute a request to Claude Desktop from the
+// credential it was given, whatever User-Agent that runtime happens to send.
+export const GATEWAY_TOKEN = ["lane", "claude-desktop"].join("-");
 
 function profile(gateway) {
   return {
