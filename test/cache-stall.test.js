@@ -108,3 +108,13 @@ test("the recent cache cell carries the flag and an explanatory tooltip", () => 
   assert.match(body, /cacheStalled \? .*cache-stall-flag.*⏸/, "the flag is drawn when the row is flagged");
   assert.match(CSS, /\.cache-stall-flag \{/, "the flag has a style");
 });
+
+test("the tooltip tells the user how to recover the hit rate", () => {
+  const from = APP.indexOf("export function renderUsageRecent()");
+  const body = APP.slice(from);
+  assert.match(body, /开一个新对话/, "a new conversation resets the prefix");
+  assert.match(body, /压缩上下文/, "context compaction is the other recovery path");
+  assert.match(body, /cacheCreationTokens/, "the tip reads cache writes to refine the diagnosis");
+  assert.match(body, /上游仍在写入新缓存/, "a writing prefix is distinguished from a dead one");
+  assert.match(body, /前缀不会自行前移/, "a dead prefix says so plainly");
+});

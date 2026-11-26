@@ -637,6 +637,11 @@ export class RequestJournal {
       outputTokens: 0,
       totalTokens: 0,
       cachedTokens: 0,
+      // Cache writes (new prefix stored for later reuse), kept separate from
+      // cache reads in cachedTokens. Distinguishes a request that reused a
+      // prefix from one that had to build it — the difference matters when a
+      // stalled prefix makes reads fall while writes keep climbing.
+      cacheCreationTokens: 0,
       // Unknown until a usage report names a cache figure. A row that never
       // receives one (a failed request, or Trae, which reports no cache
       // fields) must render "—", not a fabricated 0% hit rate.
@@ -759,6 +764,22 @@ export class RequestJournal {
     const clamped = Math.min(cached, request.inputTokens || cached);
     const previous = Number.isFinite(request.cachedTokens) ? request.cachedTokens : 0;
     request.cachedTokens = Math.max(previous, clamped);
+    // Cache writes arrive under Anthropic's `cache_creation_input_tokens`
+    // (a vendor may send the camelCase spelling or nest it under details).
+    // Like reads they are cumulative within a request, so keep the largest
+    // figure a later chunk reports rather than overwriting with a smaller
+    // trailing ping. Zero writes is a fact only when the field was named.
+    const creation = Number(
+      usage.cache_creation_input_tokens
+      ?? usage.cacheCreationInputTokens
+      ?? usage.input_tokens_details?.cache_creation_tokens
+      ?? usage.prompt_tokens_details?.cache_write_tokens
+      ?? 0
+    );
+    if (Number.isFinite(creation)) {
+      const previousCreation = Number.isFinite(request.cacheCreationTokens) ? request.cacheCreationTokens : 0;
+      request.cacheCreationTokens = Math.max(previousCreation, creation);
+    }
     const billed = credited(usage);
     if (billed !== undefined) {
       request.credits = billed;

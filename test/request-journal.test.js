@@ -250,6 +250,46 @@ test("a cache hit larger than its input is clamped to the input", async (t) => {
   await journal.flush();
 });
 
+test("cache writes are recorded separately from cache reads", async (t) => {
+  // A request can reuse a prefix (read) and also store a longer one (write).
+  // The two must stay apart: a stalled read count with climbing writes means
+  // the prefix is being rebuilt, which reads differently from a dead prefix.
+  const dir = tempDir(t);
+  const journal = new RequestJournal({ dir });
+  const record = journal.start({ agent: "claude-desktop", endpoint: "/v1/messages", model: "hy3", rate: 0 });
+  journal.usage(record.id, {
+    prompt_tokens: 20_000,
+    completion_tokens: 50,
+    prompt_tokens_details: { cached_tokens: 19_000 },
+    cache_creation_input_tokens: 640
+  });
+  const row = journal.list()[0];
+  assert.equal(row.cachedTokens, 19_000, "reads stay in cachedTokens");
+  assert.equal(row.cacheCreationTokens, 640, "writes get their own counter");
+  await journal.flush();
+});
+
+test("cache writes keep the largest figure and accept the vendor spellings", async (t) => {
+  const dir = tempDir(t);
+  const journal = new RequestJournal({ dir });
+  const record = journal.start({ agent: "dsh", endpoint: "/v1/chat/completions", model: "hy3", rate: 0 });
+  // The cumulative write count arrives in a late chunk; a trailing ping with
+  // a smaller figure must not erase it, same rule as cache reads.
+  journal.usage(record.id, { prompt_tokens: 1000, cacheCreationInputTokens: 900 });
+  journal.usage(record.id, { prompt_tokens: 1000, cache_creation_input_tokens: 400 });
+  assert.equal(journal.list()[0].cacheCreationTokens, 900);
+  await journal.flush();
+});
+
+test("a row that never names cache writes still has a zero counter", async (t) => {
+  const dir = tempDir(t);
+  const journal = new RequestJournal({ dir });
+  const record = journal.start({ agent: "claude-desktop", endpoint: "/v1/messages", model: "hy3", rate: 0 });
+  journal.usage(record.id, { prompt_tokens: 1000, prompt_tokens_details: { cached_tokens: 500 } });
+  assert.equal(journal.list()[0].cacheCreationTokens, 0);
+  await journal.flush();
+});
+
 test("a later chunk with no cache figure does not erase a cache hit already seen", async (t) => {
   const dir = tempDir(t);
   const journal = new RequestJournal({ dir });

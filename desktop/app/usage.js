@@ -430,6 +430,34 @@ function renderUsageQuota(quota) {
 const MODEL_COLORS = ["#1f6b46", "#4d8a68", "#7fa98d", "#aecab6", "#55685e", "#8a9a90"];
 const OTHERS_COLOR = "#c7cfc8";
 const PIE_MAX_SLICES = 6;
+const requestNumber = new Intl.NumberFormat("zh-CN");
+const countText = (value) => requestNumber.format(Math.round(Number(value) || 0));
+
+/**
+ * The donut shares out requests, not credits: every journal row names its
+ * model, so the count is exact for every supplier. An upstream that bills by
+ * cycle (Trae, Qoder, CodeArts) reports no per-request charge — slicing by
+ * credits used to drop those models from the ring altogether.
+ */
+function modelSlices(models) {
+  const ranked = models.filter((row) => row.requests > 0).sort((a, b) => b.requests - a.requests);
+  const kept = ranked.slice(0, PIE_MAX_SLICES);
+  const rest = ranked.slice(PIE_MAX_SLICES);
+  const totalRequests = ranked.reduce((sum, row) => sum + row.requests, 0) || 1;
+  const slices = kept.map((row, i) => ({
+    name: row.model, requests: row.requests, share: row.requests / totalRequests, color: MODEL_COLORS[i]
+  }));
+  if (rest.length) {
+    const restRequests = rest.reduce((sum, row) => sum + row.requests, 0);
+    slices.push({
+      name: `其他 ${rest.length} 个模型`,
+      requests: restRequests,
+      share: restRequests / totalRequests,
+      color: OTHERS_COLOR
+    });
+  }
+  return { slices, kept, rest };
+}
 
 // One arc per slice: a full circle whose dash shows only its share, offset
 // to where the previous slice ended. A small dash gap separates slices, so
@@ -446,12 +474,12 @@ function modelPieSvg(slices, totals) {
     cum += raw;
     return seg;
   }).join("");
-  const cap = totals.credits > 0 ? `¥${rmb(totals.credits)}` : "暂无积分消耗";
+  const cap = totals.requests > 0 ? "次请求" : "暂无请求";
   return `
-    <svg viewBox="0 0 200 200" role="img" aria-label="按模型的积分占比">
+    <svg viewBox="0 0 200 200" role="img" aria-label="按模型的请求次数占比">
       <circle cx="100" cy="100" r="${R}" fill="none" stroke="var(--line-soft)" stroke-width="24" opacity=".55"/>
       <g transform="rotate(-90 100 100)">${segs}</g>
-      <text class="pie-num" x="100" y="98" text-anchor="middle">${credits(totals.credits)}</text>
+      <text class="pie-num" x="100" y="98" text-anchor="middle">${countText(totals.requests)}</text>
       <text class="pie-cap" x="100" y="116" text-anchor="middle">${esc(cap)}</text>
     </svg>`;
 }
@@ -477,24 +505,12 @@ function renderUsageModels(models, totals) {
     node.innerHTML = '<div class="empty">所选区间内还没有请求。</div>';
     return;
   }
-  // The donut shares out billed credits only — rows without an upstream
-  // charge have no proportion to draw.
-  const ranked = models.filter((row) => row.credits > 0).sort((a, b) => b.credits - a.credits);
-  const kept = ranked.slice(0, PIE_MAX_SLICES);
-  const rest = ranked.slice(PIE_MAX_SLICES);
-  const totalCredits = ranked.reduce((sum, row) => sum + row.credits, 0) || 1;
-  const slices = kept.map((row, i) => ({
-    name: row.model, credits: row.credits, share: row.credits / totalCredits, color: MODEL_COLORS[i]
-  }));
-  if (rest.length) {
-    const creditsSum = rest.reduce((sum, row) => sum + row.credits, 0);
-    slices.push({ name: `其他 ${rest.length} 个模型`, credits: creditsSum, share: creditsSum / totalCredits, color: OTHERS_COLOR });
-  }
+  const { slices, kept, rest } = modelSlices(models);
   const colorFor = (model) => {
     const i = kept.findIndex((row) => row.model === model);
     if (i >= 0) return MODEL_COLORS[i];
     // Only a row actually folded into the "others" slice wears its grey; a
-    // row with no billed credits sits in no slice at all.
+    // row with no requests sits in no slice at all.
     return rest.some((row) => row.model === model) ? OTHERS_COLOR : null;
   };
   node.innerHTML = `
@@ -534,12 +550,12 @@ function renderUsageModels(models, totals) {
     for (const item of chart.querySelectorAll(".seg")) item.classList.toggle("on", item === seg);
     const slice = slices[+seg.dataset.i];
     const name = slice.name.length > 14 ? `${slice.name.slice(0, 13)}…` : slice.name;
-    setCenter(credits(slice.credits), `${name} · ${percent(slice.share)}`);
+    setCenter(countText(slice.requests), `${name} · ${percent(slice.share)}`);
   });
   chart.addEventListener("mouseout", (event) => {
     if (!event.target.closest(".seg")) return;
     chart.classList.remove("hovering");
-    setCenter(credits(totals.credits), totals.credits > 0 ? `¥${rmb(totals.credits)}` : "暂无积分消耗");
+    setCenter(countText(totals.requests), totals.requests > 0 ? "次请求" : "暂无请求");
   });
 }
 
@@ -646,11 +662,20 @@ export function renderUsageRecent() {
     // so on the affected rows rather than leaving the sliding percentage to
     // read like a regression in Lane's accounting.
     const cacheStalled = stalled.has(item.id);
+    // A stalled run still differs by whether the upstream is writing new
+    // cache. If it is, the prefix is being rebuilt from the change point and
+    // may recover on its own; if writes are zero too, nothing is extending
+    // the prefix at all and the user has to reset the conversation.
+    const cacheWriting = Number(item.cacheCreationTokens) > 0;
     const cacheTip = cacheStalled
       ? [
         "缓存前缀停滞：连续多条请求的缓存命中 token 未增长，而输入 token 持续变长，因此命中率被摊薄。",
-        "缓存断点由客户端标记、上游判定复用，Lane 只是如实显示上游上报的数字。",
-        `上游上报缓存 ${compact(item.cachedTokens)} token，本次输入 ${compact(item.inputTokens)} token。`
+        cacheWriting
+          ? "上游仍在写入新缓存（有 cache_creation token），前缀可能正在变化点之后重建，命中率有机会自行回升。"
+          : "上游没有写入新缓存，前缀不会自行前移。",
+        "缓存由客户端标记、上游按前缀判定复用；这个百分比是真实上报，不是 Lane 算错。",
+        `上游上报缓存命中 ${compact(item.cachedTokens)} token，本次输入 ${compact(item.inputTokens)} token。`,
+        "想恢复命中率：开一个新对话，或用客户端的「压缩上下文 / 总结历史」重置前缀；把稳定背景放前面、每轮变化的内容放后面。"
       ].join("\n")
       : "";
     const state = requestState(item);
