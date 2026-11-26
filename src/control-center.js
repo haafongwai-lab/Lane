@@ -13,7 +13,13 @@ import {
 } from "./agents/claude-desktop.js";
 import { connectZcode, disconnectZcode, syncZcodeCatalog, zcodePaths } from "./agents/zcode.js";
 import { connectVscode, disconnectVscode, syncVscodeCatalog, vscodePaths, vscodeStatus } from "./agents/vscode.js";
-import { connectDsh, disconnectDsh, dshStatus, dshPatchPath } from "./agents/dsh.js";
+import {
+  connectDsh,
+  disconnectDsh,
+  dshStatus,
+  dshPatchPath,
+  syncDshCatalog
+} from "./agents/dsh.js";
 import { installWindowsTask, uninstallWindowsTask, startupDir } from "./windows-task.js";
 import { checkinOverview, forgetCheckinAccount, runCheckins, startCheckinScheduler, updateSettings } from "./checkin.js";
 import { applyUpdate, autoUpdate, checkUpdates, listPlugins, rollbackPlugin, stageUpdate } from "./plugin-store.js";
@@ -484,6 +490,7 @@ export function createControlCenter({
         await syncClaudeDesktop({ env, gateway }).catch(() => {});
         await syncZcodeCatalog({ env, models }).catch(() => {});
         await syncVscodeCatalog({ env, models }).catch(() => {});
+        await syncDshCatalog({ env, gateway, providerModels: () => models }).catch(() => {});
       }
       let signedIn = false;
       try {
@@ -722,7 +729,8 @@ export function createControlCenter({
             syncCodexCatalog({ env, models }),
             syncClaudeDesktop({ env, gateway }),
             syncZcodeCatalog({ env, models }),
-            syncVscodeCatalog({ env, models })
+            syncVscodeCatalog({ env, models }),
+            syncDshCatalog({ env, gateway, providerModels: () => models })
           ])
           : null))
         .catch(() => {});

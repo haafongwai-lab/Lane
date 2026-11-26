@@ -11,29 +11,60 @@ import { ensureAgentKey } from "../agent-keys.js";
  * The obvious file is the wrong one. `~/.dsh/settings.yaml` is an import
  * source from earlier releases: the settings plugin reads it once, writes
  * each section into the active profile's Cordis entry, and renames it to
- * `settings.yaml.imported` before the first write. Anything written there
+ * `settings.yaml.imported` before the first write. A provider written there
  * afterwards is picked up only if the plugin re-imports, and what it does
  * with a section no plugin claims is to leave it in the renamed file. A
  * provider written to that path is silently inert.
  *
- * What the harness actually loads is the active profile's patch layer,
+ * What the harness actually loads is each active profile's patch layer,
  * `~/.dsh/profiles/<name>/cordis.patch.yml`: a top-level YAML array of
- * loader entries whose `config` overrides the bundle's. Lane's provider lives
- * in the `llm-pi-ai` entry's `config.providers.lane`, beside the user's own
- * providers; the default model, set in `agent-default-model`, is only
- * routable when the provider declares the effort it asks for — a model entry
- * with no `reasoning.efforts` accepts no effort at all, which is how
- * `UNSUPPORTED_REASONING_EFFORT` is raised before any request is sent.
+ * loader entries whose `config` overrides the bundle's. Lane's provider
+ * lives in the `llm-pi-ai` entry's `config.providers.lane`, beside the user's
+ * own providers; the default model, set in `agent-default-model`, is only
+ * routable when the provider declares the effort it asks for.
  *
- * The file is the user's: profile after profile of their own configuration,
- * and comments explaining the format. It is edited as text at the positions
- * Lane owns rather than parsed and re-emitted, so their ordering, comments
- * and quoting survive.
+ * Two details the harness insists on, both learned from dsh's own source:
+ *
+ *  - A model's thinking levels are `reasoningEfforts`, a map from dsh's
+ *    level (off/minimal/low/medium/high/xhigh/max) to the effort the gateway
+ *    is sent. A `reasoning: { efforts: [...] }` list is not read by
+ *    `llm-pi-ai` at all, so a model that declared efforts that way offered
+ *    none and every turn was refused with UNSUPPORTED_REASONING_EFFORT.
+ *  - The Desktop app resolves `apiKeyEnv` from its own key store,
+ *    `~/.dsh/.credentials.yaml`, not from `~/.dsh/.env` (only the CLI loads
+ *    the latter). The key is written to both, so every dsh entry point can
+ *    sign gateway requests.
+ *
+ * The patch files are the user's: profiles, comments and the providers they
+ * added. They are edited as text at the positions Lane owns rather than
+ * parsed and re-emitted, so their ordering, comments and quoting survive.
  */
 
 const PROVIDER_ID = "lane";
+const KEY_REF = "LANE_GATEWAY_KEY";
 const PI_AI_ENTRY = "llm-pi-ai";
 const DEFAULT_MODEL_ENTRY = "agent-default-model";
+// Marks entries Lane wrote so a sync knows which config is its own, and a
+// hand-written provider of the same id can be left alone.
+const MARK = "# lane";
+
+// dsh's thinking levels in pi-ai's order. `off` maps to a model's `none`
+// effort; the rest map to a model effort of the same name.
+const DSH_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+// The headroom compaction-basic keeps free beside a request's maxTokens.
+// A vendor output limit near the context window leaves dsh compacting at a
+// sliver of it, so the figure is held to what leaves room to compact in.
+const DSH_HEADROOM = 65536;
+// llm-pi-ai's own stream idle timeout is five minutes and counts only pi-ai
+// events; the gateway's keepalive comments while a request waits in a queue
+// are not events, so a long turn was cut at five minutes. Match the gateway's
+// own header wait instead.
+const DSH_IDLE_WAIT = 600000;
+
+const PROFILE_TEMPLATE = "# Your patch layer for this dsh profile, applied after every bundle layer:\n" +
+  "# a top-level YAML array of loader patch entries (id-targeted config\n" +
+  "# overrides, disables, and insert lists; `!!js` expressions allowed).\n" +
+  "[]\n";
 
 export function dshHome(env = process.env) {
   return env.DSH_HOME ? path.resolve(env.DSH_HOME) : path.join(env.USERPROFILE || os.homedir(), ".dsh");
@@ -48,13 +79,45 @@ export function dshPatchPath(env = process.env) {
   return path.join(dshHome(env), "profiles", dshProfile(env), "cordis.patch.yml");
 }
 
-// The refused-effort error names the model; these are the ids a catalogue
-// can carry. A model with no declared effort is the one that broke.
-const EFFORT_NAMES = { off: "Off", none: "None", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max", ultra: "Ultra" };
+/** Every profile's patch layer that exists, web first, then desktop, then the rest. */
+export async function dshProfiles(env = process.env) {
+  const dir = path.join(dshHome(env), "profiles");
+  let entries;
+  try {
+    entries = await fs.readdir(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const rank = (name) => (name === "web" ? 0 : name === "desktop" ? 1 : 2);
+  const files = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const file = path.join(dir, entry.name, "cordis.patch.yml");
+    try {
+      await fs.access(file);
+      files.push({ name: entry.name, file });
+    } catch {}
+  }
+  files.sort((a, b) => rank(a.name) - rank(b.name) || a.name.localeCompare(b.name));
+  return files;
+}
+
+export function dshHomePatchPath(env = process.env) {
+  return path.join(dshHome(env), "cordis.patch.yml");
+}
+
+async function readText(file) {
+  try {
+    return await fs.readFile(file, "utf8");
+  } catch (error) {
+    if (error?.code === "ENOENT") return "";
+    throw error;
+  }
+}
 
 // YAML 1.1 reads these plain scalars as booleans, null or numbers. A model id
-// that happens to spell one (`off`, `123`, `3.5`) would come back out of the
-// patch file as the wrong type and misroute the request, so it gets quoted.
+// or effort that happens to spell one would come back out as the wrong type
+// and misroute the request, so it gets quoted.
 const YAML_AMBIGUOUS = /^(?:true|false|yes|no|on|off|null|~|\.nan|\.inf|-?0x[0-9a-fA-F]+|-?\d+(?:\.\d+)?(?::\d{1,3})*)$/i;
 
 function yamlScalar(value) {
@@ -77,10 +140,8 @@ function indentOf(line) {
 function locateEntry(lines, id) {
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
-    if (!new RegExp(`^\\s*-\\s+id:\\s*["']?${id}["']?\\s*$`).test(line)) continue;
+    if (!new RegExp(`^\\s*-\\s+id:\\s*["']?${id}["']?(\\s+#.*)?\\s*$`).test(line)) continue;
     const dashIndent = indentOf(line);
-    // The entry runs to the next line that starts another array item or ends
-    // the document.
     let end = lines.length;
     for (let j = i + 1; j < lines.length; j += 1) {
       const next = lines[j];
@@ -94,7 +155,6 @@ function locateEntry(lines, id) {
         break;
       }
     }
-    // `config:` sits one level in from the dash.
     let configStart = -1;
     let configIndent = -1;
     for (let j = i + 1; j < end; j += 1) {
@@ -105,8 +165,6 @@ function locateEntry(lines, id) {
         break;
       }
     }
-    // Two spaces under `config:` is this format's convention, but measure the
-    // first child when there is one.
     let childIndent = configIndent >= 0 ? configIndent + 2 : dashIndent + 4;
     if (configStart >= 0) {
       for (let j = configStart + 1; j < end; j += 1) {
@@ -135,7 +193,6 @@ function locateProviders(lines, range) {
         break;
       }
     }
-    // The provider ids are measured, not assumed to be providersIndent + 2.
     let entryIndent = -1;
     for (let j = i + 1; j < providersEnd; j += 1) {
       if (!lines[j].trim() || lines[j].trimStart().startsWith("#")) continue;
@@ -148,7 +205,7 @@ function locateProviders(lines, range) {
       const line = lines[j];
       if (!line.trim() || line.trimStart().startsWith("#")) continue;
       if (indentOf(line) !== entryIndent) continue;
-      if (!new RegExp(`^\\s*${PROVIDER_ID}:\\s*$`).test(line)) continue;
+      if (!new RegExp(`^\\s*${PROVIDER_ID}:(\\s+#.*)?\\s*$`).test(line)) continue;
       let end = providersEnd;
       for (let k = j + 1; k < providersEnd; k += 1) {
         if (!lines[k].trim()) continue;
@@ -166,166 +223,152 @@ function locateProviders(lines, range) {
 }
 
 /**
- * The lane provider block, with each model's reasoning efforts declared.
- *
- * The efforts are what Lane's own catalogue returned: the harness refuses an
- * effort a model does not declare, and a model entry with no `reasoning` key
- * declares nothing at all — the failure this module was written after.
+ * dsh's thinking levels for a model, as the `reasoningEfforts` map dsh reads.
+ * The key is dsh's level, the value the effort sent to the gateway (kept in
+ * the model's own words where they differ, e.g. `none` for `off`). A model
+ * offering no level but `off` is refused by dsh, so it declares none.
  */
-function providerBlock(models, entryIndent, gateway, agentKey = "lane") {
+function dshLevels(efforts) {
+  const set = new Set(Array.isArray(efforts) ? efforts.filter(Boolean) : []);
+  const map = {};
+  for (const level of DSH_LEVELS) {
+    // dsh names its levels in pi-ai's words; a catalogue can spell the same
+    // effort differently (`none` for off, and `ultra` beyond max). Keep the
+    // value in the model's own words so the gateway receives what it listed,
+    // with the exact spelling winning when a model declares both.
+    const choices = level === "off" ? ["none"] : level === "max" ? ["max", "ultra"] : [level];
+    const effort = choices.find((value) => set.has(value));
+    if (effort) map[level] = effort;
+  }
+  const levels = DSH_LEVELS.filter((level) => map[level]);
+  if (!levels.length || (levels.length === 1 && levels[0] === "off")) return null;
+  return { levels, map };
+}
+
+/** A dsh level a model takes: the one asked for when supported, else its highest. */
+function levelFor(model, requested) {
+  const levels = dshLevels(model?.efforts);
+  if (!levels) return "";
+  if (requested && levels.levels.includes(requested)) return requested;
+  return levels.levels[levels.levels.length - 1];
+}
+
+/**
+ * The output limit dsh is told for a model. dsh reserves maxTokens, with
+ * DSH_HEADROOM of slack, out of contextWindow before deciding when to compact
+ * (the threshold is the smaller of 80% of the window and window - maxTokens -
+ * headroom). A vendor limit near the window leaves no budget at all, so it is
+ * held to what leaves dsh half the window, or a quarter where that is more.
+ */
+function dshMaxTokens(model) {
+  const context = Number(model?.context) || 0;
+  const output = Number(model?.output) || 0;
+  if (context <= 0) return output;
+  const room = Math.max(Math.floor(context / 4), Math.floor(context / 2) - DSH_HEADROOM);
+  return output > 0 ? Math.min(output, Math.max(1, room)) : 0;
+}
+
+/**
+ * The lane provider block, as `llm-pi-ai` reads a custom provider. Every
+ * model declares its context window, output limit, input modalities and
+ * thinking levels — without them dsh treats every model as a 128K text-only
+ * one that takes no effort, which is how vision uploads and reasoning fail.
+ */
+function providerBlock(models, entryIndent, gateway, agentKey) {
   const pad = " ".repeat(entryIndent);
   const inner = " ".repeat(entryIndent + 2);
   const item = " ".repeat(entryIndent + 4);
   const field = " ".repeat(entryIndent + 6);
+  const deep = " ".repeat(entryIndent + 8);
   const lines = [
-    `${pad}${PROVIDER_ID}:`,
+    `${pad}${PROVIDER_ID}: ${MARK}`,
     `${inner}displayName: Lane`,
+    // dsh resolves apiKeyEnv from its own store, which the Desktop app reads.
+    `${inner}apiKeyEnv: ${KEY_REF}`,
     `${inner}api: openai-completions`,
     `${inner}baseURL: ${gateway}/v1`,
+    `${inner}streamIdleTimeoutMs: ${DSH_IDLE_WAIT}`,
     `${inner}headers:`,
     // The gateway reads this to attribute the request: the harness's own
-    // client sends no User-Agent of its own, so without a marker every one of
-    // its requests is journaled as a generic OpenAI client's.
+    // client sends no User-Agent of its own.
     `${inner}  X-Lane-Client: dsh`,
     `${inner}  Authorization: Bearer ${agentKey}`,
-    `${inner}apiKey: ${agentKey}`
+    `${inner}models:`
   ];
   if (!models.length) {
-    lines.push(`${inner}models: []`);
+    lines[lines.length - 1] = `${inner}models: []`;
     return lines.join("\n");
   }
-  lines.push(`${inner}models:`);
   for (const model of models) {
     lines.push(`${item}- id: ${yamlScalar(model.id)}`);
     lines.push(`${field}name: ${yamlScalar(model.name || model.id)}`);
-    const efforts = Array.isArray(model.efforts) ? model.efforts.filter(Boolean) : [];
-    if (efforts.length) {
-      lines.push(`${field}reasoning:`);
-      lines.push(`${field}  efforts:`);
-      for (const effort of efforts) {
-        lines.push(`${field}    - id: ${yamlScalar(effort)}`);
-        lines.push(`${field}      name: ${yamlScalar(EFFORT_NAMES[effort] || effort)}`);
+    const context = Number(model.context) || 0;
+    if (context > 0) lines.push(`${field}contextWindow: ${context}`);
+    const maxTokens = dshMaxTokens(model);
+    if (maxTokens > 0) lines.push(`${field}maxTokens: ${maxTokens}`);
+    if (model.image) lines.push(`${field}input: [text, image]`);
+    const levels = dshLevels(model.efforts);
+    if (levels) {
+      lines.push(`${field}reasoningEfforts:`);
+      for (const [level, effort] of Object.entries(levels.map)) {
+        lines.push(`${deep}${level}: ${yamlScalar(effort)}`);
       }
-      // The default the harness picks when the user names none: the highest
-      // level the model takes, which is what a coding agent is expected to
-      // reach for and never exceeds the declaration.
-      lines.push(`${field}  defaultEffort: ${yamlScalar(efforts[efforts.length - 1])}`);
     }
   }
   return lines.join("\n");
 }
 
-/** The default-model entry, pointed at Lane and at an effort the model takes. */
-function defaultModelBlock(entryIndent, modelId, effort) {
-  const inner = " ".repeat(entryIndent + 2);
-  return [
-    `- id: ${DEFAULT_MODEL_ENTRY}`,
+/** The default-model entry, pointed at Lane and at a level the model takes. */
+function defaultModelBlock(modelId, level) {
+  const lines = [
+    `- id: ${DEFAULT_MODEL_ENTRY} ${MARK}`,
     `  name: "@deepseek-ai/dsh-agent-default-model"`,
     `  config:`,
-    `${inner}provider: ${PROVIDER_ID}`,
-    `${inner}model: ${yamlScalar(modelId)}`,
-    `${inner}reasoningEffort: ${yamlScalar(effort)}`
-  ].join("\n");
+    `    provider: ${PROVIDER_ID}`,
+    `    model: ${yamlScalar(modelId)}`
+  ];
+  if (level) lines.push(`    reasoningEffort: ${yamlScalar(level)}`);
+  return lines.join("\n");
 }
 
-/**
- * The effort to set for the default model: the one the user already asked
- * for when the model supports it, else the model's own default. A default
- * that names an effort the model cannot take is exactly the failure this
- * repairs, so it is never preserved blindly.
- */
-function effortFor(model, requested) {
-  const efforts = Array.isArray(model?.efforts) ? model.efforts.filter(Boolean) : [];
-  if (!efforts.length) return "";
-  if (requested && efforts.includes(requested)) return requested;
-  return efforts[efforts.length - 1];
+function requestedFrom(lines, range) {
+  let model = "";
+  let effort = "";
+  if (!range) return { model, effort };
+  for (let i = range.start; i < range.end; i += 1) {
+    const m = /^\s*model:\s*["']?([^"'\s#]+)["']?/.exec(lines[i]);
+    if (m) model = m[1];
+    const e = /^\s*reasoningEffort:\s*["']?([^"'\s#]+)["']?/.exec(lines[i]);
+    if (e) effort = e[1];
+  }
+  return { model, effort };
 }
 
-/**
- * Points DeepSeek Harness at Lane in the file the harness actually loads.
- *
- * Returns { changed, models, configPath, defaultModel } and records the
- * wiring, so a disconnect removes exactly Lane's provider.
- */
-export async function connectDsh({ env = process.env, gateway = gatewayBase(), providerModels } = {}) {
-  const file = dshPatchPath(env);
-  const state = await readState(env);
-
-  let models = [];
-  if (typeof providerModels === "function") {
-    models = await providerModels().catch(() => []);
-    if (!Array.isArray(models)) models = [];
-  }
-
-  let text = "";
-  try {
-    text = await fs.readFile(file, "utf8");
-  } catch (error) {
-    if (error?.code !== "ENOENT") throw error;
-  }
-  const hadFile = text !== "";
-  const lines = hadFile ? text.split(/\r?\n/) : [];
-
-  // The default the file asks for now, so a supported choice is kept.
-  let requestedModel = "";
-  let requestedEffort = "";
-  // The user's own default-model entry is kept for disconnect to restore:
-  // connect rewrites its three config lines, and without a snapshot the
-  // user's own choice was gone for good. Only the FIRST snapshot is kept —
-  // an entry already naming Lane carries Lane's own lines, not the user's
-  // (the vscode.js lesson).
-  let previousDefaultModel = state.dsh?.previousDefaultModel || null;
-  const priorDefault = locateEntry(lines, DEFAULT_MODEL_ENTRY);
-  if (priorDefault && !previousDefaultModel) {
-    const slice = lines.slice(priorDefault.start, priorDefault.end);
-    if (!slice.some((line) => new RegExp(`^\\s*provider:\\s*["']?${PROVIDER_ID}`).test(line))) {
-      previousDefaultModel = slice;
-    }
-  }
-  const defaultRange = locateEntry(lines, DEFAULT_MODEL_ENTRY);
-  if (defaultRange) {
-    for (let i = defaultRange.start; i < defaultRange.end; i += 1) {
-      const m = /^\s*model:\s*["']?([^"'\s#]+)["']?/.exec(lines[i]);
-      if (m) requestedModel = m[1];
-      const e = /^\s*reasoningEffort:\s*["']?([^"'\s#]+)["']?/.exec(lines[i]);
-      if (e) requestedEffort = e[1];
-    }
-  }
-
-  // Which model the default names: Lane's catalogue decides what it can take.
-  const target = models.find((model) => model.id === requestedModel)
-    || models.find((model) => model.id === "deepseek-v4.1-flash")
-    || models[0]
-    || null;
-  const effort = target ? effortFor(target, requestedEffort) : "";
-
+/** Rewrites the lane provider in one patch file's text, leaving everything else. */
+function writeProvider(text, gateway, models, agentKey, insertDefault = null) {
+  const lines = text ? text.split(/\r?\n/) : [];
   const piRange = locateEntry(lines, PI_AI_ENTRY);
   const providers = locateProviders(lines, piRange);
   const entryIndent = providers?.entryIndent ?? 6;
-  const block = providerBlock(models, entryIndent, gateway, await ensureAgentKey("dsh", env));
-
+  const block = providerBlock(models, entryIndent, gateway, agentKey);
   let next;
-  if (!hadFile) {
-    // A profile with no patch layer yet: the array is Lane's own, with the
-    // default-model entry only when a model was chosen.
-    const parts = ["- id: llm-pi-ai", '  name: "@deepseek-ai/dsh-llm-pi-ai"', "  config:", "    providers:", block];
-    if (target && effort) parts.push("", defaultModelBlock(2, target.id, effort));
-    next = parts.join("\n");
+  if (!text.trim()) {
+    next = ["- id: llm-pi-ai", '  name: "@deepseek-ai/dsh-llm-pi-ai"', "  config:", "    providers:", block];
+    if (insertDefault) next.push("", defaultModelBlock(insertDefault.id, insertDefault.level));
+    next = next.join("\n");
   } else if (!piRange) {
-    // The patch layer exists but never touched llm-pi-ai: append the entry.
     const body = text.replace(/\s*$/, "");
     next = `${body}\n\n- id: llm-pi-ai\n  name: "@deepseek-ai/dsh-llm-pi-ai"\n  config:\n    providers:\n${block}\n`;
+    if (insertDefault) next = `${next.replace(/\s*$/, "")}\n\n${defaultModelBlock(insertDefault.id, insertDefault.level)}\n`;
   } else if (!providers) {
-    // The llm-pi-ai entry exists without a providers key.
-    const insertAt = piRange.configStart >= 0 ? piRange.end : piRange.end;
     const child = " ".repeat(piRange.childIndent || 4);
-    const out = [
-      ...lines.slice(0, insertAt),
+    next = [
+      ...lines.slice(0, piRange.end),
       `${child}providers:`,
       block,
-      ...lines.slice(insertAt)
-    ];
-    next = out.join("\n");
+      ...lines.slice(piRange.end)
+    ].join("\n");
+    if (insertDefault) next = `${next.replace(/\s*$/, "")}\n\n${defaultModelBlock(insertDefault.id, insertDefault.level)}\n`;
   } else if (providers.entry) {
     const [start, end] = providers.entry;
     next = [...lines.slice(0, start), block, ...lines.slice(end)].join("\n");
@@ -333,57 +376,203 @@ export async function connectDsh({ env = process.env, gateway = gatewayBase(), p
     next = [...lines.slice(0, providers.end), block, ...lines.slice(providers.end)].join("\n");
   }
 
-  // The default model has to name an effort the model declares; a file that
-  // already routes through Lane is repaired in place.
-  if (target && effort) {
+  // The default model must name a level the model declares; repair it in
+  // place while keeping the entry's name line and anything else the user
+  // added to it.
+  if (insertDefault) {
     const again = next.split(/\r?\n/);
     const range = locateEntry(again, DEFAULT_MODEL_ENTRY);
+    const fields = [
+      `    provider: ${PROVIDER_ID}`,
+      `    model: ${yamlScalar(insertDefault.id)}`,
+      ...(insertDefault.level ? [`    reasoningEffort: ${yamlScalar(insertDefault.level)}`] : [])
+    ];
     if (range) {
-      const fixed = defaultModelBlock(2, target.id, effort);
-      // Replace only the three config lines, keeping the entry's name line
-      // and anything else the user added to it.
-      let providerAt = -1;
+      let start = -1;
       for (let i = range.start; i < range.end; i += 1) {
-        if (/^\s*provider:/.test(again[i])) { providerAt = i; break; }
+        if (/^\s*(provider|model|reasoningEffort):/.test(again[i])) { start = i; break; }
       }
-      if (providerAt >= 0) {
-        const replaced = [
-          ...again.slice(0, providerAt),
-          `    provider: ${PROVIDER_ID}`,
-          `    model: ${yamlScalar(target.id)}`,
-          `    reasoningEffort: ${yamlScalar(effort)}`,
-          // Drop the old model/effort lines that followed the provider line.
-          ...again.slice(providerAt + 1).filter((line, k) => {
-            const at = providerAt + 1 + k;
-            if (at >= range.end) return true;
-            return !/^\s*(model|reasoningEffort):/.test(line);
-          })
-        ];
-        next = replaced.join("\n");
+      if (start >= 0) {
+        let end = start;
+        while (end < range.end && /^\s*(provider|model|reasoningEffort):/.test(again[end])) end += 1;
+        next = [...again.slice(0, start), ...fields, ...again.slice(end)].join("\n");
       } else {
-        const insertAt = range.configStart >= 0 ? range.configStart + 1 : range.end;
-        next = [
-          ...again.slice(0, insertAt),
-          `    provider: ${PROVIDER_ID}`,
-          `    model: ${yamlScalar(target.id)}`,
-          `    reasoningEffort: ${yamlScalar(effort)}`,
-          ...again.slice(insertAt)
-        ].join("\n");
+        const at = range.configStart >= 0 ? range.configStart + 1 : range.end;
+        next = [...again.slice(0, at), ...fields, ...again.slice(at)].join("\n");
       }
-      void fixed;
+    } else {
+      next = `${next.replace(/\s*$/, "")}\n\n${defaultModelBlock(insertDefault.id, insertDefault.level)}\n`;
+    }
+  }
+  return `${next.replace(/\s*$/, "")}\n`;
+}
+
+/** Removes Lane's provider from one patch file's text. */
+function eraseProvider(text, restoreDefault) {
+  const lines = text.split(/\r?\n/);
+  const providers = locateProviders(lines, locateEntry(lines, PI_AI_ENTRY));
+  if (!providers?.entry) return text;
+  const [start, end] = providers.entry;
+  let kept = [...lines.slice(0, start), ...lines.slice(end)];
+  const current = locateEntry(kept, DEFAULT_MODEL_ENTRY);
+  if (current) {
+    if (Array.isArray(restoreDefault) && restoreDefault.length) {
+      kept = [...kept.slice(0, current.start), ...restoreDefault, ...kept.slice(current.end)];
+    } else {
+      const namesLane = kept.slice(current.start, current.end)
+        .some((line) => /^\s*provider:\s*["']?lane/.test(line));
+      if (namesLane) kept = [...kept.slice(0, current.start), ...kept.slice(current.end)];
+    }
+  }
+  return `${kept.join("\n").replace(/\s*$/, "")}\n`;
+}
+
+// ---- dsh's key store --------------------------------------------------------
+
+/**
+ * Puts the gateway key where every dsh reads it: the CLI's `.env` and, crucially,
+ * the Desktop app's `.credentials.yaml` store. A key of the user's under the
+ * same name is stashed for disconnect to put back, as is one the gateway
+ * would refuse on a fresh connect. A store in a layout other than version 1
+ * is left to the user and dsh.
+ */
+async function putKey(home, key, state) {
+  const envFile = path.join(home, ".env");
+  const envText = await readText(envFile);
+  const envLine = `${KEY_REF}=${key}`;
+  const envRe = new RegExp(`^${KEY_REF}=.*$`, "m");
+  const nextEnv = envRe.test(envText)
+    ? envText.replace(envRe, envLine)
+    : `${envText.replace(/\s*$/, "")}\n${envLine}\n`;
+  if (nextEnv.trim() !== envText.trim()) await writeTextAtomic(envFile, nextEnv);
+
+  const creds = path.join(home, ".credentials.yaml");
+  const text = await readText(creds);
+  if (text.trim() && !/^version:\s*1\s*$/m.test(text)) return;
+  const re = new RegExp(`^(\\s*)${KEY_REF}:\\s*(.+?)\\s*$`, "m");
+  const hit = re.exec(text);
+  if (hit && hit[2] !== key) {
+    const was = hit[2];
+    if (!/^[0-9a-f]{64}$/i.test(was) && was !== key) {
+      const saved = state.dsh?.previousKey;
+      if (!saved || saved === key) state.dsh = { ...state.dsh, previousKey: was };
+    }
+  }
+  let next;
+  if (hit) {
+    next = text.replace(re, `${hit[1]}${KEY_REF}: ${key}`);
+  } else if (!text.trim()) {
+    next = `version: 1\nrefs:\n  ${KEY_REF}: ${key}\n`;
+  } else if (/^refs:\s*$/m.test(text)) {
+    next = text.replace(/^(refs:\s*)$/m, `$1\n  ${KEY_REF}: ${key}`);
+  } else {
+    next = `${text.replace(/\s*$/, "")}\nrefs:\n  ${KEY_REF}: ${key}\n`;
+  }
+  if (next !== text) await writeTextAtomic(creds, next);
+}
+
+/** Takes Lane's key back out of both stores, restoring a stashed user key. */
+async function dropKey(home, state) {
+  const envFile = path.join(home, ".env");
+  const envText = await readText(envFile);
+  const keptEnv = envText.split(/\r?\n/).filter((line) => !new RegExp(`^${KEY_REF}=`).test(line)).join("\n");
+  if (keptEnv.trim() !== envText.trim()) await writeTextAtomic(envFile, keptEnv);
+
+  const creds = path.join(home, ".credentials.yaml");
+  const text = await readText(creds);
+  if (!text.trim()) return;
+  const restore = state.dsh?.previousKey;
+  const re = new RegExp(`^(\\s*)${KEY_REF}:\\s*(.+?)\\s*$`, "m");
+  const hit = re.exec(text);
+  if (!hit) return;
+  const next = restore
+    ? text.replace(re, `${hit[1]}${KEY_REF}: ${restore}`)
+    : text.split(/\r?\n/).filter((line) => !new RegExp(`^\\s*${KEY_REF}:`).test(line)).join("\n");
+  // A store that held only Lane's key leaves no file: the harness makes one
+  // when it next needs it, and an empty store of ours is not the user's.
+  const others = next.replace(/^\s*version:\s*1\s*$/m, "").replace(/^\s*refs:\s*$/m, "");
+  if (!restore && !/^\s*[\w.-]+:/m.test(others)) {
+    await fs.rm(creds, { force: true });
+  } else {
+    await writeTextAtomic(creds, next);
+  }
+}
+
+/**
+ * Points DeepSeek Harness at Lane in every profile the harness reads.
+ *
+ * Returns { connected, gateway, models, configPath, defaultModel, ... } and
+ * records the wiring so a disconnect removes exactly Lane's provider.
+ */
+export async function connectDsh({ env = process.env, gateway = gatewayBase(), providerModels } = {}) {
+  const home = dshHome(env);
+  const state = await readState(env);
+  const key = await ensureAgentKey("dsh", env);
+
+  let models = [];
+  if (typeof providerModels === "function") {
+    models = await providerModels().catch(() => []);
+    if (!Array.isArray(models)) models = [];
+  }
+
+  const profiles = await dshProfiles(env);
+  const primary = dshPatchPath(env);
+  const files = profiles.length ? profiles.map((p) => p.file) : [primary];
+  const wasConnected = Boolean(state.dsh?.connected);
+  const hadFiles = state.dsh?.hadFiles ?? Object.fromEntries(files.map((f) => [f, true]));
+  const previousDefaultModels = { ...(state.dsh?.previousDefaultModels || {}) };
+  if (state.dsh?.previousDefaultModel && !Object.keys(previousDefaultModels).length) {
+    previousDefaultModels[primary] = state.dsh.previousDefaultModel;
+  }
+
+  // Read every file first: the requested model/effort and the user's own
+  // default-model entry are collected before any write (the vscode.js lesson:
+  // a second connect must not snapshot config the first connect wrote).
+  const current = new Map();
+  for (const file of files) {
+    const text = await readText(file);
+    current.set(file, text);
+    if (hadFiles[file] === undefined) hadFiles[file] = Boolean(text.trim());
+    const lines = text ? text.split(/\r?\n/) : [];
+    const range = locateEntry(lines, DEFAULT_MODEL_ENTRY);
+    if (!range) continue;
+    if (!previousDefaultModels[file]) {
+      const slice = lines.slice(range.start, range.end);
+      if (!slice.some((line) => /^\s*provider:\s*["']?lane/.test(line))) {
+        previousDefaultModels[file] = slice;
+      }
     }
   }
 
-  next = `${next.replace(/\s*$/, "")}\n`;
-  await fs.mkdir(path.dirname(file), { recursive: true });
-  if (next !== text) await writeTextAtomic(file, next);
+  const leadFile = files[0];
+  const leadLines = (current.get(leadFile) || "").split(/\r?\n/);
+  const asked = requestedFrom(leadLines, locateEntry(leadLines, DEFAULT_MODEL_ENTRY));
+  const target = models.find((model) => model.id === asked.model)
+    || models.find((model) => model.id === "deepseek-v4.1-flash")
+    || models[0]
+    || null;
+  const level = target ? levelFor(target, asked.effort) : "";
+  const insertDefault = target ? { id: target.id, level } : null;
+
+  for (const file of files) {
+    const next = writeProvider(current.get(file) || "", gateway, models, key, insertDefault);
+    const before = current.get(file) || "";
+    if (next !== before) await writeTextAtomic(file, next);
+  }
+
+  await putKey(home, key, state);
 
   state.dsh = {
     connected: true,
     gateway,
-    configPath: file,
-    hadFile: state.dsh?.hadFile ?? hadFile,
-    ...(previousDefaultModel ? { previousDefaultModel } : {})
+    configPath: primary,
+    files,
+    key,
+    hadFiles,
+    previousDefaultModels,
+    // Only the first connect keeps a user key; a reconnect that replaced a
+    // refused key keeps the stash from the earlier connect.
+    previousKey: state.dsh?.previousKey
   };
   await writeState(state, env);
 
@@ -392,83 +581,115 @@ export async function connectDsh({ env = process.env, gateway = gatewayBase(), p
     connected: true,
     gateway,
     models: models.length,
-    configPath: file,
-    defaultModel: target ? { id: target.id, effort } : null,
+    configPath: primary,
+    files,
+    defaultModel: target ? { id: target.id, effort: level } : null,
+    changed: !wasConnected,
     restartRequired: true
   };
 }
 
-/** Removes Lane's provider from the patch layer. */
-export async function disconnectDsh({ env = process.env } = {}) {
-  const file = dshPatchPath(env);
+/**
+ * Rewrites Lane's provider from the current catalogue without touching the
+ * model or level a session starts on: dsh's Models page rewrites its patch
+ * file in its own style, and a catalogue that moved on leaves the route
+ * listing models dsh no longer offers. Called whenever Lane's model list
+ * changes, so a session does not fail with "no such configured model".
+ */
+export async function syncDshCatalog({ env = process.env, gateway = gatewayBase(), providerModels } = {}) {
   const state = await readState(env);
-  // No wiring record is not a reason to leave a lane provider in place: a
-  // user who wired the harness by hand expects disconnect to remove it, and
-  // the file is the truth about what is there.
-  const saved = state.dsh || { hadFile: true };
-
-  let text = "";
-  try {
-    text = await fs.readFile(file, "utf8");
-  } catch (error) {
-    if (error?.code !== "ENOENT") throw error;
+  const link = state.dsh;
+  if (!link?.connected || !Array.isArray(link.files) || !link.files.length) return { agent: "dsh", changed: false, synced: 0 };
+  let models = [];
+  if (typeof providerModels === "function") {
+    models = await providerModels().catch(() => []);
+    if (!Array.isArray(models)) models = [];
   }
-  if (!text) {
-    delete state.dsh;
-    await writeState(state, env);
-    return { agent: "dsh", connected: false, changed: false };
+  const key = link.key || await ensureAgentKey("dsh", env);
+  let changed = 0;
+  for (const file of link.files) {
+    const text = await readText(file);
+    if (!text.trim()) continue;
+    const lines = text.split(/\r?\n/);
+    const providers = locateProviders(lines, locateEntry(lines, PI_AI_ENTRY));
+    if (!providers?.entry) continue; // the user took Lane out: leave it out
+    const next = writeProvider(text, link.gateway || gateway, models, key);
+    if (next !== text) {
+      await writeTextAtomic(file, next);
+      changed += 1;
+    }
   }
-
-  const lines = text.split(/\r?\n/);
-  const range = locateEntry(lines, PI_AI_ENTRY);
-  const providers = locateProviders(lines, range);
-  if (!providers?.entry) {
-    delete state.dsh;
-    await writeState(state, env);
-    return { agent: "dsh", connected: false, changed: false };
-  }
-
-  const [start, end] = providers.entry;
-  let kept = [...lines.slice(0, start), ...lines.slice(end)];
-  // The default model this connect rewrote is put back: a snapshot restores
-  // the user's own entry; without one, an entry still naming Lane's (now
-  // removed) provider left the harness with a default it cannot route, so
-  // the entry goes and the harness falls back to asking.
-  const restore = Array.isArray(saved.previousDefaultModel) ? saved.previousDefaultModel : null;
-  const current = locateEntry(kept, DEFAULT_MODEL_ENTRY);
-  if (current && restore?.length) {
-    kept = [...kept.slice(0, current.start), ...restore, ...kept.slice(current.end)];
-  } else if (current) {
-    const namesLane = kept.slice(current.start, current.end)
-      .some((line) => new RegExp(`^\\s*provider:\\s*["']?${PROVIDER_ID}`).test(line));
-    if (namesLane) kept = [...kept.slice(0, current.start), ...kept.slice(current.end)];
-  }
-  const next = kept.join("\n");
-  // A patch layer Lane created entirely leaves as no file.
-  if (!saved.hadFile && !next.trim()) {
-    await fs.rm(file, { force: true });
-  } else {
-    await writeTextAtomic(file, `${next.replace(/\s*$/, "")}\n`);
-  }
-  delete state.dsh;
+  // The store may have been removed while dsh was running; put the key back.
+  await putKey(dshHome(env), key, state);
   await writeState(state, env);
-  return { agent: "dsh", connected: false, changed: true, restartRequired: true };
+  return { agent: "dsh", changed: changed > 0, synced: changed };
 }
 
-/** Whether the harness's patch layer currently carries Lane's provider. */
+/** Removes Lane's provider from every patch layer and both key stores. */
+export async function disconnectDsh({ env = process.env } = {}) {
+  const home = dshHome(env);
+  const state = await readState(env);
+  const saved = state.dsh || { hadFiles: {} };
+  const files = Array.isArray(saved.files) && saved.files.length
+    ? saved.files
+    : [dshPatchPath(env)];
+  let changed = false;
+
+  for (const file of files) {
+    const text = await readText(file);
+    if (!text.trim()) continue;
+    const restore = saved.previousDefaultModels?.[file] || saved.previousDefaultModel || null;
+    const next = eraseProvider(text, restore);
+    if (next !== text) {
+      changed = true;
+      if (!saved.hadFiles?.[file] && !next.trim()) {
+        await fs.rm(file, { force: true });
+      } else {
+        await writeTextAtomic(file, next);
+      }
+    }
+  }
+
+  await dropKey(home, state);
+  delete state.dsh;
+  await writeState(state, env);
+  return { agent: "dsh", connected: false, changed, restartRequired: true };
+}
+
+/**
+ * Whether the harness's patch layers currently carry Lane's provider, and
+ * what keeps a session on one of Lane's models from reaching the gateway.
+ */
 export async function dshStatus({ env = process.env } = {}) {
   const file = dshPatchPath(env);
-  let text = "";
-  try {
-    text = await fs.readFile(file, "utf8");
-  } catch {
-    return { connected: false, configPath: file, installed: false };
+  const profiles = await dshProfiles(env);
+  const files = profiles.length ? profiles.map((p) => p.file) : [file];
+  let connected = false;
+  let installed = files.length > 0;
+  const drift = [];
+  const home = dshHome(env);
+  for (const target of files) {
+    const text = await readText(target);
+    if (!text.trim()) continue;
+    installed = true;
+    const lines = text.split(/\r?\n/);
+    const providers = locateProviders(lines, locateEntry(lines, PI_AI_ENTRY));
+    if (!providers?.entry) continue;
+    connected = true;
+    const block = lines.slice(providers.entry[0], providers.entry[1]).join("\n");
+    const stored = await readText(path.join(home, ".credentials.yaml"));
+    if (!stored.includes(`${KEY_REF}:`)) {
+      drift.push("Lane's key is missing from dsh's store; reconnect to write it");
+    }
+    if (!/apiKeyEnv:\s*LANE_GATEWAY_KEY/.test(block)) {
+      drift.push(`${target}: the provider no longer names Lane's credential`);
+    }
   }
-  const lines = text.split(/\r?\n/);
-  const providers = locateProviders(lines, locateEntry(lines, PI_AI_ENTRY));
   return {
-    connected: Boolean(providers?.entry),
+    connected,
     configPath: file,
-    installed: true
+    files,
+    installed,
+    drift: [...new Set(drift)]
   };
 }

@@ -3,7 +3,15 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { connectDsh, disconnectDsh, dshStatus, dshPatchPath } from "../src/agents/dsh.js";
+import {
+  connectDsh,
+  disconnectDsh,
+  dshStatus,
+  dshPatchPath,
+  dshProfiles,
+  syncDshCatalog
+} from "../src/agents/dsh.js";
+import { readAgentKeys } from "../src/agent-keys.js";
 
 /**
  * DeepSeek Harness loads the active profile's Cordis patch layer, not
@@ -69,17 +77,16 @@ test("it writes the profile's patch layer, not the inert settings.yaml", async (
   await assert.rejects(() => fs.access(path.join(env.DSH_HOME, "settings.yaml")), /ENOENT/);
 });
 
-test("each model declares the efforts it takes", async () => {
-  // The failure this module was written after: a model entry with no
-  // reasoning.efforts declares nothing, so the harness refuses every effort
-  // before the request is sent.
+test("each model declares the thinking levels dsh actually reads", async () => {
+  // `llm-pi-ai` reads `reasoningEfforts`, a map from dsh's level to the effort
+  // sent to the gateway — not a `reasoning.efforts` list. A model with no map
+  // offers no level, and dsh refuses every effort before sending a request.
   const { env } = await temp();
   await writePatch(env);
   await connectDsh({ env, gateway: "http://127.0.0.1:3427", providerModels: async () => MODELS });
   const text = await fs.readFile(dshPatchPath(env), "utf8");
-  assert.match(text, /- id: deepseek-v4\.1-flash\n\s+name: DeepSeek-V4\.1-Flash\n\s+reasoning:\n\s+efforts:/);
-  assert.match(text, /- id: low\n\s+name: Low/);
-  assert.match(text, /defaultEffort: max/);
+  assert.match(text, /- id: deepseek-v4\.1-flash\n\s+name: DeepSeek-V4\.1-Flash\n\s+reasoningEfforts:\n\s+low: low\n\s+high: high\n\s+max: max/);
+  assert.doesNotMatch(text, /reasoning:\n\s+efforts:/);
 });
 
 test("the default model's effort is one the model accepts", async () => {
@@ -144,7 +151,7 @@ test("reconnecting refreshes in place", async () => {
     providerModels: async () => [{ id: "hy3", name: "Hy3", efforts: ["low", "high"] }]
   });
   const text = await fs.readFile(dshPatchPath(env), "utf8");
-  assert.equal((text.match(/^ {6}lane:$/gm) || []).length, 1);
+  assert.equal((text.match(/^ {6}lane: # lane$/gm) || []).length, 1);
   assert.doesNotMatch(text, /- id: auto/);
   assert.match(text, /- id: hy3/);
 });
@@ -166,9 +173,10 @@ test("disconnect removes only Lane's provider", async () => {
   const off = await disconnectDsh({ env });
   assert.equal(off.changed, true);
   const text = await fs.readFile(dshPatchPath(env), "utf8");
-  assert.doesNotMatch(text, /^ {6}lane:$/m);
+  assert.doesNotMatch(text, /^ {6}lane: # lane$/m);
   assert.match(text, /- id: ui-theme/);
   assert.match(text, /- id: permission/);
+  await assert.rejects(() => fs.access(path.join(env.DSH_HOME, ".credentials.yaml")), /ENOENT/);
 });
 
 test("status reads the patch layer", async () => {
@@ -185,4 +193,95 @@ test("a model name with YAML punctuation is quoted", async () => {
   await connectDsh({ env, gateway: "http://127.0.0.1:3427", providerModels: async () => [{ id: "x", name: "A: B # C" }] });
   const text = await fs.readFile(dshPatchPath(env), "utf8");
   assert.match(text, /name: "A: B # C"/);
+});
+
+test("models declare their window, output and vision input", async () => {
+  // dsh otherwise takes every model for 128K, 16K out and text-only: vision
+  // uploads fail and its compaction threshold leaves no room to compact.
+  const { env } = await temp();
+  await writePatch(env);
+  await connectDsh({
+    env,
+    gateway: "http://127.0.0.1:3427",
+    providerModels: async () => [
+      { id: "see", name: "See", context: 1000000, output: 128000, image: true, efforts: ["none", "low", "high"] }
+    ]
+  });
+  const text = await fs.readFile(dshPatchPath(env), "utf8");
+  assert.match(text, /- id: see\n\s+name: See\n\s+contextWindow: 1000000\n\s+maxTokens: 128000\n\s+input: \[text, image\]\n\s+reasoningEfforts:\n\s+off: none\n\s+low: low\n\s+high: high/);
+});
+
+test("a vendor output limit near the window leaves room to compact", async () => {
+  const { env } = await temp();
+  await writePatch(env);
+  await connectDsh({
+    env,
+    gateway: "http://127.0.0.1:3427",
+    providerModels: async () => [{ id: "big", name: "Big", context: 100000, output: 100000 }]
+  });
+  const text = await fs.readFile(dshPatchPath(env), "utf8");
+  assert.match(text, /contextWindow: 100000\n\s+maxTokens: 25000/);
+});
+
+test("the key goes into both stores dsh reads, and disconnect restores a user key", async () => {
+  const { env } = await temp();
+  await writePatch(env);
+  const creds = path.join(env.DSH_HOME, ".credentials.yaml");
+  await fs.mkdir(env.DSH_HOME, { recursive: true });
+  await fs.writeFile(creds, "version: 1\nrefs:\n  DEEPSEEK_API_KEY: sk-mine\n  LANE_GATEWAY_KEY: sk-theirs\n");
+  await connectDsh({ env, gateway: "http://127.0.0.1:3427", providerModels: async () => MODELS });
+  const key = (await readAgentKeys(env)).dsh;
+  assert.match(await fs.readFile(creds, "utf8"), new RegExp(`LANE_GATEWAY_KEY: ${key}`));
+  assert.match(await fs.readFile(creds, "utf8"), /DEEPSEEK_API_KEY: sk-mine/);
+  assert.match(await fs.readFile(path.join(env.DSH_HOME, ".env"), "utf8"), new RegExp(`LANE_GATEWAY_KEY=${key}`));
+  const patch = await fs.readFile(dshPatchPath(env), "utf8");
+  assert.match(patch, /apiKeyEnv: LANE_GATEWAY_KEY/);
+  assert.match(patch, /streamIdleTimeoutMs: 600000/);
+
+  await disconnectDsh({ env });
+  const after = await fs.readFile(creds, "utf8");
+  assert.match(after, /LANE_GATEWAY_KEY: sk-theirs/, "the user's key comes back");
+  assert.doesNotMatch(after, new RegExp(key));
+});
+
+test("every existing profile is wired, and a sync repairs drift without moving the start", async () => {
+  const { env } = await temp();
+  const template = "# Your patch layer for this dsh profile.\n[]\n";
+  for (const name of ["desktop", "web", "work"]) {
+    const file = path.join(env.DSH_HOME, "profiles", name, "cordis.patch.yml");
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, template);
+  }
+  assert.deepEqual((await dshProfiles(env)).map((p) => p.name), ["web", "desktop", "work"]);
+  await connectDsh({ env, gateway: "http://127.0.0.1:3427", providerModels: async () => MODELS });
+  for (const name of ["desktop", "web", "work"]) {
+    const text = await fs.readFile(path.join(env.DSH_HOME, "profiles", name, "cordis.patch.yml"), "utf8");
+    assert.match(text, /lane: # lane/, `${name} has Lane's provider`);
+    assert.match(text, /provider: lane/, `${name} starts on Lane`);
+  }
+
+  // A dsh Models-page save rewrites the file in its own style: stale models,
+  // the user's own route beside Lane's, and a start they picked in dsh.
+  const web = path.join(env.DSH_HOME, "profiles", "web", "cordis.patch.yml");
+  let text = await fs.readFile(web, "utf8");
+  text = text.replace("- id: deepseek-v4.1-flash", "- id: gone-model");
+  text = `${text.replace(/\s*$/, "")}\n      mine:\n        displayName: Mine\n        api: openai-completions\n        baseURL: https://mine.example/v1\n        models: [{ id: m1 }]\n`;
+  await fs.writeFile(web, text);
+  await syncDshCatalog({ env, gateway: "http://127.0.0.1:3427", providerModels: async () => MODELS });
+  const after = await fs.readFile(web, "utf8");
+  assert.doesNotMatch(after, /gone-model/);
+  assert.match(after, /deepseek-v4.1-flash/);
+  assert.match(after, /mine:/, "the user's own route stays");
+  assert.match(after, /provider: lane/, "the user's start stays");
+});
+
+test("status reports a key missing from dsh's store", async () => {
+  const { env } = await temp();
+  await writePatch(env);
+  await connectDsh({ env, gateway: "http://127.0.0.1:3427", providerModels: async () => MODELS });
+  assert.deepEqual((await dshStatus({ env })).drift, []);
+  await fs.rm(path.join(env.DSH_HOME, ".credentials.yaml"), { force: true });
+  const status = await dshStatus({ env });
+  assert.equal(status.connected, true);
+  assert.match(status.drift.join(" "), /key is missing/);
 });
