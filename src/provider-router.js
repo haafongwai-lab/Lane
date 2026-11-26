@@ -3,6 +3,7 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { dataDir } from "./config.js";
 import { writeTextAtomic } from "./agents/store.js";
+import { crossProcessLock } from "./accounts.js";
 import { WorkBuddyProvider } from "./workbuddy.js";
 import { TraeProvider } from "./trae.js";
 import { QoderProvider } from "./qoder.js";
@@ -44,6 +45,22 @@ export function providerOfSiteName(site) {
  * whole id is hashed instead, and a collision inside one model's group grows
  * the suffix until it is unique.
  */
+// provider-route.json is a single small document; every mutation is a
+// read-modify-write. A CLI `lane use` and a UI account switch can land in the
+// same tick, and two writers that each read before either wrote left the file
+// naming the older account. The in-process queue orders one gateway's calls;
+// the cross-process lock covers a second Lane writing the same file.
+const routeQueues = new Map();
+
+function serialRoute(work) {
+  const key = this.routeFile;
+  const previous = routeQueues.get(key) || Promise.resolve();
+  const run = () => crossProcessLock(key, work);
+  const next = previous.then(run, run);
+  routeQueues.set(key, next.catch(() => {}));
+  return next;
+}
+
 function uniqueSuffix(modelId, accountId, used) {
   const full = String(accountId || "");
   let taken = used.get(modelId);
@@ -121,13 +138,26 @@ export class ProviderRouter {
   }
 
   async saveRoute(provider, id) {
+    return serialRoute.call(this, () => this.writeRoute(provider, id));
+  }
+
+  // The file write itself, with the caller already holding the route lock.
+  // The mutators below wrap the whole read-decide-write inside one lock so a
+  // concurrent switcher cannot change the route between their decision and
+  // the write. writeRoute re-reads nothing: it writes the caller's decision,
+  // which was made under that same lock.
+  async writeRoute(provider, id) {
     const name = this.providers[provider] ? provider : "workbuddy";
-    this.route = id ? { provider: name, id } : null;
-    if (!this.route) {
+    const next = id ? { provider: name, id } : null;
+    if (!next) {
       await fs.rm(this.routeFile, { force: true }).catch(() => {});
-      return;
+    } else {
+      await writeTextAtomic(this.routeFile, `${JSON.stringify(next)}\n`);
     }
-    await writeTextAtomic(this.routeFile, `${JSON.stringify(this.route)}\n`);
+    // The file is the source of truth; keep the in-memory route in step with
+    // what we just wrote (or removed) so later fallbacks see the same value.
+    this.route = next;
+    return next;
   }
 
   /**
@@ -591,23 +621,27 @@ export class ProviderRouter {
   }
 
   async activate(id) {
-    const account = await this.accountOf(id);
-    if (!account) throw new Error(`unknown account: ${id}`);
-    const provider = this.providerForAccount(account);
-    const activated = await provider.activate(id);
-    await this.saveRoute(account.provider, id);
-    return { ...activated, provider: account.provider };
+    return serialRoute.call(this, async () => {
+      const account = await this.accountOf(id);
+      if (!account) throw new Error(`unknown account: ${id}`);
+      const provider = this.providerForAccount(account);
+      const activated = await provider.activate(id);
+      await this.writeRoute(account.provider, id);
+      return { ...activated, provider: account.provider };
+    });
   }
 
   async setEnabled(id, enabled) {
-    const account = await this.accountOf(id);
-    if (!account) throw new Error(`unknown account: ${id}`);
-    const provider = this.providerForAccount(account);
-    const updated = await provider.setEnabled(id, enabled);
-    if (!enabled && (this.route?.id === id || (await this.activeId()) === id)) {
-      await this.saveRoute(null, "");
-    }
-    return { ...updated, provider: account.provider };
+    return serialRoute.call(this, async () => {
+      const account = await this.accountOf(id);
+      if (!account) throw new Error(`unknown account: ${id}`);
+      const provider = this.providerForAccount(account);
+      const updated = await provider.setEnabled(id, enabled);
+      if (!enabled && (this.route?.id === id || (await this.activeId()) === id)) {
+        await this.writeRoute(null, "");
+      }
+      return { ...updated, provider: account.provider };
+    });
   }
 
   /**
@@ -629,16 +663,18 @@ export class ProviderRouter {
   }
 
   async forget(id) {
-    const account = await this.accountOf(id);
-    if (!account) throw new Error(`unknown account: ${id}`);
-    const provider = this.providerForAccount(account);
-    // Read the route before deleting: after the account is gone activeId()
-    // can no longer return it, so the old post-delete check left
-    // provider-route.json naming a deleted account for the next restart.
-    const wasRoute = (await this.activeId()) === id;
-    const result = await provider.forget(id);
-    if (wasRoute) await this.saveRoute(null, "");
-    return result;
+    return serialRoute.call(this, async () => {
+      const account = await this.accountOf(id);
+      if (!account) throw new Error(`unknown account: ${id}`);
+      const provider = this.providerForAccount(account);
+      // Read the route before deleting: after the account is gone activeId()
+      // can no longer return it, so the old post-delete check left
+      // provider-route.json naming a deleted account for the next restart.
+      const wasRoute = (await this.activeId()) === id;
+      const result = await provider.forget(id);
+      if (wasRoute) await this.writeRoute(null, "");
+      return result;
+    });
   }
 
   async authorize(site) {
@@ -647,10 +683,12 @@ export class ProviderRouter {
   }
 
   async finishSignIn(result, site, auth = null) {
-    const provider = this.providerNamed(providerOfSiteName(site || result?.site));
-    const stored = await provider.finishSignIn(result, site, auth);
-    const current = await this.activeId();
-    if (!current) await this.saveRoute(stored.provider || providerOfSiteName(stored.site), stored.id);
-    return { ...stored, provider: providerOfSiteName(stored.site) };
+    return serialRoute.call(this, async () => {
+      const provider = this.providerNamed(providerOfSiteName(site || result?.site));
+      const stored = await provider.finishSignIn(result, site, auth);
+      const current = await this.activeId();
+      if (!current) await this.writeRoute(stored.provider || providerOfSiteName(stored.site), stored.id);
+      return { ...stored, provider: providerOfSiteName(stored.site) };
+    });
   }
 }

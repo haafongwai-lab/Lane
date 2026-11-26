@@ -24,11 +24,22 @@ test("the sidebar carries a 脱敏 page with the feed and every rule switch", ()
   assert.match(html, /id="view-redact"/);
   assert.match(redactView, /id="redact-feed"/);
   assert.match(redactView, /id="redact-secrets"/);
-  assert.match(redactView, /id="redact-personal"/);
+  assert.doesNotMatch(redactView, /id="redact-personal"/);
+  assert.match(redactView, /id="redact-personal-batch"/);
   assert.equal((redactView.match(/data-redact-rule=/g) || []).length, 10);
   assert.match(redactView, /id="redact-allowlist"/);
   assert.match(redactView, /id="redact-custom"/);
   assert.match(redactView, /id="redact-empty"/);
+  assert.match(redactView, /id="redact-feed-mode"/);
+  assert.doesNotMatch(redactView, /id="redact-pause"|id="redact-clear"/);
+});
+
+test("the personal batch writes the five detail rules instead of an invisible override", () => {
+  assert.match(panel, /\$\("#redact-personal-batch"\)/);
+  assert.match(panel, /const PERSONAL_RULES = \["email", "phone", "idCard", "bankCard", "address"\]/);
+  assert.match(panel, /saveRedact\(\{ redactRules: rules \}\)/);
+  assert.doesNotMatch(app, /redactPersonal/);
+  assert.doesNotMatch(main, /redactPersonal/);
 });
 
 test("the settings page keeps one link row and no rule details of its own", () => {
@@ -45,7 +56,9 @@ test("the feed appends pushed rows instead of rebuilding the whole list", () => 
   assert.doesNotMatch(block, /innerHTML\s*=\s*rows/);
   assert.match(panel, /onRedaction/);
   assert.match(panel, /redactionReveal/);
-  assert.match(panel, /redactionClear/);
+  // The feed is a bounded, masked observation: no pause buffer and no
+  // destructive clear of the gateway's shared ring.
+  assert.doesNotMatch(panel, /redactionClear|pendingRows|setPaused|redact-pause|redact-clear/);
   // Reveal is explicitly a local action; leaving the page masks it again.
   assert.match(panel, /redactOnLeave/);
   assert.match(panel, /feed-preview\.revealed/);
@@ -55,10 +68,12 @@ test("the feed appends pushed rows instead of rebuilding the whole list", () => 
 });
 
 test("main and preload expose the masked feed, the reveal and the push channel", () => {
-  for (const channel of ["lane:redaction-feed", "lane:redaction-reveal", "lane:redaction-clear"]) {
+  for (const channel of ["lane:redaction-feed", "lane:redaction-reveal"]) {
     assert.match(main, new RegExp(`"${channel}"`));
     assert.match(preload, new RegExp(`"${channel}"`));
   }
+  assert.doesNotMatch(main, /lane:redaction-clear/);
+  assert.doesNotMatch(preload, /lane:redaction-clear/);
   assert.match(main, /window\.webContents\.send\("lane:redaction"/);
   assert.match(main, /redactionFeed\.subscribe/);
   // A follower cannot reveal: the value lives in the owner's vault.

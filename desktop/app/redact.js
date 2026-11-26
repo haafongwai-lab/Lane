@@ -25,11 +25,15 @@ const RULE_LABELS = {
   secret: "密钥"
 };
 
+// These five used to have a separate "邮箱与手机号" master switch in the page
+// header. It overrode them without changing their checkboxes, so a checked box
+// could be silently ineffective. Batching them here keeps the control beside
+// the state it actually changes.
+const PERSONAL_RULES = ["email", "phone", "idCard", "bankCard", "address"];
+
 let rows = [];
 let total = 0;
 let readOnly = false;
-let paused = false;
-let pendingRows = [];
 let unsubscribe = null;
 let pollTimer = null;
 let settingsPending = false;
@@ -45,9 +49,7 @@ function updateCount() {
   const count = $("#redact-feed-count");
   if (count) count.textContent = `本次 ${total} 处`;
   const mode = $("#redact-feed-mode");
-  if (mode && !paused) mode.textContent = readOnly ? "跟随网关" : "实时";
-  const clear = $("#redact-clear");
-  if (clear) clear.disabled = readOnly;
+  if (mode) mode.textContent = readOnly ? "跟随网关" : "实时";
 }
 
 function rowHtml(row) {
@@ -119,13 +121,9 @@ function applySnapshot(snapshot) {
   rows = Array.isArray(snapshot?.rows) ? snapshot.rows.slice() : [];
   total = Number(snapshot?.total) || rows.length;
   readOnly = snapshot?.readOnly === true;
-  pendingRows = [];
   note(snapshot?.error ? `读取流水失败：${snapshot.error}` : "");
   if (readOnly) note("跟随模式：流水来自正在服务请求的另一个 Lane 进程，只读，且无法显示原文。");
-  // A follower repaints from a poll every second. While paused, keep the rows
-  // we fetched but leave the surface alone, exactly as a pushed row does.
-  if (!paused) renderFeed();
-  else updateCount();
+  renderFeed();
 }
 
 async function loadFeed({ quiet = false } = {}) {
@@ -149,23 +147,6 @@ function startPollingIfFollower() {
   // the snapshot only contains masked rows.
   if (state.snapshot?.ownsGateway !== false) return;
   pollTimer = setInterval(() => loadFeed({ quiet: true }), 1000);
-}
-
-function setPaused(value) {
-  paused = Boolean(value);
-  const button = $("#redact-pause");
-  if (button) button.textContent = paused ? "继续" : "暂停";
-  const mode = $("#redact-feed-mode");
-  if (mode) mode.textContent = paused ? "已暂停" : readOnly ? "跟随网关" : "实时";
-  if (!paused && pendingRows.length) {
-    const next = pendingRows;
-    pendingRows = [];
-    appendRows(next);
-  } else if (!paused) {
-    // A follower's paused snapshots were stored without repainting; resuming
-    // is the point where the latest one becomes visible.
-    renderFeed();
-  }
 }
 
 async function revealRow(button) {
@@ -200,14 +181,26 @@ async function revealRow(button) {
 
 // ---- settings form ---------------------------------------------------------
 
+function personalBoxes() {
+  const boxes = PERSONAL_RULES.map((rule) => $(`#view-redact [data-redact-rule="${rule}"]`));
+  return boxes.some((box) => !box) ? [] : boxes;
+}
+
+function updatePersonalBatch() {
+  const button = $("#redact-personal-batch");
+  if (!button) return;
+  const boxes = personalBoxes();
+  if (!boxes.length) return;
+  button.textContent = boxes.every((box) => box.checked) ? "全不选个人信息类" : "全选个人信息类";
+}
+
 function applySettings(settings) {
   const secrets = $("#redact-secrets");
   if (secrets) secrets.checked = settings?.redactSecrets !== false;
-  const personal = $("#redact-personal");
-  if (personal) personal.checked = settings?.redactPersonal !== false;
   for (const box of $$("#view-redact [data-redact-rule]")) {
     box.checked = settings?.redactRules?.[box.dataset.redactRule] !== false;
   }
+  updatePersonalBatch();
   const allowlist = $("#redact-allowlist");
   if (allowlist && document.activeElement !== allowlist) {
     allowlist.value = (settings?.redactAllowlist || []).join("\n");
@@ -234,7 +227,7 @@ async function saveRedact(patch) {
   settingsPending = true;
   const controls = [
     $("#redact-secrets"),
-    $("#redact-personal"),
+    $("#redact-personal-batch"),
     $("#redact-allowlist"),
     $("#redact-custom"),
     ...$$("#view-redact [data-redact-rule]")
@@ -265,17 +258,11 @@ export function redactOnEnter() {
       if (event.type === "reset") {
         rows = [];
         total = 0;
-        pendingRows = [];
         renderFeed();
         return;
       }
       const incoming = Array.isArray(event.rows) ? event.rows : [];
       if (!incoming.length) return;
-      if (paused) {
-        pendingRows.push(...incoming);
-        updateCount();
-        return;
-      }
       appendRows(incoming);
     }) || null;
   }
@@ -286,7 +273,6 @@ export function redactOnLeave() {
   stopPolling();
   unsubscribe?.();
   unsubscribe = null;
-  if (paused) setPaused(false);
   // A revealed value is a deliberate, temporary look. Leaving the page puts
   // every preview back to its mask; a later visit starts from the snapshot.
   for (const node of $$("#redact-feed .feed-preview.revealed")) {
@@ -304,26 +290,15 @@ $("#redact-feed")?.addEventListener("click", (event) => {
   if (button) revealRow(button);
 });
 
-$("#redact-pause")?.addEventListener("click", () => setPaused(!paused));
-
-$("#redact-clear")?.addEventListener("click", async () => {
-  try {
-    const result = await window.lane.redactionClear();
-    if (!result?.ok) {
-      toast(result?.message || "清空失败", true);
-      return;
-    }
-    rows = [];
-    total = 0;
-    pendingRows = [];
-    renderFeed();
-  } catch (error) {
-    toast(error.message || "清空失败", true);
-  }
-});
-
 $("#redact-secrets")?.addEventListener("change", (event) => saveRedact({ redactSecrets: event.target.checked }));
-$("#redact-personal")?.addEventListener("change", (event) => saveRedact({ redactPersonal: event.target.checked }));
+$("#redact-personal-batch")?.addEventListener("click", () => {
+  const boxes = personalBoxes();
+  if (!boxes.length) return;
+  const turnOn = !boxes.every((box) => box.checked);
+  const rules = {};
+  for (const rule of PERSONAL_RULES) rules[rule] = turnOn;
+  saveRedact({ redactRules: rules });
+});
 for (const box of $$("#view-redact [data-redact-rule]")) {
   box.addEventListener("change", (event) => {
     saveRedact({ redactRules: { [event.target.dataset.redactRule]: event.target.checked } });

@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { dataDir } from "./config.js";
 import { writeJSON } from "./agents/store.js";
+import { crossProcessLock } from "./accounts.js";
 
 /**
  * The 问答 panel's own settings, kept apart from the gateway's `settings.json`.
@@ -14,7 +15,15 @@ import { writeJSON } from "./agents/store.js";
 
 const file = (env) => path.join(dataDir(env), "console.json");
 
+// The desktop client list's default sequence. Row order is a client
+// preference, not gateway behaviour, so it lives in console.json with the
+// rest of the desktop-only prefs. The ids are the `data-agent` values on the
+// five .agent-row elements in desktop/index.html.
+export const AGENT_ORDER = ["codex", "claude-desktop", "zcode", "vscode", "dsh"];
+
 export const DEFAULTS = {
+  // Drag-and-drop order of the 客户端 rows on the AGENT 接入 page.
+  agentOrder: [...AGENT_ORDER],
   mcpEnabled: false,
   // Lane's own read-only tools (usage, balance, plugins, models, MCP, accounts)
   // are on by default: they are the panel's reason to exist, and they send
@@ -42,8 +51,32 @@ function clamp(value, min, max, fallback) {
   return Math.min(Math.max(Math.round(n), min), max);
 }
 
+/**
+ * A saved order is authoritative only for the clients it names, and only once
+ * each: a hand-edited file cannot hide a client or duplicate a row. Clients
+ * missing from the file (a new release, or a truncated save) are appended in
+ * the default order so every client is always present exactly once.
+ */
+export function normalizeAgentOrder(value) {
+  const seen = new Set();
+  const order = [];
+  if (Array.isArray(value)) {
+    for (const id of value) {
+      if (AGENT_ORDER.includes(id) && !seen.has(id)) {
+        seen.add(id);
+        order.push(id);
+      }
+    }
+  }
+  for (const id of AGENT_ORDER) {
+    if (!seen.has(id)) order.push(id);
+  }
+  return order;
+}
+
 export function normalizePrefs(raw = {}) {
   return {
+    agentOrder: normalizeAgentOrder(raw?.agentOrder),
     mcpEnabled: raw?.mcpEnabled === true,
     localTools: raw?.localTools !== false,
     mcpServers: Array.isArray(raw?.mcpServers)
@@ -66,11 +99,28 @@ export async function readConsolePrefs(env = process.env) {
   }
 }
 
-export async function writeConsolePrefs(patch, env = process.env) {
-  const current = await readConsolePrefs(env);
-  const next = normalizePrefs({ ...current, ...(patch && typeof patch === "object" ? patch : {}) });
-  const target = file(env);
-  await fs.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
-  await writeJSON(target, next);
+// IPC patches arrive independently (one per switch the user flips). Each write
+// is a read-merge-write of console.json; without a queue two patches read the
+// same old document and the later one dropped the earlier key. The in-process
+// queue orders one renderer's calls, the lock covers a second Lane.
+const queues = new Map();
+
+function serial(env, work) {
+  const key = file(env);
+  const previous = queues.get(key) || Promise.resolve();
+  const run = () => crossProcessLock(key, work);
+  const next = previous.then(run, run);
+  queues.set(key, next.catch(() => {}));
   return next;
+}
+
+export async function writeConsolePrefs(patch, env = process.env) {
+  return serial(env, async () => {
+    const current = await readConsolePrefs(env);
+    const next = normalizePrefs({ ...current, ...(patch && typeof patch === "object" ? patch : {}) });
+    const target = file(env);
+    await fs.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
+    await writeJSON(target, next);
+    return next;
+  });
 }

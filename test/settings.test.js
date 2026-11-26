@@ -105,14 +105,35 @@ test("request redaction is on by default and survives a port save", async () => 
   try {
     const first = await readSettings(env);
     assert.equal(first.redactSecrets, true, "credentials are redacted unless turned off");
-    assert.equal(first.redactPersonal, true, "email/phone redaction is on by default");
+    assert.equal(first.redactRules.email, true, "email redaction is on by default");
     await writeSettings({ port: 4800 }, env);
     assert.equal((await readSettings(env)).redactSecrets, true, "saving a port does not disable redaction");
-    await writeSetting({ redactSecrets: false, redactPersonal: false }, env);
+    await writeSetting({ redactSecrets: false }, env);
     const off = await readSettings(env);
     assert.equal(off.redactSecrets, false);
-    assert.equal(off.redactPersonal, false);
-    assert.equal(off.port, 4800, "the port survives the privacy switches");
+    assert.equal(off.port, 4800, "the port survives the privacy switch");
+  } finally {
+    await fs.rm(env.LANE_DATA_DIR, { recursive: true, force: true });
+  }
+});
+
+test("a retired redactPersonal flag cannot keep overriding the visible rules", async () => {
+  const env = await envFor();
+  try {
+    await fs.writeFile(
+      path.join(env.LANE_DATA_DIR, "settings.json"),
+      JSON.stringify({ redactPersonal: false, redactRules: { email: true } })
+    );
+    // The old master switch is ignored: the detail checkbox is now the only
+    // source of truth, so a user who never sees that switch is not stuck off.
+    const read = await readSettings(env);
+    assert.equal(read.redactRules.email, true);
+    assert.equal("redactPersonal" in read, false);
+    // And the stale key leaves disk on the next write, so an older build
+    // cannot resurrect the invisible override.
+    await writeSetting({ redactSecrets: false }, env);
+    const stored = JSON.parse(await fs.readFile(path.join(env.LANE_DATA_DIR, "settings.json"), "utf8"));
+    assert.equal("redactPersonal" in stored, false);
   } finally {
     await fs.rm(env.LANE_DATA_DIR, { recursive: true, force: true });
   }

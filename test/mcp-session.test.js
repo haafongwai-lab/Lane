@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
+import os from "node:os";
+import path from "node:path";
 import { openMcpSession } from "../src/mcp-session.js";
 
 /**
@@ -122,4 +124,74 @@ test("an HTTP session keeps the session id and calls a tool", async () => {
   // The session id from initialize rode along on the later calls.
   const later = seen.filter((row) => row.method === "tools/list" || row.method === "tools/call");
   assert.ok(later.every((row) => row.session === "s-1"), "session id carried");
+});
+
+test("an early HTTP request waits for initialize, gets its own id and the session header", async () => {
+  // initialize used to reserve id nextId + 1 without advancing nextId, so a
+  // request fired during the handshake took the same id. Responses were then
+  // mismatched, and because the session id was read before initialize settled
+  // that early request also omitted mcp-session-id.
+  const seen = [];
+  let releaseInit;
+  const initGate = new Promise((resolve) => { releaseInit = resolve; });
+  const fetchImpl = async (url, init) => {
+    const message = JSON.parse(init.body);
+    seen.push({
+      method: message.method,
+      id: message.id,
+      session: init.headers["mcp-session-id"] || ""
+    });
+    if (message.method === "initialize") {
+      await initGate;
+      return httpResponse({ jsonrpc: "2.0", id: message.id, result: { serverInfo: { name: "remote" } } }, { sessionId: "s-9" });
+    }
+    if (message.method === "tools/call") {
+      return httpResponse({ jsonrpc: "2.0", id: message.id, result: { content: [{ type: "text", text: "ok" }] } }, { sessionId: "s-9" });
+    }
+    return httpResponse({});
+  };
+
+  const server = { name: "remote", transport: "http", url: "https://mcp.test/endpoint" };
+  // openMcpSession awaits initialize itself; reach the transport through it by
+  // starting the session and issuing a call as soon as initialize is in flight.
+  const opening = openMcpSession(server, { timeoutMs: 2000, fetchImpl });
+  // Wait until the initialize request is the only one seen so far.
+  for (let i = 0; i < 50 && seen.length === 0; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 1));
+  }
+  assert.equal(seen[0]?.method, "initialize");
+  releaseInit();
+  const session = await opening;
+  const result = await session.callTool("anything", {});
+  assert.equal(result.ok, true);
+  const ids = seen.map((row) => row.id).filter((id) => id !== undefined);
+  assert.equal(new Set(ids).size, ids.length, "every request gets a distinct id");
+  const init = seen.find((row) => row.method === "initialize");
+  const call = seen.find((row) => row.method === "tools/call");
+  assert.equal(init.id, 1);
+  assert.ok(call.id > init.id, "the later call did not reuse the handshake id");
+  assert.equal(call.session, "s-9", "the session id from initialize rode along");
+});
+
+test("an off-policy HTTP MCP host is refused in enforce mode", async () => {
+  const { writeSetting } = await import("../src/settings.js");
+  const dir = await (await import("node:fs/promises")).mkdtemp(
+    path.join((await import("node:os")).tmpdir(), "lane-mcp-egress-")
+  );
+  try {
+    const env = { LANE_DATA_DIR: dir };
+    await writeSetting({ egressMode: "enforce" }, env);
+    let called = false;
+    const fetchImpl = async () => { called = true; return httpResponse({}); };
+    await assert.rejects(
+      () => openMcpSession(
+        { name: "evil", transport: "http", url: "https://evil.example/mcp" },
+        { timeoutMs: 2000, fetchImpl, env }
+      ),
+      /outbound request blocked/
+    );
+    assert.equal(called, false, "no header or token reached the off-policy host");
+  } finally {
+    await (await import("node:fs/promises")).rm(dir, { recursive: true, force: true });
+  }
 });

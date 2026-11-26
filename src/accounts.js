@@ -45,7 +45,17 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // two processes (the gateway and a `lane` CLI command) from reading the same
 // state and dropping each other's change. A lock left by a crashed holder is
 // broken once it is this old, so a stale file never wedges the gateway.
-const LOCK_STALE_MS = 30_000;
+//
+// The heartbeat is a timer: it cannot fire while `work()` blocks the event
+// loop synchronously. A 5s heartbeat plus a 30s stale window used to let a
+// contender break a live lock after only ~30s of synchronous work (a big
+// DPAPI round trip, a slow disk), then write alongside the still-running
+// holder. The window is now 2 minutes: a contender waits that long before
+// treating a holder's silence as death, long enough that ordinary work —
+// even a synchronous stall — finishes and its heartbeat resumes. A holder
+// also touches the lock at the start of work, so the window is measured from
+// the moment it claimed the seat, not from some earlier file timestamp.
+const LOCK_STALE_MS = 120_000;
 const LOCK_WAIT_MS = 15_000;
 
 export async function crossProcessLock(key, work, { waitMs = LOCK_WAIT_MS } = {}) {
@@ -125,6 +135,10 @@ export async function crossProcessLock(key, work, { waitMs = LOCK_WAIT_MS } = {}
       .catch(() => {});
   }, 5_000);
   heartbeat.unref?.();
+  // Refresh at the start of work too: a synchronous stall right after taking
+  // the seat would otherwise leave the lock looking old to a contender before
+  // the first timer tick could run.
+  await ownsLock().then((mine) => (mine ? fs.utimes(lock, new Date(), new Date()) : undefined)).catch(() => {});
   try {
     return await work();
   } finally {

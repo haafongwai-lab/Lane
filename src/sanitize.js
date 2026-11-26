@@ -1,7 +1,7 @@
 // The plugin is vendored under vendor/ and imported by path, so Lane needs
 // neither the npm registry nor an installed copy to prepare a request. The
 // updater can install a newer copy under the data directory; this resolver
-// prefers that copy and keeps vendor/ as the fallback.
+// loads whichever of that copy and vendor/ is newer.
 import { pluginEntryUrl } from "./plugin-store.js";
 
 let internals = null;

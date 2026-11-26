@@ -8,7 +8,8 @@ import { redactionFeed } from "./redaction-feed.js";
 import { connectCodex, disconnectCodex, syncCodexCatalog } from "./agents/codex.js";
 import {
   connectClaudeDesktop,
-  disconnectClaudeDesktop
+  disconnectClaudeDesktop,
+  syncClaudeDesktop
 } from "./agents/claude-desktop.js";
 import { connectZcode, disconnectZcode, syncZcodeCatalog, zcodePaths } from "./agents/zcode.js";
 import { connectVscode, disconnectVscode, syncVscodeCatalog, vscodePaths, vscodeStatus } from "./agents/vscode.js";
@@ -17,13 +18,14 @@ import { installWindowsTask, uninstallWindowsTask, startupDir } from "./windows-
 import { checkinOverview, forgetCheckinAccount, runCheckins, startCheckinScheduler, updateSettings } from "./checkin.js";
 import { applyUpdate, autoUpdate, checkUpdates, listPlugins, rollbackPlugin, stageUpdate } from "./plugin-store.js";
 import { summary as usageSummary, RANGES, billedRates, rangeStart, rangeEnd } from "./usage.js";
-import { recordConsumption, consumptionSeries, requestSeries } from "./credit-ledger.js";
+import { recordConsumption, requestSeries } from "./credit-ledger.js";
 import * as mcpServers from "./mcp-servers.js";
 import * as mcpDeploy from "./mcp-deploy.js";
 import * as skills from "./skills.js";
 import { freeAllowance } from "./free-window.js";
 import { testMcpServer } from "./mcp-test.js";
 import { crossProcessLock } from "./accounts.js";
+import { protectionDegraded } from "./secure-auth.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 
@@ -412,11 +414,6 @@ export function createControlCenter({
 
     revealRedaction: (id) => redactionFeed.reveal(id),
 
-    clearRedaction: () => {
-      redactionFeed.reset();
-      return { ok: true };
-    },
-
     invalidateUsage,
 
     /**
@@ -484,6 +481,7 @@ export function createControlCenter({
       // must clear the files too; only a failed catalogue (null) is skipped.
       if (Array.isArray(models)) {
         await syncCodexCatalog({ env, models }).catch(() => {});
+        await syncClaudeDesktop({ env, gateway }).catch(() => {});
         await syncZcodeCatalog({ env, models }).catch(() => {});
         await syncVscodeCatalog({ env, models }).catch(() => {});
       }
@@ -580,6 +578,7 @@ export function createControlCenter({
           }))
         },
         autostart,
+        credentialProtection: protectionDegraded(),
         signInPending: signInPending.size > 0,
         signInError,
         recent: journal.recent(),
@@ -721,6 +720,7 @@ export function createControlCenter({
         .then((models) => (Array.isArray(models)
           ? Promise.allSettled([
             syncCodexCatalog({ env, models }),
+            syncClaudeDesktop({ env, gateway }),
             syncZcodeCatalog({ env, models }),
             syncVscodeCatalog({ env, models })
           ])
@@ -877,7 +877,7 @@ export function createControlCenter({
       if (journal.shared) throw new Error("只读窗口不能管理 MCP");
       const server = (await mcpServers.readServers(env)).find((s) => s.name === name);
       if (!server) throw Object.assign(new Error("没有这个 MCP 服务"), { status: 404 });
-      return testMcpServer(server);
+      return testMcpServer(server, { env });
     },
 
     async mcpRemove(name) {

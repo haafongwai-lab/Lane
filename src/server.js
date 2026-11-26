@@ -30,12 +30,14 @@ import {
   CONTROL_TOKEN_HEADER,
   HANDSHAKE_PATH,
   ensureControlToken,
+  readControlToken,
   handshakeNonce,
   handshakeProof,
   tokenMatches
 } from "./control-token.js";
 import { GATEWAY_TOKEN as CLAUDE_GATEWAY_TOKEN } from "./agents/claude-desktop.js";
 import { readAgentKeys, dataPlaneAllowed as dataPlaneAllowedCredential } from "./agent-keys.js";
+import { readSettings, dataPlaneLegacyAllowed } from "./settings.js";
 
 const require = createRequire(import.meta.url);
 
@@ -154,7 +156,7 @@ export function createApp({ provider = new FallbackProvider(), control = null, e
       }
 
       if (req.method === "GET" && url.pathname === "/v1/models") {
-        const agent = isClaudeDesktop(req)
+        const agent = isClaudeDesktop(req, await readAgentKeys(env).catch(() => ({})))
           ? "claude"
           : url.searchParams.get("agent") || "openai";
         const models = withAliases(await provider.listModels(), agent);
@@ -437,7 +439,7 @@ export function createApp({ provider = new FallbackProvider(), control = null, e
         const id = randomUUID().replaceAll("-", "");
         const meta = await modelMeta(servingProvider, body.model, served?.accountId);
         const record = control?.journal.start({
-          agent: messagesClientAgent(req),
+          agent: messagesClientAgent(req, await readAgentKeys(env).catch(() => ({}))),
           endpoint: url.pathname,
           requestedModel: requested,
           model: body.model,
@@ -602,15 +604,14 @@ function gatewayCredential(req) {
 /**
  * Which wired agent a data-plane request comes from.
  *
- * Codex is the one client Lane cannot give a credential: its provider table
- * has no header or env-key field Lane can write, so a key for it would have
- * nowhere to live. Its route therefore keeps the previous behaviour, which is
- * a known residual gap rather than an oversight — closing it needs a Codex
- * config field that does not exist yet.
+ * Codex carries its credential in the provider table Lane writes
+ * (`experimental_bearer_token`), which Codex sends as the request's bearer
+ * key. The connector mints that key per install, so a Codex request is
+ * identified and checked like every other wired agent.
  */
-function dataPlaneAgent(req, url) {
+function dataPlaneAgent(req, url, keys) {
   if (url.pathname.startsWith("/backend-api/codex/")) return "codex";
-  if (url.pathname === "/v1/messages") return isClaudeDesktop(req) ? "claude-desktop" : "zcode";
+  if (url.pathname === "/v1/messages") return isClaudeDesktop(req, keys) ? "claude-desktop" : "zcode";
   if (url.pathname === "/v1/responses") return isDsh(req) ? "dsh" : "codex";
   if (isVscode(req)) return "vscode";
   if (isDsh(req)) return "dsh";
@@ -620,21 +621,55 @@ function dataPlaneAgent(req, url) {
 /**
  * Whether a data-plane request may spend the signed-in account's credits.
  *
- * Lane's own panel runs in this process and is exempt (its marker header is
- * not a credential and grants nothing elsewhere). Every other agent that has
- * a key on file must present it; an agent with no key keeps its previous
- * behaviour until its connector can write one.
+ * Lane's own panel runs in this process, but the marker header it sends is
+ * public: on its own it must not grant the data plane. The panel proves it is
+ * really Lane by presenting the control token as well — a random secret in an
+ * owner-only file in the data directory, which no other local process can
+ * read. Every other agent that has a key on file must present its own key.
+ *
+ * A generic OpenAI-shaped client ("openai") has no connector that can mint a
+ * key for it, but it is exactly the shape any local process can produce. Once
+ * this install has minted keys for its real agents, an unkeyed generic request
+ * is refused rather than left open forever: a machine with no keys at all
+ * keeps its previous behaviour so a fresh install can bootstrap. The clients
+ * that do have keys are not always identifiable by User-Agent — Claude's
+ * model-catalogue refresh, for instance, sends no Claude UA at all — so a
+ * generic-shaped request presenting any key Lane minted counts as that agent.
  */
 async function dataPlaneAllowed(req, url, env) {
-  if (isLaneConsole(req)) return true;
-  const agent = dataPlaneAgent(req, url);
+  if (isLaneConsole(req)) {
+    const token = await readControlToken(env).catch(() => null);
+    return Boolean(token) && tokenMatches(String(req.headers[CONTROL_TOKEN_HEADER] || ""), token);
+  }
   const keys = await readAgentKeys(env).catch(() => ({}));
-  if (!keys[agent]) return true;
-  return dataPlaneAllowedCredential(gatewayCredential(req), { [agent]: keys[agent] });
+  const agent = dataPlaneAgent(req, url, keys);
+  if (keys[agent]) {
+    return dataPlaneAllowedCredential(gatewayCredential(req), { [agent]: keys[agent] });
+  }
+  // An agent that has no key of its own keeps its previous behaviour while the
+  // compatibility window is open, except the generic route: once any real agent
+  // has been keyed, an unkeyed generic client is a stranger. A known key still
+  // identifies a wired agent even when the request carries no agent tell.
+  if (agent === "openai" && Object.keys(keys).length) {
+    return dataPlaneAllowedCredential(gatewayCredential(req), keys);
+  }
+  // With no key for this agent the only thing that can admit the request is a
+  // still-valid legacy window. UA / marker headers are public and prove nothing;
+  // what closes the gap is a key the connectors wrote into the client's own
+  // config. A Codex connected before the bearer field existed still has no
+  // key on file, so it keeps working until it is connected again.
+  const settings = await readSettings(env);
+  return dataPlaneLegacyAllowed(settings);
 }
 
-function isClaudeDesktop(req) {
-  if (gatewayCredential(req) === CLAUDE_GATEWAY_TOKEN) return true;
+function isClaudeDesktop(req, keys) {
+  const credential = gatewayCredential(req);
+  if (credential === CLAUDE_GATEWAY_TOKEN) return true;
+  // Once a connector has minted a per-install key the public token above is
+  // refused on the data plane, so it can no longer identify Claude either.
+  // The key Lane wrote into Claude's gateway profile is just as durable and
+  // cannot be presented by ZCode, whose key is different.
+  if (credential && keys && credential === keys["claude-desktop"]) return true;
   const ua = String(req.headers["user-agent"] || "");
   if (/^claude-code\//i.test(ua)) return true;
   if (String(req.headers["x-service-name"] || "").toLowerCase() === "claude-code") return true;
@@ -645,8 +680,8 @@ function isClaudeDesktop(req) {
 // Anthropic protocol). The journal's source column owes each request to its
 // own client, and the Claude Desktop UA is the one reliable tell - the
 // Anthropic Messages wire otherwise looks the same from both.
-export function messagesClientAgent(req) {
-  if (isClaudeDesktop(req)) return "claude-desktop";
+export function messagesClientAgent(req, keys) {
+  if (isClaudeDesktop(req, keys)) return "claude-desktop";
   if (isDsh(req)) return "dsh";
   return "zcode";
 }

@@ -1,5 +1,7 @@
 import { spawn } from "node:child_process";
 import path from "node:path";
+import { createEgressGuard } from "./egress.js";
+import { readSettings } from "./settings.js";
 
 /**
  * A live MCP session, kept open for a conversation.
@@ -166,7 +168,14 @@ function openStdio(server, { timeoutMs, spawnImpl }) {
   };
 }
 
-function openHttp(server, { timeoutMs, fetchImpl }) {
+async function openHttp(server, { timeoutMs, fetchImpl, env }) {
+  // Remote MCP endpoints must pass the same outbound policy as plugin traffic.
+  // Wrap the caller's fetch with the egress guard so every hop — including a
+  // manual redirect — is checked; in enforce mode an off-policy host is
+  // refused before any header (or token) reaches it. redirect:"manual" stays
+  // in place because the guard follows redirects itself, hop by hop.
+  const settings = await readSettings(env).catch(() => ({ egressMode: "monitor" }));
+  const guardedFetch = createEgressGuard({ mode: settings.egressMode, realFetch: fetchImpl });
   let sessionId = "";
   let nextId = 0;
   let closed = false;
@@ -197,15 +206,29 @@ function openHttp(server, { timeoutMs, fetchImpl }) {
     throw new Error(`无法解析 MCP 响应（前 160 字）：${text.trim().slice(0, 160) || "(空)"}`);
   };
 
+  // Initialize must complete before any other request: it allocates the first
+  // id and sets the session id other calls need. An early tools/call arriving
+  // while the handshake is in flight used to take id 1 as well (initialize
+  // reserved it as nextId + 1 without incrementing), and left the mcp-session
+  // header off — responses were mismatched and the server saw no session.
+  // A promise chain serializes every HTTP operation, and each takes its id
+  // atomically at the moment it is sent.
+  let queue = Promise.resolve();
+  const serialize = (work) => {
+    const run = () => (closed ? Promise.reject(new Error("MCP 会话已关闭")) : work());
+    const next = queue.then(run, run);
+    queue = next.catch(() => {});
+    return next;
+  };
+
   const call = async (message) => {
-    if (closed) throw new Error("MCP 会话已关闭");
     const controller = new AbortController();
     inflight.add(controller);
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     const headers = { ...baseHeaders };
     if (sessionId) headers["mcp-session-id"] = sessionId;
     try {
-      const response = await fetchImpl(server.url, {
+      const response = await guardedFetch(server.url, {
         method: "POST",
         headers,
         body: JSON.stringify(message),
@@ -219,22 +242,32 @@ function openHttp(server, { timeoutMs, fetchImpl }) {
     }
   };
 
-  const request = async (method, params) => {
+  const request = (method, params) => serialize(async () => {
+    // Allocate the id inside the serialized step: no other request can grab
+    // the same number between choosing it and sending the message.
     nextId += 1;
     const { message } = await call({ jsonrpc: "2.0", id: nextId, method, params });
     if (message?.error) throw new Error(message.error.message || `JSON-RPC 错误 ${message.error.code}`);
     return message?.result;
-  };
+  });
 
-  const initialize = async () => {
-    const { response, message } = await call({
-      jsonrpc: "2.0", id: nextId + 1, method: "initialize", params: { protocolVersion: PROTOCOL_VERSION, capabilities: {}, clientInfo: CLIENT_INFO }
-    });
-    nextId += 1;
-    if (message?.error) throw new Error(`握手被拒绝：${message.error.message || message.error.code}`);
-    sessionId = response.headers?.get?.("mcp-session-id") || "";
-    await call({ jsonrpc: "2.0", method: "notifications/initialized" }).catch(() => {});
-    return message?.result;
+  let initializePromise = null;
+  const initialize = () => {
+    if (!initializePromise) {
+      // The handshake runs through the same queue as every request, so an
+      // early caller waits behind it and sees the session id on its own call.
+      initializePromise = serialize(async () => {
+        nextId += 1;
+        const { response, message } = await call({
+          jsonrpc: "2.0", id: nextId, method: "initialize", params: { protocolVersion: PROTOCOL_VERSION, capabilities: {}, clientInfo: CLIENT_INFO }
+        });
+        if (message?.error) throw new Error(`握手被拒绝：${message.error.message || message.error.code}`);
+        sessionId = response.headers?.get?.("mcp-session-id") || "";
+        await call({ jsonrpc: "2.0", method: "notifications/initialized" }).catch(() => {});
+        return message?.result;
+      });
+    }
+    return initializePromise;
   };
 
   return {
@@ -251,7 +284,7 @@ function openHttp(server, { timeoutMs, fetchImpl }) {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), 3000);
         timer.unref?.();
-        Promise.resolve(fetchImpl(server.url, {
+        Promise.resolve(guardedFetch(server.url, {
           method: "DELETE",
           headers: { "mcp-session-id": sessionId, ...(server.headers || {}) },
           signal: controller.signal
@@ -269,12 +302,12 @@ function openHttp(server, { timeoutMs, fetchImpl }) {
  * typed parts, and the model wants one string back — the text parts joined, an
  * error flagged when `isError` is set.
  */
-export async function openMcpSession(server, { timeoutMs = 20_000, spawnImpl = spawn, fetchImpl = globalThis.fetch } = {}) {
+export async function openMcpSession(server, { timeoutMs = 20_000, spawnImpl = spawn, fetchImpl = globalThis.fetch, env = process.env } = {}) {
   if (!server || (server.transport !== "http" && !server.command)) {
     throw new Error("MCP 服务器配置不完整");
   }
 
-  const transport = server.transport === "http" ? openHttp(server, { timeoutMs, fetchImpl }) : openStdio(server, { timeoutMs, spawnImpl });
+  const transport = server.transport === "http" ? await openHttp(server, { timeoutMs, fetchImpl, env }) : openStdio(server, { timeoutMs, spawnImpl });
 
   try {
     if (server.transport === "http") {

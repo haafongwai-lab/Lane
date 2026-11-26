@@ -19,6 +19,31 @@ and `build.files` excludes this directory from the packaged app.
   fetched from Google's model storage; the per-file hashes and model URLs are
   in `../mediapipe/NOTICE.md`.
 
+## `opencode-workbuddy-auth-0.2.38.tgz`
+
+- Package: `@magpie-community/opencode-workbuddy-auth@0.2.38`
+- Downloaded from: `https://registry.npmjs.org/@magpie-community/opencode-workbuddy-auth/-/opencode-workbuddy-auth-0.2.38.tgz`
+- Size: 102,410 bytes
+- npm integrity:
+  `sha512-Es0VW9/zkgY+C56eHI+JClKTFJr87kLnBh7CN8teA4Z3oH1n1PDcJx9szin0kbBTqOzr5xwjqfV17zsnyRjAGw==`
+- Verified on download: SHA-512 of this file equals the integrity above.
+- License: MIT (upstream `LICENSE` copied to `../workbuddy-auth/LICENSE`)
+- The copy Lane ships: strips the empty `tool_calls: []` WorkBuddy puts on
+  every reasoning delta, which an OpenAI-compatible client reads as the end of
+  the reasoning block.
+
+## `opencode-qoder-auth-0.2.73.tgz`
+
+- Package: `@magpie-community/opencode-qoder-auth@0.2.73`
+- Downloaded from: `https://registry.npmjs.org/@magpie-community/opencode-qoder-auth/-/opencode-qoder-auth-0.2.73.tgz`
+- Size: 88,880 bytes
+- npm integrity:
+  `sha512-m+PIQdnmKtWOB8uglotnDa17Xn7TH19MpikyOTj0o5dssR0S/HJwdWSFjumAMXejABa58+TVEmpryathyXKaSw==`
+- Verified on download: SHA-512 of this file equals the integrity above.
+- License: MIT (`LICENSE-CLIProxyAPI` copied to `../qoder-auth/LICENSE`)
+- The copy Lane ships: the prompt-only fixes of 0.2.72–0.2.73 (`asAgentSDK`,
+  `harnessComma`).
+
 ## `opencode-workbuddy-auth-0.2.37.tgz`
 
 - Package: `@magpie-community/opencode-workbuddy-auth@0.2.37`
@@ -136,5 +161,5 @@ and `build.files` excludes this directory from the packaged app.
 Verify any time with:
 
 ```sh
-node -e "const c=require('crypto'),f=require('fs');for(const p of ['vendor/originals/opencode-trae-auth-0.2.38.tgz','vendor/originals/opencode-qoder-auth-0.2.68.tgz','vendor/originals/opencode-workbuddy-auth-0.2.35.tgz','vendor/originals/opencode-workbuddy-auth-0.2.34.tgz','vendor/originals/opencode-workbuddy-auth-0.2.27.tgz','vendor/originals/opencode-trae-auth-0.2.33.tgz','vendor/originals/opencode-qoder-auth-0.2.65.tgz'])console.log(p,'sha512-'+c.createHash('sha512').update(f.readFileSync(p)).digest('base64'))"
+node -e "const c=require('crypto'),f=require('fs');for(const p of ['vendor/originals/opencode-workbuddy-auth-0.2.38.tgz','vendor/originals/opencode-qoder-auth-0.2.73.tgz','vendor/originals/opencode-trae-auth-0.2.38.tgz','vendor/originals/opencode-qoder-auth-0.2.68.tgz','vendor/originals/opencode-workbuddy-auth-0.2.35.tgz','vendor/originals/opencode-workbuddy-auth-0.2.34.tgz','vendor/originals/opencode-workbuddy-auth-0.2.27.tgz','vendor/originals/opencode-trae-auth-0.2.33.tgz','vendor/originals/opencode-qoder-auth-0.2.65.tgz'])console.log(p,'sha512-'+c.createHash('sha512').update(f.readFileSync(p)).digest('base64'))"
 ```

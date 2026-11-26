@@ -27,9 +27,9 @@ const SANITIZE = read(path.join(ROOT, "src/sanitize.js"));
 const TRAE = read(path.join(ROOT, "src/trae.js"));
 const PKG = JSON.parse(read(path.join(ROOT, "package.json")));
 const LOCK = JSON.parse(read(path.join(ROOT, "package-lock.json")));
-const INTEGRITY = "sha512-z2rue4cQ01AkXHnC6K1DX8F2ygxKJO+Mb6Uiqgjl0Cy8+k3CyI0UyJWo3Wcfy1rhqZVVYhVm7gq+aV5Yeclnmw==";
+const INTEGRITY = "sha512-Es0VW9/zkgY+C56eHI+JClKTFJr87kLnBh7CN8teA4Z3oH1n1PDcJx9szin0kbBTqOzr5xwjqfV17zsnyRjAGw==";
 const TRAE_INTEGRITY = "sha512-Ceo8177Z0KAA+3OaR9t6NWWQ3hHB9wMmiwLJORm8eCJAxep/YcBXEJ4UwyjtsRaf8J6CUhAA0x7KiI+igRTIcQ==";
-const QODER_INTEGRITY = "sha512-g0o64YB6fhyDCcXi4abfXl7sypwwnGJRBhrwUIo0vW5eSVMevh+gcrFUaye+TlCQ9GZn5QgeKdOBwy4aPaLmPw==";
+const QODER_INTEGRITY = "sha512-m+PIQdnmKtWOB8uglotnDa17Xn7TH19MpikyOTj0o5dssR0S/HJwdWSFjumAMXejABa58+TVEmpryathyXKaSw==";
 
 /** Pull one file out of a gzip tarball without a tar dependency. */
 function untarOne(gz, wanted) {
@@ -49,7 +49,7 @@ function untarOne(gz, wanted) {
 
 test("the copy is traceable, and any local change is recorded", () => {
   const copy = fs.readFileSync(path.join(VENDOR, "index.mjs"));
-  const tgz = fs.readFileSync(path.join(ORIGINALS, "opencode-workbuddy-auth-0.2.37.tgz"));
+  const tgz = fs.readFileSync(path.join(ORIGINALS, "opencode-workbuddy-auth-0.2.38.tgz"));
   assert.equal(
     "sha512-" + crypto.createHash("sha512").update(tgz).digest("base64"),
     INTEGRITY,
@@ -106,7 +106,7 @@ test("the Trae copy is traceable, and any local change is recorded", () => {
 
 test("the Qoder copy is traceable, and any local change is recorded", async () => {
   const copy = fs.readFileSync(path.join(QODER_VENDOR, "index.mjs"));
-  const tgz = fs.readFileSync(path.join(ORIGINALS, "opencode-qoder-auth-0.2.71.tgz"));
+  const tgz = fs.readFileSync(path.join(ORIGINALS, "opencode-qoder-auth-0.2.73.tgz"));
   assert.equal(
     "sha512-" + crypto.createHash("sha512").update(tgz).digest("base64"),
     QODER_INTEGRITY,
@@ -116,7 +116,7 @@ test("the Qoder copy is traceable, and any local change is recorded", async () =
   assert.ok(fromTarball, "package/index.mjs is in the Qoder tarball");
   assert.equal(sha256(copy), sha256(fromTarball), "the vendored Qoder copy is byte-identical");
   const notice = read(path.join(QODER_VENDOR, "NOTICE.md"));
-  assert.match(notice, /0\.2\.71/);
+  assert.match(notice, /0\.2\.73/);
   assert.match(notice, /Local modifications/);
   assert.match(notice, /None\./);
 });
@@ -193,6 +193,43 @@ test("the vendored module still exposes what Lane consumes", async () => {
   }
   for (const fn of ["withSystem", "fitted", "normalizeToolChoice", "renamed"]) {
     assert.equal(typeof mod._internal[fn], "function", fn);
+  }
+});
+
+test("the WorkBuddy copy carries modelTiers badges onto live models", async () => {
+  const mod = await import(pathToFileURL(path.join(VENDOR, "index.mjs")).href);
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    assert.match(String(url), /\/v3\/config$/);
+    return new Response(JSON.stringify({ data: {
+      agents: [{ name: "cli", models: ["pro", "priority", "plain"] }],
+      models: [{ id: "pro" }, { id: "priority" }, { id: "plain" }],
+      modelTiers: [
+        {
+          enabled: true, priority: 200, accessMode: "paywall", modelIds: ["pro"],
+          badge: { label: "Pro Only", labelEn: "Pro Only" },
+          hover: { textZh: "模型仅面向 Pro 用户开放。", textEn: "Pro only" }
+        },
+        {
+          enabled: true, priority: 20, modelIds: ["priority"],
+          badge: { label: "订阅优先" },
+          hover: { textZh: "资源紧张，订阅会员享受优先调度。" }
+        }
+      ]
+    } }), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  try {
+    const site = mod._internal.SITES.workbuddy;
+    const list = await mod._internal.liveModels(site, { access: "x", uid: "u1" });
+    assert.deepEqual(list.map((item) => item.tier?.label), ["Pro Only", "订阅优先", undefined]);
+    assert.equal(list[0].tier.accessMode, "paywall");
+    assert.equal(list[0].tier.tipZh, "模型仅面向 Pro 用户开放。");
+    // modelOf is what provider.models() hands to Lane; without this the
+    // badge would stop at liveModels and never reach the catalogue.
+    const handed = mod._internal.modelOf(site, { id: site.id }, list[0]);
+    assert.deepEqual(handed.tier, list[0].tier);
+  } finally {
+    globalThis.fetch = realFetch;
   }
 });
 

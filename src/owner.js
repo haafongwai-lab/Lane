@@ -65,9 +65,34 @@ export async function claimOwnership(env = process.env) {
   await fs.mkdir(root, { recursive: true });
   for (let attempt = 0; attempt < 4; attempt += 1) {
     try {
-      const handle = await fs.open(file, "wx", 0o600);
-      await handle.write(`${process.pid} ${Date.now()}`);
-      await handle.close();
+      // Create the seat only once its full content is ready. Writing the pid
+      // into the wx-created file in a second step left a window in which a
+      // loser read a partial (but parseable) pid — a digit or two — and could
+      // misjudge the winner's live claim as stale and rename it aside while
+      // the winner was still writing. Build the complete buffer first, then
+      // create-then-rename so a reader sees either no seat or a whole one.
+      const stamp = `${process.pid} ${Date.now()}`;
+      const temp = `${file}.${process.pid}.tmp`;
+      await fs.writeFile(temp, stamp, { encoding: "utf8", mode: 0o600 });
+      try {
+        await fs.link(temp, file);
+      } catch (error) {
+        // A hard link is atomic but not universal: exFAT/FAT32, some network
+        // volumes and restricted ACLs refuse it with EPERM/ENOSYS/EOPNOTSUPP.
+        // On those volumes create the seat directly with an exclusive open,
+        // writing the already-complete stamp in one shot so a reader still
+        // sees either no seat or a whole one. EEXIST is the normal "someone
+        // won" race and falls through to the liveness check below.
+        if (!["EPERM", "ENOSYS", "EOPNOTSUPP", "EXDEV"].includes(error?.code)) throw error;
+        const handle = await fs.open(file, "wx", 0o600);
+        try {
+          await handle.writeFile(stamp, "utf8");
+        } finally {
+          await handle.close();
+        }
+      } finally {
+        await fs.rm(temp, { force: true }).catch(() => {});
+      }
       startHeartbeat(file);
       return { claimed: true, owner: 0 };
     } catch (error) {

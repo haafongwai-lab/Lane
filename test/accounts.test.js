@@ -218,6 +218,41 @@ test("a stale lock is broken even when its recycled pid reads as alive", async (
   }
 });
 
+test("a live lock survives a long synchronous stall without being broken", async () => {
+  // The heartbeat is a timer: it cannot fire while work() blocks the event
+  // loop. With a 30s stale window a contender could break a live holder after
+  // a single long synchronous operation and write alongside it. The wider
+  // window keeps such a holder's seat until it finishes and beats again.
+  const { dir } = await tempEnv();
+  const key = path.join(dir, "accounts.json");
+  const lock = `${key}.lock`;
+  try {
+    // Hold the lock in a child that blocks its event loop synchronously well
+    // past the old 30s threshold, while a contender in this process tries.
+    const holder = spawn(process.execPath, ["-e", `
+      const fs = require("fs");
+      const lock = ${JSON.stringify(lock)};
+      fs.writeFileSync(lock, "holder");
+      const until = Date.now() + 31_000;
+      while (Date.now() < until) { /* synchronous stall */ }
+    `]);
+    // Wait until the child has created the lock.
+    for (let i = 0; i < 100; i += 1) {
+      try { await fs.stat(lock); break; } catch { await new Promise((r) => setTimeout(r, 10)); }
+    }
+    const start = Date.now();
+    await assert.rejects(
+      () => crossProcessLock(key, async () => "ran", { waitMs: 200 }),
+      /locked by another Lane/
+    );
+    assert.ok(Date.now() - start < 3000, "the live lock is refused promptly, not broken");
+    assert.ok(await fs.stat(lock), "the holder's seat is left intact");
+    holder.kill();
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("a corrupted accounts.json is kept aside, not silently replaced", async () => {
   const { env, dir } = await tempEnv();
   try {

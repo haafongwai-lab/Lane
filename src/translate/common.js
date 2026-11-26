@@ -34,17 +34,20 @@ export function sseData(event) {
 
 // SSE frames one event per blank line, and consecutive data: lines of the
 // same event concatenate with a newline — a payload wrapped across two
-// data: lines is one JSON document, not two broken ones. Comments ("data"
-// lines excluded, ": ping") and the [DONE] sentinel carry no payload.
+// data: lines is one JSON document, not two broken ones. Comments (": ping"),
+// the [DONE] sentinel and plain-text heartbeats ("data: ping") carry no
+// payload and are ignored.
 //
 // A data: line that is not JSON used to be swallowed here, which turned an
 // upstream failure into a successful-looking answer with nothing in it —
 // every protocol path downstream then assembles an empty message and
 // reports complete. A payload the upstream did send but Lane cannot read
 // is an upstream failure, raised as one (502-shaped, so the callers'
-// existing error paths surface it). The cap bounds what a broken upstream
-// can make Lane buffer for one event.
+// existing error paths surface it). Only the handful of well-known
+// keep-alive words are exempt; anything else unreadable stays fatal. The
+// cap bounds what a broken upstream can make Lane buffer for one event.
 const MAX_SSE_PAYLOAD = 64 * 1024 * 1024;
+const HEARTBEAT = /^(?:ping|pong|keep-?alive|heartbeat|hb)$/i;
 
 export function parseSSEData(text) {
   const events = [];
@@ -53,11 +56,15 @@ export function parseSSEData(text) {
     if (data == null) return;
     const payload = data;
     data = null;
-    if (!payload || payload === "[DONE]") return;
+    const trimmed = payload.trim();
+    if (!trimmed || trimmed === "[DONE]") return;
     let parsed;
     try {
       parsed = JSON.parse(payload);
     } catch {
+      // Upstreams that put their keep-alive in the data field rather than a
+      // comment line still speak SSE: "data: ping" is not a broken answer.
+      if (HEARTBEAT.test(trimmed)) return;
       throw Object.assign(
         new Error(`upstream sent a non-JSON SSE payload: ${payload.slice(0, 120)}`),
         { status: 502 }

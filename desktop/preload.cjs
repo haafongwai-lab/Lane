@@ -36,6 +36,8 @@ contextBridge.exposeInMainWorld("lane", {
   consoleChat: (request) => ipcRenderer.invoke("lane:console-chat", request),
   consoleCancel: (id) => ipcRenderer.invoke("lane:console-cancel", { id }),
   consolePrefs: (patch) => ipcRenderer.invoke("lane:console-prefs", patch === undefined ? {} : { patch }),
+  // AGENT 接入页的客户端拖拽顺序：不传参数读取，传数组写回并取回归一化后的顺序。
+  agentOrder: (order) => ipcRenderer.invoke("lane:agent-order", Array.isArray(order) ? { order } : {}),
   // The chat panel's session store and archive: one payload carrying the op.
   chatStore: (payload) => ipcRenderer.invoke("lane:chat-store", payload),
   chatTitle: (payload) => ipcRenderer.invoke("lane:chat-title", payload),
@@ -61,7 +63,6 @@ contextBridge.exposeInMainWorld("lane", {
   // only), and the push channel that appends rows as they happen.
   redactionFeed: () => ipcRenderer.invoke("lane:redaction-feed"),
   redactionReveal: (id) => ipcRenderer.invoke("lane:redaction-reveal", { id }),
-  redactionClear: () => ipcRenderer.invoke("lane:redaction-clear"),
   onRedaction: (callback) => {
     const listener = (_event, value) => callback(value);
     ipcRenderer.on("lane:redaction", listener);

@@ -23,7 +23,9 @@ const CONTROL = fs.readFileSync(path.join(ROOT, "src/control-center.js"), "utf8"
 
 function rows() {
   const list = HTML.slice(HTML.indexOf('<div class="agent-list">'), HTML.indexOf("</section>", HTML.indexOf('<div class="agent-list">')));
-  return list.split('<div class="agent-row">').slice(1).map((chunk) => chunk.split("</div>\n          </div>")[0]);
+  // Rows carry data-agent/draggable attributes now; split on the class
+  // prefix so the extra attributes do not make the five rows disappear.
+  return list.split('<div class="agent-row"').slice(1).map((chunk) => chunk.split("</div>\n          </div>")[0]);
 }
 
 test("the agent page is a list, one row per client", () => {

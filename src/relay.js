@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { cooldowns, isQuotaFailure, markCooldown } from "./failover.js";
-import { json, errorJSON } from "./errors.js";
+import { json, errorJSON, publicMessage } from "./errors.js";
 import { SSEDecoder } from "./translate/stream.js";
 import { parseSSEData } from "./translate/common.js";
 import { ERROR_KIND, withKind, kindOf } from "./error-kind.js";
@@ -230,12 +230,12 @@ export async function proxyChat(res, provider, body, options = {}) {
         status: "error",
         error: text || `upstream returned ${upstream?.status || "no response"}`
       });
-      json(res, upstream?.status || 502, {
-        error: {
-          message: text || `upstream returned ${upstream?.status || "no response"}`,
-          type: "upstream_error"
-        }
-      });
+      // The protocol path scrubs local roots out of upstream error text via
+      // errorJSON()/publicMessage(); this route wrote the raw body straight
+      // back, leaking the data directory or the user's home to the client.
+      errorJSON(res, upstream?.status || 502,
+        text || `upstream returned ${upstream?.status || "no response"}`,
+        "upstream_error");
       return;
     }
     await relayChat(res, upstream, body, {
@@ -259,8 +259,10 @@ export async function proxyChat(res, provider, body, options = {}) {
     // which nothing catches any more. The client gets the failure as a
     // terminal SSE error event instead, and the gateway stays up.
     if (res.headersSent && !res.writableEnded) {
+      // Same scrubber as the JSON head above and the protocol path: a late
+      // stream failure must not put local paths on the wire either.
       res.write(`data: ${JSON.stringify({
-        error: { message: error?.message || "upstream stream failed", type: "upstream_error" }
+        error: { message: publicMessage(error?.message || "upstream stream failed"), type: "upstream_error" }
       })}\n\n`);
       res.write("data: [DONE]\n\n");
       res.end();

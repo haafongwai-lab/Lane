@@ -121,6 +121,22 @@ test("a data line that is not JSON is a 502, never silence", async () => {
   });
 });
 
+test("a plain data: ping heartbeat is ignored between real events", async () => {
+  // Some upstreams put their keep-alive in the data field rather than a
+  // comment line. It is not a broken answer and must not raise a 502.
+  const upstream = new Response([
+    'data: {"choices":[{"index":0,"delta":{"content":"hi"}}]}\n\n',
+    "data: ping\n\n",
+    "data: keep-alive\n\n",
+    'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n',
+    "data: [DONE]\n\n"
+  ].join(""), { headers: { "content-type": "text/event-stream" } });
+  const events = await collect(upstream);
+  assert.equal(events.length, 2);
+  assert.equal(events[0].choices[0].delta.content, "hi");
+  assert.equal(events[1].choices[0].finish_reason, "stop");
+});
+
 test("isSSE tells a body that carries events from one that does not", () => {
   assert.equal(isSSE('data: {"a":1}\n\n'), true);
   assert.equal(isSSE('{\n  "data": 1\n}'), false);
@@ -142,4 +158,35 @@ test("one stream rule answers the same for every protocol", () => {
   for (const body of [{ stream: false }, { stream: 0 }, { stream: "false" }, {}, null]) {
     assert.equal(isStreamRequest(body), false, JSON.stringify(body));
   }
+});
+
+test("a chat upstream error is scrubbed through the same publicMessage path", async () => {
+  // The OpenAI chat route used to write raw upstream error text, leaking the
+  // data directory / home path to the client. The protocol route scrubs it.
+  const { proxyChat } = await import("../src/relay.js");
+  const { dataDir } = await import("../src/config.js");
+  const leak = `${dataDir()}/secret-key.pem`;
+  const calls = [];
+  const res = {
+    headersSent: false,
+    writableEnded: false,
+    writeHead(status, headers) { calls.push({ status, headers }); },
+    end(body) { calls.push({ body }); this.writableEnded = true; },
+    on() {}
+  };
+  const provider = {
+    async chat() {
+      // A plain-text refusal body: the failover loop drains it verbatim and
+      // proxyChat used to forward that raw text, including the local path.
+      return new Response(leak, {
+        status: 429,
+        headers: { "content-type": "text/plain" }
+      });
+    }
+  };
+  await proxyChat(res, provider, { model: "auto", messages: [{ role: "user", content: "hi" }] }, {});
+  const written = calls.find((call) => call.body);
+  assert.equal(calls[0].status, 429);
+  assert.ok(!written.body.includes(dataDir()), "the raw data directory is not on the wire");
+  assert.match(written.body, /<lane-data>|<home>/, "the path is replaced by a public marker");
 });

@@ -107,6 +107,83 @@ test("disconnect removes only Lane's group and restores the previous default", a
   assert.equal((await vscodeStatus({ env })).connected, false);
 });
 
+test("connect patches chat.defaultModel in place, keeping the user's JSONC comments", async (t) => {
+  const env = await tempEnv(t);
+  const paths = vscodePaths(env);
+  await fs.mkdir(path.dirname(paths.settings), { recursive: true });
+  const original = [
+    "{",
+    "  // my editor preferences — keep this comment",
+    '  "editor.fontSize": 14, /* and this one */',
+    '  "chat.defaultModel": "gpt-5",',
+    '  "workbench.colorTheme": "Default Dark+"',
+    "}"
+  ].join("\n");
+  await fs.writeFile(paths.settings, original, "utf8");
+
+  await connectVscode({
+    env,
+    gateway: "http://127.0.0.1:3426",
+    providerModels: async () => [{ id: "flash" }]
+  });
+  const text = await fs.readFile(paths.settings, "utf8");
+  assert.match(text, /\/\/ my editor preferences — keep this comment/);
+  assert.match(text, /\/\* and this one \*\//);
+  assert.match(text, /"workbench\.colorTheme": "Default Dark\+"/);
+  assert.match(text, /"chat\.defaultModel": "lane\/flash"/);
+  // The rest of the document is byte-identical: only the value span changed.
+  assert.equal(
+    text.replace('"chat.defaultModel": "lane/flash"', '"chat.defaultModel": "gpt-5"'),
+    original
+  );
+
+  await disconnectVscode({ env });
+  const restored = await fs.readFile(paths.settings, "utf8");
+  assert.match(restored, /\/\/ my editor preferences — keep this comment/);
+  assert.match(restored, /"chat\.defaultModel": "gpt-5"/);
+});
+
+test("sync updates the default in place without touching string values that look like trailing commas", async (t) => {
+  const env = await tempEnv(t);
+  const paths = vscodePaths(env);
+  await fs.mkdir(path.dirname(paths.settings), { recursive: true });
+  const original = [
+    "{",
+    '  "editor.wordSeparators": "a,}b,]c", // a literal ,} and ,] inside a string',
+    '  "chat.defaultModel": "lane/old",',
+    '  "terminal.integrated.env.windows": { "K": "v,}" },',
+    "}"
+  ].join("\n");
+  await fs.writeFile(paths.settings, original, "utf8");
+  await connectVscode({ env, gateway: "http://127.0.0.1:3426", providerModels: async () => [{ id: "old" }] });
+  await syncVscodeCatalog({ env, models: [{ id: "new" }] });
+
+  const text = await fs.readFile(paths.settings, "utf8");
+  assert.match(text, /"chat\.defaultModel": "lane\/new"/);
+  assert.ok(text.includes('"editor.wordSeparators": "a,}b,]c"'), "string value is not rewritten");
+  assert.ok(text.includes('"K": "v,}"'), "nested string value is not rewritten");
+  assert.match(text, /\/\/ a literal/);
+});
+
+test("trailing commas are stripped outside strings without changing string values", async (t) => {
+  const env = await tempEnv(t);
+  const paths = vscodePaths(env);
+  await fs.mkdir(path.dirname(paths.settings), { recursive: true });
+  // The catalogue is parsed and rewritten on every connect. A blind
+  // trailing-comma regex used to turn "a,}b" into "a}b" inside this string.
+  await fs.writeFile(paths.models, [
+    "[",
+    "  // keep other groups",
+    '  { "name": "Mine", "vendor": "ollama", "note": "a,}b and c,]d" },',
+    "]",
+    ""
+  ].join("\n"), "utf8");
+
+  await connectVscode({ env, gateway: "http://127.0.0.1:3426", providerModels: async () => [{ id: "m" }] });
+  const groups = await readJson(paths.models);
+  assert.equal(groups.find((group) => group.name === "Mine").note, "a,}b and c,]d");
+});
+
 test("an invalid settings file is refused without being overwritten", async (t) => {
   const env = await tempEnv(t);
   const paths = vscodePaths(env);

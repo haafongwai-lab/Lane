@@ -13,6 +13,7 @@ import { loadExtensions } from "./app/extensions.js";
 import { initCamera, cameraOnLeave } from "./app/camera-panel.js";
 import { setEgressSelection, renderEgress } from "./app/settings.js";
 import { redactOnEnter, redactOnLeave } from "./app/redact.js";
+import { loadAgentOrder } from "./app/agent-order.js";
 
 export function go(view) {
   // Leaving the camera page must not leave the camera light on: the stream and
@@ -461,6 +462,9 @@ window.lane.onSignIn(async ({ error } = {}) => {
   await refresh({ quiet: true });
 });
 
+// Restore the user's client order before the first poll paints the page. The
+// poll itself never reorders rows, so the saved sequence stays in place.
+loadAgentOrder();
 refresh();
 setInterval(() => {
   // The usage page already has its own numbers and a range control; polling

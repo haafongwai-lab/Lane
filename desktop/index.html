@@ -260,7 +260,7 @@
 
       <section class="view" id="view-agents">
         <div class="heading-row">
-          <div><div class="eyebrow">AGENT 接入</div><h1>连接你的常用客户端</h1><p class="sub">只修改 Lane 自己的配置项，随时可以恢复。</p></div>
+          <div><div class="eyebrow">AGENT 接入</div><h1>连接你的常用客户端</h1><p class="sub">只修改 Lane 自己的配置项，随时可以恢复。按住行首的拖拽点可调整顺序，下次打开仍按你排的顺序显示。</p></div>
           <button class="ghost" id="refresh-agents">↻ 检查状态</button>
         </div>
 
@@ -269,8 +269,11 @@
             <span>客户端</span><span>接入方式</span><span>网关</span><span>配置文件</span><span></span>
           </div>
 
-          <div class="agent-row">
-            <div class="agent-mark-cell codex"><img src="assets/codex-official.svg" alt=""></div>
+          <div class="agent-row" data-agent="codex" draggable="true">
+            <div class="agent-mark-cell codex">
+              <span class="agent-grip" role="button" tabindex="0" aria-label="拖拽调整 Codex 的顺序" data-tip="拖拽排序 · 也可聚焦后按 ↑ / ↓"><svg viewBox="0 0 8 12" aria-hidden="true"><circle cx="2" cy="2" r="1"/><circle cx="6" cy="2" r="1"/><circle cx="2" cy="6" r="1"/><circle cx="6" cy="6" r="1"/><circle cx="2" cy="10" r="1"/><circle cx="6" cy="10" r="1"/></svg></span>
+              <img src="assets/codex-official.svg" alt="">
+            </div>
             <div class="agent-ident">
               <div class="agent-line"><h3>Codex</h3><span class="connection-state" id="codex-connect-state">未接入</span></div>
               <p class="agent-proto">OpenAI Responses</p>
@@ -283,8 +286,11 @@
             </div>
           </div>
 
-          <div class="agent-row">
-            <div class="agent-mark-cell claude"><img src="assets/claude-official.svg" alt=""></div>
+          <div class="agent-row" data-agent="claude-desktop" draggable="true">
+            <div class="agent-mark-cell claude">
+              <span class="agent-grip" role="button" tabindex="0" aria-label="拖拽调整 Claude Desktop 的顺序" data-tip="拖拽排序 · 也可聚焦后按 ↑ / ↓"><svg viewBox="0 0 8 12" aria-hidden="true"><circle cx="2" cy="2" r="1"/><circle cx="6" cy="2" r="1"/><circle cx="2" cy="6" r="1"/><circle cx="6" cy="6" r="1"/><circle cx="2" cy="10" r="1"/><circle cx="6" cy="10" r="1"/></svg></span>
+              <img src="assets/claude-official.svg" alt="">
+            </div>
             <div class="agent-ident">
               <div class="agent-line"><h3>Claude Desktop</h3><span class="connection-state" id="claude-connect-state">未接入</span></div>
               <p class="agent-proto">Anthropic Messages</p>
@@ -297,8 +303,11 @@
             </div>
           </div>
 
-          <div class="agent-row">
-            <div class="agent-mark-cell zcode"><img src="assets/zcode-official-256.png" alt=""></div>
+          <div class="agent-row" data-agent="zcode" draggable="true">
+            <div class="agent-mark-cell zcode">
+              <span class="agent-grip" role="button" tabindex="0" aria-label="拖拽调整 ZCode 的顺序" data-tip="拖拽排序 · 也可聚焦后按 ↑ / ↓"><svg viewBox="0 0 8 12" aria-hidden="true"><circle cx="2" cy="2" r="1"/><circle cx="6" cy="2" r="1"/><circle cx="2" cy="6" r="1"/><circle cx="6" cy="6" r="1"/><circle cx="2" cy="10" r="1"/><circle cx="6" cy="10" r="1"/></svg></span>
+              <img src="assets/zcode-official-256.png" alt="">
+            </div>
             <div class="agent-ident">
               <div class="agent-line"><h3>ZCode</h3><span class="connection-state" id="zcode-connect-state">未接入</span></div>
               <p class="agent-proto">Anthropic Messages</p>
@@ -311,8 +320,11 @@
             </div>
           </div>
 
-          <div class="agent-row">
-            <div class="agent-mark-cell vscode"><img src="assets/vscode-official.svg" alt=""></div>
+          <div class="agent-row" data-agent="vscode" draggable="true">
+            <div class="agent-mark-cell vscode">
+              <span class="agent-grip" role="button" tabindex="0" aria-label="拖拽调整 VS Code 的顺序" data-tip="拖拽排序 · 也可聚焦后按 ↑ / ↓"><svg viewBox="0 0 8 12" aria-hidden="true"><circle cx="2" cy="2" r="1"/><circle cx="6" cy="2" r="1"/><circle cx="2" cy="6" r="1"/><circle cx="6" cy="6" r="1"/><circle cx="2" cy="10" r="1"/><circle cx="6" cy="10" r="1"/></svg></span>
+              <img src="assets/vscode-official.svg" alt="">
+            </div>
             <div class="agent-ident">
               <div class="agent-line"><h3>VS Code</h3><span class="connection-state" id="vscode-connect-state">未接入</span></div>
               <p class="agent-proto">VS Code Chat · OpenAI Chat Completions</p>
@@ -325,8 +337,11 @@
             </div>
           </div>
 
-          <div class="agent-row">
-            <div class="agent-mark-cell dsh"><img src="assets/dsh-official-256.png" alt=""></div>
+          <div class="agent-row" data-agent="dsh" draggable="true">
+            <div class="agent-mark-cell dsh">
+              <span class="agent-grip" role="button" tabindex="0" aria-label="拖拽调整 DeepSeek Harness 的顺序" data-tip="拖拽排序 · 也可聚焦后按 ↑ / ↓"><svg viewBox="0 0 8 12" aria-hidden="true"><circle cx="2" cy="2" r="1"/><circle cx="6" cy="2" r="1"/><circle cx="2" cy="6" r="1"/><circle cx="6" cy="6" r="1"/><circle cx="2" cy="10" r="1"/><circle cx="6" cy="10" r="1"/></svg></span>
+              <img src="assets/dsh-official-256.png" alt="">
+            </div>
             <div class="agent-ident">
               <div class="agent-line"><h3>DeepSeek Harness</h3><span class="connection-state" id="dsh-connect-state">未接入</span></div>
               <p class="agent-proto">OpenAI Chat Completions</p>
@@ -687,8 +702,6 @@
           <div class="heading-actions redact-actions">
             <label class="switch small" data-tip="关闭后，密钥类内容原样发往上游"><input type="checkbox" id="redact-secrets"><span></span></label>
             <span class="soft-label">请求脱敏</span>
-            <label class="switch small" data-tip="邮箱、手机号、身份证、银行卡与地址"><input type="checkbox" id="redact-personal"><span></span></label>
-            <span class="soft-label">邮箱与手机号</span>
           </div>
         </div>
 
@@ -697,8 +710,6 @@
             <div class="feed-title"><span class="overline">实时流水</span><span class="sheet-hint" id="redact-feed-count">本次 0 处</span></div>
             <div class="feed-actions">
               <span class="soft-label" id="redact-feed-mode">实时</span>
-              <button type="button" class="ghost" id="redact-pause">暂停</button>
-              <button type="button" class="ghost" id="redact-clear">清空</button>
             </div>
           </div>
           <div class="feed-list" id="redact-feed">
@@ -709,7 +720,7 @@
 
         <article class="panel settings-sheet redact-rules-panel">
           <section class="sheet-group">
-            <div class="sheet-head"><span class="overline">细项规则</span><span class="sheet-hint">按类别开关，也可加白名单/自定义词</span></div>
+            <div class="sheet-head"><span class="overline">细项规则</span><span class="sheet-hint">按类别开关，也可加白名单/自定义词</span><button type="button" class="text-button" id="redact-personal-batch" data-tip="一键开关邮箱、手机号、身份证、银行卡与地址">全不选个人信息类</button></div>
             <div class="rule-grid">
               <label><input type="checkbox" data-redact-rule="apiKey"> API Key</label>
               <label><input type="checkbox" data-redact-rule="password"> 密码 / 密钥</label>

@@ -2,7 +2,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { dataDir } from "./config.js";
-import { restrictToOwner } from "./agents/store.js";
+import { writeTextAtomic } from "./agents/store.js";
+import { crossProcessLock } from "./accounts.js";
 
 /**
  * The control plane's local credential.
@@ -35,35 +36,53 @@ export function controlTokenPath(env = process.env) {
   return path.join(dataDir(env), TOKEN_FILE);
 }
 
+// One creation per data directory. The old code opened with `wx`, wrote, then
+// re-read and unlinked on a bad shape: under concurrency a contender could
+// unlink another's freshly written valid token (two different tokens escaped),
+// and Windows' EPERM on the `wx` race was rethrown (most callers got a 403).
+// A per-file queue covers this process; crossProcessLock covers a second Lane.
+// Inside the lock "exists and valid" is returned unchanged — a valid token is
+// never deleted — and a missing or malformed file is replaced atomically.
+const creating = new Map();
+
+async function readToken(file) {
+  try {
+    return (await fs.readFile(file, "utf8")).trim();
+  } catch {
+    return "";
+  }
+}
+
 /** The current token, creating the file if no previous run left one. */
 export async function ensureControlToken(env = process.env) {
   const file = controlTokenPath(env);
-  await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 }).catch(() => {});
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    let existing = "";
-    try {
-      existing = (await fs.readFile(file, "utf8")).trim();
-    } catch {}
-    if (TOKEN_SHAPE.test(existing)) return existing;
-    try {
-      const handle = await fs.open(file, "wx", 0o600);
-      await handle.write(randomBytes(TOKEN_BYTES).toString("hex"), null, "utf8");
-      await handle.close();
-      await restrictToOwner(file).catch(() => {});
-      const created = (await fs.readFile(file, "utf8")).trim();
-      if (TOKEN_SHAPE.test(created)) return created;
-      // The write did not land whole; the next pass replaces the file.
-    } catch (error) {
-      // Another process created it first; read theirs on the next pass. A
-      // different failure (permissions, disk) is not ours to paper over.
-      if (error?.code !== "EEXIST") throw error;
-    }
-    // The file exists but does not hold a valid token, so it is ours to
-    // replace. When several contenders race here, one unlinks and wins the
-    // create; the rest read the winner's token on their next pass.
-    await fs.rm(file, { force: true }).catch(() => {});
+  // Fast path: a healthy token is the common case and never takes the lock.
+  const existing = await readToken(file);
+  if (TOKEN_SHAPE.test(existing)) return existing;
+
+  const previous = creating.get(file) || Promise.resolve();
+  const run = async () => {
+    const stored = await readToken(file);
+    if (TOKEN_SHAPE.test(stored)) return stored;
+    await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 }).catch(() => {});
+    return crossProcessLock(file, async () => {
+      // Re-read under the cross-process lock: another process may have minted
+      // one while we waited. An existing valid token is returned untouched.
+      const held = await readToken(file);
+      if (TOKEN_SHAPE.test(held)) return held;
+      const token = randomBytes(TOKEN_BYTES).toString("hex");
+      await writeTextAtomic(file, token);
+      return token;
+    });
+  };
+  const next = previous.then(run, run);
+  const tail = next.catch(() => {});
+  creating.set(file, tail);
+  try {
+    return await next;
+  } finally {
+    if (creating.get(file) === tail) creating.delete(file);
   }
-  throw new Error("control token file exists but cannot be read");
 }
 
 /** Reads the token without creating one; null when none exists yet. */

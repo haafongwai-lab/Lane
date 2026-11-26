@@ -1387,6 +1387,17 @@ test("a malformed request URL is answered with 400, not a crash", async () => {
   }
 });
 
+test("nearestEffort keeps an exactly-supported ultra level", async () => {
+  const { nearestEffort } = await import("../src/aliases.js");
+  // "ultra" used to be rewritten to "max" before the support check, which
+  // filtered ultra out of the levels and fitted the request down to "low".
+  assert.equal(nearestEffort("ultra", ["low", "ultra"]), "ultra");
+  assert.equal(nearestEffort("ultra", ["ultra"]), "ultra");
+  // Without ultra among the levels, the old mapping to max still applies.
+  assert.equal(nearestEffort("ultra", ["low", "high"]), "high");
+  assert.equal(nearestEffort("ultra"), "max");
+});
+
 test("an ultra effort on a model without declared levels is fitted, not failed", async () => {
   const provider = {
     async listModels() {

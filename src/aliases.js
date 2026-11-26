@@ -51,12 +51,16 @@ export function resolveModel(requested, models, agent) {
 // going up, want itself when the model's levels aren't known.
 export function nearestEffort(want, levels) {
   const rank = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
+  // An exactly-supported level wins outright. "ultra" is a real level on
+  // some models; folding it into "max" before this check used to discard
+  // that match and fit it down to "low" when only "low" and "ultra" existed.
+  if (levels?.includes(want)) return want;
   if (want === "ultra") {
     want = "max";
     if (levels) levels = levels.filter((level) => level !== "ultra");
   }
   const at = rank.indexOf(want);
-  if (!levels?.length || at < 0 || levels.includes(want)) return want;
+  if (!levels?.length || at < 0) return want;
   let best = want;
   let dist = rank.length;
   for (const level of levels) {

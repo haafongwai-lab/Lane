@@ -38,11 +38,12 @@ export function anthropicToChat(body) {
     }
     const visible = parts.filter((part) => part.type !== "tool_result");
     if (visible.length) {
-      if (visible.some((part) => part.type === "image")) {
+      if (visible.some((part) => part.type === "image" || part.type === "document")) {
         const content = visible.map((part) => {
           if (part.type === "image") {
             return { type: "image_url", image_url: { url: dataURLOf(part.source) } };
           }
+          if (part.type === "document") return { type: "text", text: documentAsText(part) };
           return { type: "text", text: part.text || "" };
         });
         messages.push({ role: "user", content });
@@ -89,6 +90,24 @@ function toolChoice(choice) {
   return "auto";
 }
 
+// Anthropic sends PDFs and other files as `document` parts with a base64 or
+// URL source. Chat Completions has no document part type, so the closest
+// faithful representation is a text part carrying the data URL / reference:
+// the upstream at least sees the bytes instead of the empty string a plain
+// text part would have produced. An unreadable source gets a named marker
+// rather than silently vanishing.
+function documentAsText(part) {
+  const source = part?.source;
+  if (!source || typeof source !== "object") return "[document]";
+  if (source.type === "base64" && source.data) {
+    const url = dataURLOf(source);
+    return source.media_type ? `[document: ${source.media_type}] ${url}` : url;
+  }
+  if (source.type === "url" && source.url) return `[document] ${source.url}`;
+  if (source.type === "text" && source.data) return String(source.data);
+  return "[unsupported document source]";
+}
+
 // A tool result can carry the screenshot a tool took, not only text; the
 // parts the chat shape can carry are forwarded so an image coming back from
 // a coding agent is not dropped on the way upstream.
@@ -110,6 +129,9 @@ export function chatToAnthropic(payload, model, id) {
   const choice = payload?.choices?.[0];
   const message = choice?.message || {};
   const content = [];
+  if (message.reasoning_content) {
+    content.push({ type: "thinking", thinking: message.reasoning_content });
+  }
   if (message.content) content.push({ type: "text", text: message.content });
   for (const [position, call] of (message.tool_calls || []).entries()) {
     let input = {};
@@ -160,8 +182,11 @@ export function anthropicStreamFromChat(chunkText, state, model) {
     if (!choice) continue;
     const delta = choice.delta || {};
     // The first token the client can actually see, as opposed to the stream
-    // being open: the journal's firstTextMs means the former.
-    if (delta.content || delta.tool_calls?.length) state.firstTextAt ??= Date.now();
+    // being open: the journal's firstTextMs means the former. Reasoning is
+    // visible in a thinking block, so it counts here too.
+    if (delta.content || delta.reasoning_content || delta.tool_calls?.length) {
+      state.firstTextAt ??= Date.now();
+    }
     // `started` cannot answer "did anything arrive": open() sets it before
     // the first byte so a thinking model cannot time the client out, so a
     // stream that never produces content still reads as started. The relay's
@@ -169,12 +194,20 @@ export function anthropicStreamFromChat(chunkText, state, model) {
     if (!state.started) {
       startAnthropic(out, state, model, payload.usage);
     }
-    if (delta.content || delta.tool_calls?.length || choice.finish_reason) {
+    if (delta.content || delta.reasoning_content || delta.tool_calls?.length || choice.finish_reason) {
       state.contentSeen = true;
     }
     // A payload after message_stop would open a new block the protocol has
     // no place for; the stream has said everything it is going to.
     if (state.finished) continue;
+    if (delta.reasoning_content) {
+      openAnthropicThinking(out, state);
+      out.push(sseData({
+        type: "content_block_delta",
+        index: state.block,
+        delta: { type: "thinking_delta", thinking: delta.reasoning_content }
+      }));
+    }
     if (delta.content) {
       openAnthropicText(out, state);
       out.push(sseData({
@@ -244,6 +277,7 @@ export function anthropicMessageFromStream(chunkText, state, model) {
   // Blocks appear in the order they first appeared, text included.
   const open = new Map();
   let text = null;
+  let thinking = null;
   for (const payload of events) {
     if (payload.error) {
       throw upstreamStreamError(payload.error);
@@ -251,9 +285,9 @@ export function anthropicMessageFromStream(chunkText, state, model) {
     const choice = payload.choices?.[0];
     if (!choice) continue;
     // The same "usable" bar the streaming converter applies via
-    // startAnthropic: an answer carries words, tool calls, or a finish
-    // decision. An event with none of those is a ping, not an answer.
-    if (choice.delta?.content || choice.delta?.tool_calls?.length || choice.finish_reason) {
+    // startAnthropic: an answer carries words, reasoning, tool calls, or a
+    // finish decision. An event with none of those is a ping, not an answer.
+    if (choice.delta?.content || choice.delta?.reasoning_content || choice.delta?.tool_calls?.length || choice.finish_reason) {
       state.started = true;
     }
     if (payload.usage) {
@@ -264,6 +298,13 @@ export function anthropicMessageFromStream(chunkText, state, model) {
       state.usage = payload.usage;
     }
     const delta = choice.delta || {};
+    if (delta.reasoning_content) {
+      if (!thinking) {
+        thinking = { type: "thinking", thinking: "" };
+        message.content.push(thinking);
+      }
+      thinking.thinking += delta.reasoning_content;
+    }
     if (delta.content) {
       if (!text) {
         text = { type: "text", text: "" };
@@ -309,8 +350,9 @@ function initAnthropicState(state) {
   state.contentSeen = false;
   state.block = -1;
   state.openType = "";
-  state.toolBlocks = new Map();
-  state.textBlocks = [];
+  state.blocks = [];
+  state.blockMap = new Map();
+  state.nextStart = 0;
 }
 
 function anthropicMessageStart(state, model, usage) {
@@ -354,71 +396,116 @@ function startAnthropic(out, state, model, usage) {
   out.push(anthropicMessageStart(state, model, usage));
 }
 
-function openAnthropicText(out, state) {
-  if (state.openType === "text") return;
+// Blocks are registered the first time a delta names them, in arrival
+// order, and every content_block_start is emitted in strict index order —
+// the order Anthropic clients expect. A tool block whose id/name arrive in
+// separate deltas waits at the head of the line until both are known; any
+// argument deltas that came early are buffered, not lost.
+function registerBlock(state, kind, key = null) {
+  let block = key == null ? null : state.blockMap.get(key);
+  if (block) return block;
   state.block += 1;
-  state.textBlocks.push(state.block);
-  state.openType = "text";
-  out.push(sseData({
-    type: "content_block_start",
-    index: state.block,
-    content_block: { type: "text", text: "" }
-  }));
+  block = { index: state.block, kind, key, ready: kind !== "tool", deltas: [], args: false };
+  if (kind === "tool") {
+    block.id = "";
+    block.name = "";
+    state.blockMap.set(key, block);
+  }
+  state.blocks.push(block);
+  return block;
 }
 
-// An OpenAI-shaped upstream may interleave the deltas of parallel tool
-// calls, while the Anthropic stream addresses deltas by block index. Blocks
-// therefore stay open for the whole stream — a delta arriving for a block
-// that already closed could not be said again — and every block closes in
-// the order it opened once the message finishes.
-function openAnthropicTool(out, state, call) {
-  const index = call.index ?? 0;
-  let block = state.toolBlocks.get(index);
-  if (!block) {
-    state.block += 1;
-    block = {
-      index: state.block,
-      id: call.id || `toolu_${state.id}_${index}`,
-      name: call.function?.name || "tool",
-      args: false
-    };
-    state.toolBlocks.set(index, block);
-    state.openType = "tool";
-    out.push(sseData({
-      type: "content_block_start",
-      index: block.index,
-      content_block: { type: "tool_use", id: block.id, name: block.name, input: {} }
-    }));
+// Emit starts for the longest ready prefix of the block list, so a tool
+// still waiting for its name cannot make a later block start out of order.
+function flushAnthropicStarts(out, state) {
+  while (state.nextStart < state.blocks.length) {
+    const block = state.blocks[state.nextStart];
+    if (!block.ready) break;
+    if (!block.started) {
+      block.started = true;
+      let contentBlock;
+      if (block.kind === "text") contentBlock = { type: "text", text: "" };
+      else if (block.kind === "thinking") contentBlock = { type: "thinking", thinking: "" };
+      else {
+        contentBlock = {
+          type: "tool_use",
+          id: block.id || `toolu_${state.id}_${block.key}`,
+          name: block.name || "tool",
+          input: {}
+        };
+      }
+      out.push(sseData({ type: "content_block_start", index: block.index, content_block: contentBlock }));
+    }
+    if (block.deltas.length) {
+      out.push(...block.deltas);
+      block.deltas = [];
+    }
+    state.nextStart += 1;
   }
+}
+
+function openAnthropicText(out, state) {
+  if (state.openType === "text") return;
+  registerBlock(state, "text");
+  state.openType = "text";
+  flushAnthropicStarts(out, state);
+}
+
+// A reasoning-only upstream still has an answer to show; a "thinking"
+// block keeps it visible to clients that render thought apart from text.
+function openAnthropicThinking(out, state) {
+  if (state.openType === "thinking") return;
+  registerBlock(state, "thinking");
+  state.openType = "thinking";
+  flushAnthropicStarts(out, state);
+}
+
+function openAnthropicTool(out, state, call) {
+  const key = call.index ?? 0;
+  const block = registerBlock(state, "tool", key);
+  if (call.id) block.id = call.id;
+  if (call.function?.name) block.name = call.function.name;
+  if (block.id && block.name) block.ready = true;
   if (call.function?.arguments) {
     block.args = true;
-    out.push(sseData({
+    const delta = sseData({
       type: "content_block_delta",
       index: block.index,
       delta: { type: "input_json_delta", partial_json: call.function.arguments }
-    }));
+    });
+    if (block.started) out.push(delta);
+    else block.deltas.push(delta);
   }
+  state.openType = "tool";
+  flushAnthropicStarts(out, state);
 }
 
 function finishAnthropicBlocks(out, state) {
-  const blocks = [
-    ...state.toolBlocks.values(),
-    ...state.textBlocks.map((index) => ({ index, text: true }))
-  ].sort((a, b) => a.index - b.index);
-  for (const block of blocks) {
-    // A tool the upstream named but never argued gets an empty object, the
-    // same shape a completed call leaves behind.
-    if (!block.text && !block.args) {
-      out.push(sseData({
-        type: "content_block_delta",
-        index: block.index,
-        delta: { type: "input_json_delta", partial_json: "{}" }
-      }));
-    }
+  // No more deltas can arrive: any tool still waiting for an id or name is
+  // announced now with its fallback, so the block can be closed.
+  for (const block of state.blocks) {
+    if (block.kind !== "tool") continue;
+    if (!block.ready) block.ready = true;
+    if (block.args) continue;
+    const emptyArgs = sseData({
+      type: "content_block_delta",
+      index: block.index,
+      delta: { type: "input_json_delta", partial_json: "{}" }
+    });
+    // A block already started has had its buffered deltas flushed; append
+    // the closing "{}" directly. A not-yet-started one queues it for the
+    // ordered start flush below.
+    if (block.started) out.push(emptyArgs);
+    else block.deltas.push(emptyArgs);
+  }
+  flushAnthropicStarts(out, state);
+  for (const block of state.blocks) {
     out.push(sseData({ type: "content_block_stop", index: block.index }));
   }
-  state.toolBlocks.clear();
-  state.textBlocks = [];
+  state.blocks = [];
+  state.blockMap = new Map();
+  state.nextStart = 0;
+  state.block = -1;
   state.openType = "";
 }
 

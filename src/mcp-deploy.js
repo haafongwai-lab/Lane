@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { codexConfigPath } from "./agents/paths.js";
 import { claudePaths } from "./agents/paths.js";
@@ -42,11 +43,21 @@ async function readMaybe(p) {
   }
 }
 
+// A config is a JSON object Lane can add named MCP entries to. Arrays and
+// primitives parse fine but cannot hold `doc.mcpServers` / `doc.mcp.servers`:
+// JSON.stringify would silently drop those named properties (a false
+// "written" report) or the next property read would throw a raw TypeError.
+// Treat them the same as malformed JSON — a documented skip, no write.
+function asDocument(parsed) {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  return parsed;
+}
+
 async function readConfig(p) {
   const text = await readMaybe(p);
   if (text == null) return { doc: {}, existed: false };
   try {
-    return { doc: JSON.parse(text), existed: true };
+    return { doc: asDocument(JSON.parse(text)), existed: true };
   } catch {
     return { doc: null, existed: true };
   }
@@ -197,6 +208,21 @@ async function writeIfChangedJSON(file, doc) {
   return true;
 }
 
+// claudePaths() always includes the "real" installation, even when Claude
+// Desktop has never been installed here. Reporting that set as installed
+// lit the Claude lamp on every machine. A known config file or application
+// directory is the evidence a desktop app actually exists; the MSIX sets
+// carry their own config too, so any of them counts.
+function claudeInstalled(env) {
+  try {
+    for (const set of claudePaths(env).sets) {
+      if (existsSync(set.modeConfig) || existsSync(set.threePConfig)) return true;
+      if (existsSync(path.join(set.local, "Claude"))) return true;
+    }
+  } catch {}
+  return false;
+}
+
 /**
  * The clients Lane can write to, and the one rule that differs between
  * them: Claude Desktop and Codex carry no remote-MCP entry, ZCode does.
@@ -209,7 +235,7 @@ export async function targets(env = process.env) {
     agent: "claude-desktop",
     stdioOnly: true,
     config: claude.length ? claude[0].file : null,
-    installed: claude.length > 0 ? Boolean(claude[0].root) : false
+    installed: claudeInstalled(env)
   });
   out.push({ agent: "codex", stdioOnly: true, config: codexConfigPath(env) });
   out.push({ agent: "zcode", stdioOnly: false, config: zcodeCliConfigPath(env) });

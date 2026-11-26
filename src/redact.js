@@ -26,6 +26,11 @@ import { redactionFeed } from "./redaction-feed.js";
 // observed placeholder, and the vault is shared across requests in a process.
 const PLACEHOLDER_ID = "[0-9a-f]{32}";
 const PLACEHOLDER = new RegExp(`\\{\\{secret:([a-z_]+):(${PLACEHOLDER_ID})\\}\\}`, "g");
+// A value is "already a placeholder" only when the WHOLE value is one or more
+// well-formed markers. A bare `{{secret:` substring is not proof: user text can
+// carry that prefix and the rest of the secret then skips every rule. Unlike
+// PLACEHOLDER this matcher has no `g`, so .test() is stateless.
+const PLACEHOLDER_EXACT = new RegExp(`^(?:${PLACEHOLDER.source})+$`);
 const LOG_MASK = "«redacted»";
 
 /** The public rule vocabulary used by settings.json and the settings page. */
@@ -94,7 +99,63 @@ function validBankCard(value) {
 // around 2 KB, a URL credential at a couple hundred characters), so they
 // cost nothing honest and starve the pathological case.
 
-const PRIVATE_KEY_PATTERN = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g;
+const PEM_BEGIN = "-----BEGIN ";
+const PEM_END = "-----END ";
+const PEM_TAIL = "PRIVATE KEY-----";
+const PEM_LABEL = /^[A-Z0-9 ]*$/;
+
+/**
+ * Replaces PEM private-key blocks in linear time. A lazy cross-line regex
+ * rescanned the whole tail from every BEGIN and gave a long crafted prompt
+ * quadratic work on the chat path; indexing the END markers once keeps every
+ * scan monotone. The label (RSA, EC, OPENSSH, …) must match on both ends, as
+ * the old pattern did, and the block is passed to `mark` whole.
+ */
+function redactPrivateKeys(text, mark) {
+  const endsByLabel = new Map();
+  for (let at = text.indexOf(PEM_END); at !== -1; at = text.indexOf(PEM_END, at + 1)) {
+    const tailAt = text.indexOf(PEM_TAIL, at + PEM_END.length);
+    if (tailAt === -1) continue;
+    const label = text.slice(at + PEM_END.length, tailAt);
+    if (!PEM_LABEL.test(label)) continue;
+    let positions = endsByLabel.get(label);
+    if (!positions) endsByLabel.set(label, positions = []);
+    positions.push(at);
+  }
+  if (!endsByLabel.size) return text;
+  const pointers = new Map();
+  let out = "";
+  let cursor = 0;
+  let search = 0;
+  for (;;) {
+    const begin = text.indexOf(PEM_BEGIN, search);
+    if (begin === -1) break;
+    const afterBegin = begin + PEM_BEGIN.length;
+    const tailAt = text.indexOf(PEM_TAIL, afterBegin);
+    if (tailAt === -1) break;
+    const label = text.slice(afterBegin, tailAt);
+    if (!PEM_LABEL.test(label)) {
+      search = tailAt + PEM_TAIL.length;
+      continue;
+    }
+    const headerEnd = tailAt + PEM_TAIL.length;
+    const endMarker = PEM_END + label + PEM_TAIL;
+    const positions = endsByLabel.get(label) || [];
+    let pointer = pointers.get(label) || 0;
+    while (pointer < positions.length && positions[pointer] < headerEnd) pointer += 1;
+    if (pointer === positions.length) {
+      pointers.set(label, pointer);
+      search = headerEnd;
+      continue;
+    }
+    const matchEnd = positions[pointer] + endMarker.length;
+    pointers.set(label, pointer + 1);
+    out += text.slice(cursor, begin) + mark(text.slice(begin, matchEnd), "private_key");
+    cursor = matchEnd;
+    search = matchEnd;
+  }
+  return out + text.slice(cursor);
+}
 const BEARER = /(\bBearer\s+)([A-Za-z0-9._~+/-]{20,2048}={0,2})/gi;
 // `token` and the session spellings are assignments too — a bare `token=…`
 // was exactly the blind spot; `code`/`auth`/`sig` stay query-only because as
@@ -217,7 +278,7 @@ const NOT_A_SECRET = /^(?:true|false|null|undefined|none)$/i;
 function lineRules(mark, effective) {
   const assignment = (type) => (match) => {
     const value = match[4];
-    if (value.includes("{{secret:") || value === LOG_MASK) return null;
+    if (PLACEHOLDER_EXACT.test(value) || value === LOG_MASK) return null;
     if (NOT_A_SECRET.test(value)) return null;
     return `${match[1]}${match[2]}${match[3]}${mark(value, type)}${match[3]}`;
   };
@@ -234,7 +295,7 @@ function lineRules(mark, effective) {
         // A bearer value keeps its own type: the BEARER rule above already
         // claimed the token, and this rule only covers the other schemes
         // (Basic, Digest, raw credentials) it cannot see.
-        if (/^bearer\s/i.test(match[4]) || match[4].includes("{{secret:")) return null;
+        if (/^bearer\s/i.test(match[4]) || PLACEHOLDER_EXACT.test(match[4])) return null;
         return `${match[1]}${mark(match[4], "password")}${match[3]}`;
       }
     },
@@ -430,11 +491,11 @@ export function redactText(text, { vault = null, personal = true, rules = DEFAUL
   }
 
   // The PEM rule is the one credential that spans lines, so it runs on the
-  // whole text, before the line-local rules cut it into windows. Lazy and
-  // anchored on a literal header, so its cost stays linear.
+  // whole text, before the line-local rules cut it into windows. It indexes
+  // the end markers up front so the scan stays linear even on a prompt full
+  // of unterminated BEGIN lines.
   if (effective.privateKey !== false) {
-    PRIVATE_KEY_PATTERN.lastIndex = 0;
-    out = out.replace(PRIVATE_KEY_PATTERN, (match) => mark(match, "private_key"));
+    out = redactPrivateKeys(out, mark);
   }
 
   // User-supplied literal terms are a separate, explicit rule.
@@ -476,7 +537,7 @@ export function redactBody(body, { vault, personal = true, rules = DEFAULT_RULES
       // A credential-shaped key masks its value whole — an opaque token has
       // no sk-/eyJ- shape the value rules could catch. The user's switches
       // still govern the header spellings; assignments have no off switch.
-      if (typeof value === "string" && !value.includes("{{secret:") && CREDENTIAL_KEY.test(key)) {
+      if (typeof value === "string" && !PLACEHOLDER_EXACT.test(value) && CREDENTIAL_KEY.test(key)) {
         if (/cookie$/i.test(key) && effective.cookie === false) { out[key] = value; continue; }
         if (/authorization$/i.test(key) && effective.authHeader === false) { out[key] = value; continue; }
         out[key] = replacementFor(vault, issued, { source, path: keyPath })(value, "password");

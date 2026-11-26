@@ -1,5 +1,6 @@
 import os from "node:os";
 import { dataDir } from "./config.js";
+import { redactForLog } from "./redact.js";
 
 export function json(res, status, value, headers = {}) {
   const body = JSON.stringify(value);
@@ -15,10 +16,12 @@ export function json(res, status, value, headers = {}) {
 const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /**
- * Strips local filesystem roots from a message before it goes on the wire.
- * Error text reaches loopback clients only, but a message that names the
- * data directory or the user's home tells any caller more than it needs;
- * the wire has no other reason to carry absolute paths.
+ * Strips local filesystem roots and any credentials an upstream echoed back
+ * from a message before it goes on the wire. Error text reaches loopback
+ * clients only, but neither an absolute path nor an Authorization/cookie an
+ * upstream chose to repeat belongs there. Paths are replaced first so the
+ * `<lane-data>` / `<home>` markers survive; redaction is one-way and never
+ * introduces a placeholder that could be restored by a later response.
  */
 export function publicMessage(message) {
   let text = String(message ?? "");
@@ -30,7 +33,7 @@ export function publicMessage(message) {
     if (!root) continue;
     text = text.replace(new RegExp(escapeRegExp(root), "gi"), label);
   }
-  return text;
+  return redactForLog(text);
 }
 
 export function errorJSON(res, status, message, type = "invalid_request_error") {

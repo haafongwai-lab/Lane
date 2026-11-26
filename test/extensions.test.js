@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { upsertServer, readServers, removeServer, setServerEnabled, normalizeServer } from "../src/mcp-servers.js";
-import { deploy, undeployAll } from "../src/mcp-deploy.js";
+import { deploy, undeployAll, targets } from "../src/mcp-deploy.js";
 import { importFrom, installTo, uninstallFrom, removeFromLibrary, listLibrary, installTargets } from "../src/skills.js";
 import { readState, writeState } from "../src/agents/store.js";
 import { claudePaths } from "../src/agents/paths.js";
@@ -170,6 +170,56 @@ test("a broken client config is skipped, not rewritten", async (t) => {
   );
   assert.ok(report.find((r) => r.agent === "claude-desktop" && r.error));
   assert.equal(fs.readFileSync(cfg, "utf8"), "{not json", "the user's file is untouched");
+});
+
+test("an array or primitive client config is rejected, not silently accepted", async (t) => {
+  // Both clients start from a non-object JSON value. JSON.parse succeeds, so
+  // the old shape guards never fired: Claude wrote named keys onto an array
+  // that JSON.stringify dropped (a false success), and ZCode threw a raw
+  // TypeError from the property assignment. Neither file may be rewritten.
+  const { env } = tempEnv(t);
+  assertSandboxed(env);
+  const claudeCfg = claudePaths(env).sets[0].modeConfig;
+  const zcodeCfg = path.join(env.ZCODE_HOME, "cli", "config.json");
+  for (const [file, value] of [[claudeCfg, "[]"], [zcodeCfg, "[]"]]) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, value);
+  }
+  const servers = [
+    { name: "w", transport: "stdio", command: "w.exe", agents: ["claude-desktop", "zcode"] }
+  ];
+  const report = await deploy(servers, env);
+  assert.ok(
+    report.some((r) => r.agent === "claude-desktop" && r.error),
+    "the array Claude config is reported as unparseable"
+  );
+  assert.ok(
+    report.some((r) => r.agent === "zcode" && r.error),
+    "the array ZCode config is reported as unparseable"
+  );
+  assert.equal(fs.readFileSync(claudeCfg, "utf8"), "[]");
+  assert.equal(fs.readFileSync(zcodeCfg, "utf8"), "[]");
+
+  for (const [file, value] of [[claudeCfg, '"a string"'], [zcodeCfg, "42"]]) {
+    fs.writeFileSync(file, value);
+  }
+  const primitiveReport = await deploy(servers, env);
+  assert.ok(primitiveReport.some((r) => r.agent === "claude-desktop" && r.error));
+  assert.ok(primitiveReport.some((r) => r.agent === "zcode" && r.error));
+  assert.equal(fs.readFileSync(claudeCfg, "utf8"), '"a string"');
+  assert.equal(fs.readFileSync(zcodeCfg, "utf8"), "42");
+});
+
+test("the Claude MCP target is installed only when Claude exists on this machine", async (t) => {
+  const { env } = tempEnv(t);
+  const claude = (await targets(env)).find((target) => target.agent === "claude-desktop");
+  assert.equal(claude.installed, false, "claudePaths()'s synthetic 'real' set is not an install");
+
+  const cfg = claudePaths(env).sets[0].modeConfig;
+  fs.mkdirSync(path.dirname(cfg), { recursive: true });
+  fs.writeFileSync(cfg, "{}");
+  const installed = (await targets(env)).find((target) => target.agent === "claude-desktop");
+  assert.equal(installed.installed, true, "a known Claude config marks the client installed");
 });
 
 test("skills: import, install by junction, uninstall, remove", async (t) => {

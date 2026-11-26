@@ -40,5 +40,16 @@ test("the egress guard is only installed for provider work, never around the upd
   const egress = fs.readFileSync(path.join(HERE, "..", "src", "egress.js"), "utf8");
   // installEgressGuard swaps the global; the store captures it beforehand.
   assert.match(egress, /globalThis\.fetch = guarded/);
-  assert.match(egress, /guardCount === 0 && globalThis\.fetch === guarded/);
+  assert.match(egress, /stack\.splice\(at, 1\)/);
+  assert.match(egress, /globalThis\.fetch = stack\.length \? stack\[stack\.length - 1\] : baseFetch/);
+});
+
+test("tarball downloads are restricted to allowlisted registry hosts", () => {
+  const store = fs.readFileSync(path.join(HERE, "..", "src", "plugin-store.js"), "utf8");
+  assert.match(store, /const TARBALL_HOSTS = new Set\(\[/);
+  assert.match(store, /function assertTarballUrl\(value\)/);
+  assert.match(store, /url\.protocol !== "https:"/);
+  assert.match(store, /url\.username \|\| url\.password/);
+  assert.match(store, /assertTarballUrl\(latest\.tarball\);/);
+  assert.match(store, /redirect: "manual"/);
 });

@@ -211,7 +211,6 @@ export class TraeProvider extends WorkBuddyProvider {
     const loader = await this.loaderFor(session);
     const settings = await readSettings(this.baseEnv).catch(() => ({
       redactSecrets: true,
-      redactPersonal: true,
       redactRules: undefined,
       redactAllowlist: [],
       redactCustom: []
@@ -220,8 +219,7 @@ export class TraeProvider extends WorkBuddyProvider {
     // expand a token minted for another caller.
     const issuedSecrets = new Set();
     const rules = resolveRules(settings.redactRules, {
-      secrets: settings.redactSecrets !== false,
-      personal: settings.redactPersonal !== false
+      secrets: settings.redactSecrets !== false
     });
     const outgoing = settings.redactSecrets !== false
       ? redactBody(body, {

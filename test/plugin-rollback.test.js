@@ -33,20 +33,20 @@ test("an older backup is the one restored", async (t) => {
   const { root, env } = await scratch(t);
   const key = "trae-auth";
   const base = path.join(root, "plugins");
-  await seedCopy(path.join(base, key), "0.2.41");
-  await seedCopy(path.join(base, ".backup", key), "0.2.40");
+  await seedCopy(path.join(base, key), "0.2.53");
+  await seedCopy(path.join(base, ".backup", key), "0.2.52");
 
   const info = await rollbackPlugin(key, env);
   assert.equal(info.installed, true, "an external copy is live again");
-  assert.equal(info.version, "0.2.40", "the older backup was restored");
+  assert.equal(info.version, "0.2.52", "the older backup was restored");
 });
 
 test("a backup of the same version is dropped, not restored", async (t) => {
   const { root, env } = await scratch(t);
   const key = "trae-auth";
   const base = path.join(root, "plugins");
-  await seedCopy(path.join(base, key), "0.2.41");
-  await seedCopy(path.join(base, ".backup", key), "0.2.41");
+  await seedCopy(path.join(base, key), "0.2.53");
+  await seedCopy(path.join(base, ".backup", key), "0.2.53");
 
   const info = await rollbackPlugin(key, env);
   assert.equal(info.installed, false, "falls back to the built-in copy");
@@ -61,8 +61,8 @@ test("a newer backup (a bad state) is also dropped", async (t) => {
   const { root, env } = await scratch(t);
   const key = "trae-auth";
   const base = path.join(root, "plugins");
-  await seedCopy(path.join(base, key), "0.2.39");
-  await seedCopy(path.join(base, ".backup", key), "0.2.41");
+  await seedCopy(path.join(base, key), "0.2.53");
+  await seedCopy(path.join(base, ".backup", key), "0.2.54");
 
   const info = await rollbackPlugin(key, env);
   assert.equal(info.installed, false, "no forward move is a rollback");

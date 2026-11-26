@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
@@ -616,6 +617,43 @@ test("a removal compacts the log so dropped rows leave it", async (t) => {
     "the removed row is not left behind as an older line");
 });
 
+test("a row appended during compaction is not lost by the rename-over", async (t) => {
+  // The old compact() wrote a replacement and renamed it over the log. A
+  // line appended between those two steps went to the old inode and vanished.
+  // The hard-link snapshot must carry such rows forward past the rename.
+  const dir = tempDir(t);
+  const journal = new RequestJournal({ dir });
+  writeLog(dir, [{ id: "keep", startedAt: Date.now(), status: "complete", project: "p" }]);
+  journal.load();
+
+  // Inject an append at the moment compact() has written the replacement
+  // but has not yet renamed it into place — exactly the lossy window.
+  const realWriteFile = fsp.writeFile;
+  const realRename = fsp.rename;
+  let injected = false;
+  fsp.writeFile = async function (...args) {
+    const result = await realWriteFile.apply(this, args);
+    if (String(args[0]).includes(".tmp") && !injected) {
+      injected = true;
+      await fsp.appendFile(
+        path.join(dir, "activity.jsonl"),
+        `${JSON.stringify({ id: "during", startedAt: Date.now(), status: "complete", project: "p" })}\n`
+      );
+    }
+    return result;
+  };
+  try {
+    await journal.compact();
+  } finally {
+    fsp.writeFile = realWriteFile;
+    fsp.rename = realRename;
+  }
+  assert.equal(injected, true, "the append landed inside the compaction window");
+  const ids = readLog(dir).map((row) => row.id);
+  assert.ok(ids.includes("keep"));
+  assert.ok(ids.includes("during"), "the concurrent append survived the rename");
+});
+
 test("a failed append keeps the rows for the next attempt", async (t) => {
   const dir = tempDir(t);
   const journal = new RequestJournal({ dir });
@@ -985,4 +1023,41 @@ test("an independent cache read larger than the prompt grows the input", async (
   assert.equal(row.cachedTokens, 18000);
   assert.equal(row.cacheUnknown, false, "a named cache figure is knowledge");
   await journal.flush();
+});
+
+test("a deleted id appended during compaction does not come back", async (t) => {
+  const dir = tempDir(t);
+  const journal = new RequestJournal({ dir });
+  writeLog(dir, [
+    { id: "keep", startedAt: Date.now(), status: "complete", project: "p" },
+    { id: "drop", startedAt: Date.now(), status: "complete", project: "p" }
+  ]);
+  journal.load();
+  assert.equal(journal.removeByIds(["drop"]), 1);
+
+  // A concurrent writer finishes the deleted row while compact() is midway;
+  // the pinned-inode tail would otherwise replay it into the new log.
+  const realWriteFile = fsp.writeFile;
+  let injected = false;
+  fsp.writeFile = async function (...args) {
+    const result = await realWriteFile.apply(this, args);
+    if (String(args[0]).includes(".tmp") && !injected) {
+      injected = true;
+      await fsp.appendFile(
+        path.join(dir, "activity.jsonl"),
+        `${JSON.stringify({ id: "drop", startedAt: Date.now(), status: "complete", project: "p" })}
+`
+      );
+    }
+    return result;
+  };
+  try {
+    await journal.compact();
+  } finally {
+    fsp.writeFile = realWriteFile;
+  }
+  assert.equal(injected, true);
+  const ids = readLog(dir).map((row) => row.id);
+  assert.ok(ids.includes("keep"));
+  assert.ok(!ids.includes("drop"), "the deleted row stayed deleted");
 });

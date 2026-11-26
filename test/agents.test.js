@@ -3,10 +3,12 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { readState } from "../src/agents/store.js";
 import { connectCodex, disconnectCodex, syncCodexCatalog } from "../src/agents/codex.js";
 import {
   connectClaudeDesktop,
-  disconnectClaudeDesktop
+  disconnectClaudeDesktop,
+  syncClaudeDesktop
 } from "../src/agents/claude-desktop.js";
 import { installWindowsTask } from "../src/windows-task.js";
 
@@ -65,11 +67,15 @@ test("Codex connect is reversible", async () => {
   const restored = await fs.readFile(env.LANE_CODEX_CONFIG, "utf8");
   assert.doesNotMatch(restored, /^model_provider/m);
   assert.doesNotMatch(restored, /^model_catalog_json/m);
-  assert.doesNotMatch(restored, /\[model_providers\.lane\]/);
+  // The provider table stays, as magpie's codexIn does: a thread started on
+  // Lane is listed by that provider and cannot be reopened without it.
+  assert.match(restored, /\[model_providers\.lane\]/);
   assert.match(restored, /approval_policy = "on-request"/);
 });
 
 test("Codex catalog advertises image input for vision models", async () => {
+  // Codex decides whether to send images at all from input_modalities. A
+  // hard-coded ["text"] meant a vision model never got the attached picture.
   const root = await temp();
   const env = {
     LANE_DATA_DIR: path.join(root, "data"),
@@ -114,7 +120,13 @@ test("a CRLF config.toml survives a connect and disconnect byte for byte", async
 
   await disconnectCodex({ env });
   const after = await fs.readFile(env.LANE_CODEX_CONFIG, "utf8");
-  assert.equal(after, before, "the roundtrip is byte-reversible");
+  // Only the top-level keys are undone; the provider table, with the file's
+  // own CRLF, stays for threads started on it.
+  assert.doesNotMatch(after, /^model_provider/m);
+  assert.doesNotMatch(after, /^model_catalog_json/m);
+  assert.match(after, /\[model_providers\.lane\]/);
+  assert.ok(!/(?<!\r)\n/.test(after), "no LF-only line was introduced");
+  assert.ok(after.startsWith(before), "the user's original lines are untouched");
 });
 
 test("a quoted [model_providers.\"lane\"] table is replaced, not duplicated", async () => {
@@ -151,7 +163,13 @@ test("a quoted [model_providers.\"lane\"] table is replaced, not duplicated", as
 
   await disconnectCodex({ env });
   const restored = await fs.readFile(env.LANE_CODEX_CONFIG, "utf8");
-  assert.equal(restored, original, "the quoted table comes back on disconnect");
+  assert.equal(
+    (restored.match(/\[model_providers\.(?:"lane"|lane)\]/g) || []).length,
+    1,
+    "still exactly one Lane table"
+  );
+  assert.doesNotMatch(restored, /127\.0\.0\.1:9999/, "the old table is not restored");
+  assert.match(restored, /\[model_providers\.other\]/);
 });
 
 test("the Codex catalog tells the model how to stay legible, without naming a vendor", async () => {
@@ -241,7 +259,8 @@ test("Codex connect refreshes an existing Lane provider table", async () => {
 
   await disconnectCodex({ env });
   const restored = await fs.readFile(env.LANE_CODEX_CONFIG, "utf8");
-  assert.match(restored, /base_url = "http:\/\/127\.0\.0\.1:3425\/v1"/);
+  // The table stays at the gateway it was last wired to, for old threads.
+  assert.match(restored, /base_url = "http:\/\/127\.0\.0\.1:3426\/v1"/);
   assert.match(restored, /\[model_providers\.other\]/);
 });
 
@@ -315,6 +334,66 @@ test("Claude Desktop connect writes and restores its own 3p profile", async () =
   assert.equal(kept.deploymentMode, "prod");
 });
 
+test("a Claude connect that fails mid-write is still reversible", async () => {
+  const root = await temp();
+  const env = {
+    LANE_DATA_DIR: path.join(root, "data"),
+    LANE_CLAUDE_LOCALAPPDATA: path.join(root, "local")
+  };
+  const modeConfig = path.join(root, "local", "Claude", "claude_desktop_config.json");
+  await fs.mkdir(path.dirname(modeConfig), { recursive: true });
+  await fs.writeFile(modeConfig, JSON.stringify({ deploymentMode: "prod" }));
+
+  // Fail the first client config write (the snapshot is already on disk by
+  // then). The old code recorded state only after every write, so a failure
+  // here left a half-switched config and no way for disconnect to restore it.
+  const originalRename = fs.rename;
+  let failed = false;
+  fs.rename = async (from, to, ...rest) => {
+    if (String(to).endsWith("claude_desktop_config.json") && !failed) {
+      failed = true;
+      throw new Error("disk full");
+    }
+    return originalRename(from, to, ...rest);
+  };
+  try {
+    await assert.rejects(
+      () => connectClaudeDesktop({ env, gateway: "http://127.0.0.1:3426" }),
+      /disk full/
+    );
+  } finally {
+    fs.rename = originalRename;
+  }
+  assert.equal(failed, true, "the injected failure was reached");
+  const state = await readState(env);
+  assert.equal(state["claude-desktop"]?.connected, false, "the snapshot exists before any mutation");
+  assert.equal(state["claude-desktop"]?.saved?.[0]?.modeDeploymentMode, "prod");
+
+  // Even though the connect failed, a later disconnect can restore what it
+  // partially changed. The failed write means the file still says "prod".
+  await disconnectClaudeDesktop({ env });
+  const after = JSON.parse(await fs.readFile(modeConfig, "utf8"));
+  assert.equal(after.deploymentMode, "prod");
+});
+
+test("a Claude connect skips a malformed set with a warning, not a crash", async () => {
+  const root = await temp();
+  const env = {
+    LANE_DATA_DIR: path.join(root, "data"),
+    LANE_CLAUDE_LOCALAPPDATA: path.join(root, "local")
+  };
+  const modeConfig = path.join(root, "local", "Claude", "claude_desktop_config.json");
+  await fs.mkdir(path.dirname(modeConfig), { recursive: true });
+  await fs.writeFile(modeConfig, "[1, 2]", "utf8"); // parses, but readJSON rejects arrays
+
+  const result = await connectClaudeDesktop({ env, gateway: "http://127.0.0.1:3426" });
+  assert.equal(result.connected, true);
+  assert.ok(result.warnings?.length, "the malformed set is reported");
+  assert.equal(await fs.readFile(modeConfig, "utf8"), "[1, 2]", "the user's file is untouched");
+  const state = await readState(env);
+  assert.deepEqual(state["claude-desktop"].saved, [], "nothing was snapshotted for the skipped set");
+});
+
 test("Windows autostart writes a task runner in Lane's own data directory", async () => {
   if (process.platform !== "win32") return;
   const root = await temp();
@@ -340,6 +419,139 @@ test("Windows autostart writes a task runner in Lane's own data directory", asyn
   const shortcut = invocation.args.find((arg) => arg.includes("CreateShortcut"));
   assert.ok(shortcut.includes(result.shortcut));
   assert.ok(shortcut.includes(result.runner));
+  // The runner re-resolves the installed shortcut target at logon, so a
+  // build that moved Lane.exe is found without toggling autostart again.
+  assert.match(runner, /CreateShortcut\(\$laneShortcut\)\.TargetPath/);
+  assert.match(runner, /\$desktop = \$current/);
+  assert.match(runner, /foreach \(\$installRoot in .* -split ';'\)/, "stable install roots are searched too");
+});
+
+test("Windows autostart reports failure when there is no Lane.exe and no node", async () => {
+  if (process.platform !== "win32") return;
+  const root = await temp();
+  let invoked = false;
+  await assert.rejects(
+    () => installWindowsTask({
+      env: { LANE_DATA_DIR: path.join(root, "data"), LOCALAPPDATA: path.join(root, "local") },
+      port: 4123,
+      node: "", // no system node
+      desktopExe: path.join(root, "missing", "Lane.exe"), // no installed build
+      script: path.join(root, "src", "cli.js"),
+      runTask: async () => { invoked = true; return ""; }
+    }),
+    /neither was found|Lane\.exe or a node\.exe/
+  );
+  assert.equal(invoked, false, "no shortcut is created for a runner that could never start");
+});
+
+test("Codex wiring carries magpie's bearer token and actor header", async () => {
+  const root = await temp();
+  const env = {
+    LANE_DATA_DIR: path.join(root, "data"),
+    LANE_CODEX_CONFIG: path.join(root, "codex", "config.toml")
+  };
+  await fs.mkdir(path.dirname(env.LANE_CODEX_CONFIG), { recursive: true });
+  await connectCodex({
+    env,
+    gateway: "http://127.0.0.1:3426",
+    providerModels: async () => [{ id: "auto", name: "Auto" }]
+  });
+  const wired = await fs.readFile(env.LANE_CODEX_CONFIG, "utf8");
+  const { readAgentKeys } = await import("../src/agent-keys.js");
+  const key = (await readAgentKeys(env)).codex;
+  assert.match(key, /^[0-9a-f]{64}$/, "Codex gets an unguessable per-install key");
+  assert.match(wired, new RegExp(`experimental_bearer_token = "${key}"`));
+  assert.match(wired, /http_headers = \{ x-openai-actor-authorization = "lane" \}/);
+  const catalog = JSON.parse(await fs.readFile(path.join(root, "codex", "lane-models.json"), "utf8"));
+  assert.equal(catalog.models[0].effective_context_window_percent, 95);
+});
+
+test("Codex sync repairs a provider table that drifted", async () => {
+  const root = await temp();
+  const env = {
+    LANE_DATA_DIR: path.join(root, "data"),
+    LANE_CODEX_CONFIG: path.join(root, "codex", "config.toml")
+  };
+  await fs.mkdir(path.dirname(env.LANE_CODEX_CONFIG), { recursive: true });
+  await connectCodex({
+    env,
+    gateway: "http://127.0.0.1:3426",
+    providerModels: async () => [{ id: "auto", name: "Auto" }]
+  });
+  const drifted = (await fs.readFile(env.LANE_CODEX_CONFIG, "utf8"))
+    .replace("http://127.0.0.1:3426/v1", "http://127.0.0.1:9999/v1");
+  await fs.writeFile(env.LANE_CODEX_CONFIG, drifted);
+
+  const result = await syncCodexCatalog({ env, models: [{ id: "auto", name: "Auto" }] });
+  assert.equal(result.changed, true);
+  const repaired = await fs.readFile(env.LANE_CODEX_CONFIG, "utf8");
+  assert.match(repaired, /base_url = "http:\/\/127\.0\.0\.1:3426\/v1"/);
+  assert.doesNotMatch(repaired, /127\.0\.0\.1:9999/);
+});
+
+test("Claude Desktop seeds its policies once and carries 3p settings", async () => {
+  const root = await temp();
+  const env = {
+    LANE_DATA_DIR: path.join(root, "data"),
+    LANE_CLAUDE_LOCALAPPDATA: path.join(root, "local")
+  };
+  const modeConfig = path.join(root, "local", "Claude", "claude_desktop_config.json");
+  const threePConfig = path.join(root, "local", "Claude-3p", "claude_desktop_config.json");
+  const appConfig = path.join(root, "local", "Claude", "config.json");
+  await fs.mkdir(path.dirname(modeConfig), { recursive: true });
+  await fs.mkdir(path.dirname(threePConfig), { recursive: true });
+  await fs.writeFile(modeConfig, JSON.stringify({
+    mcpServers: { mine: { command: "npx" } }
+  }));
+  await fs.writeFile(appConfig, JSON.stringify({ locale: "zh-CN" }));
+
+  await connectClaudeDesktop({ env, gateway: "http://127.0.0.1:3426" });
+  const lib = path.join(root, "local", "Claude-3p", "configLibrary");
+  const prof = JSON.parse(await fs.readFile(path.join(lib, "00000000-0000-4000-8000-6c616e650001.json"), "utf8"));
+  assert.equal(prof.claudeAiImport.enabled, true);
+  assert.equal(prof.toolSearchEnabled, true);
+  assert.equal(prof.modelPrefer1mContext, true);
+  assert.deepEqual(prof.coworkEgressAllowedHosts, ["*"]);
+  assert.deepEqual(JSON.parse(await fs.readFile(threePConfig, "utf8")).mcpServers, {
+    mine: { command: "npx" }
+  });
+  assert.equal(JSON.parse(await fs.readFile(path.join(root, "local", "Claude-3p", "config.json"), "utf8")).locale, "zh-CN");
+
+  // A value the user set in Desktop's window survives a reconnect.
+  prof.toolSearchEnabled = false;
+  await fs.writeFile(path.join(lib, "00000000-0000-4000-8000-6c616e650001.json"), JSON.stringify(prof));
+  await disconnectClaudeDesktop({ env });
+  await connectClaudeDesktop({ env, gateway: "http://127.0.0.1:3426" });
+  const again = JSON.parse(await fs.readFile(path.join(lib, "00000000-0000-4000-8000-6c616e650001.json"), "utf8"));
+  assert.equal(again.toolSearchEnabled, false, "a user's own value is never re-seeded");
+});
+
+test("Claude Desktop sync repairs the gateway address without taking over a 1p profile", async () => {
+  const root = await temp();
+  const env = {
+    LANE_DATA_DIR: path.join(root, "data"),
+    LANE_CLAUDE_LOCALAPPDATA: path.join(root, "local")
+  };
+  await connectClaudeDesktop({ env, gateway: "http://127.0.0.1:3426" });
+  const lib = path.join(root, "local", "Claude-3p", "configLibrary");
+  const profFile = path.join(lib, "00000000-0000-4000-8000-6c616e650001.json");
+  const prof = JSON.parse(await fs.readFile(profFile, "utf8"));
+  prof.inferenceGatewayBaseUrl = "http://127.0.0.1:9999";
+  await fs.writeFile(profFile, JSON.stringify(prof));
+
+  assert.equal((await syncClaudeDesktop({ env, gateway: "http://127.0.0.1:3426" })).changed, true);
+  assert.equal(
+    JSON.parse(await fs.readFile(profFile, "utf8")).inferenceGatewayBaseUrl,
+    "http://127.0.0.1:3426"
+  );
+
+  // A profile the user switched back to 1p is theirs; sync leaves it be.
+  const modeConfig = path.join(root, "local", "Claude-3p", "claude_desktop_config.json");
+  await fs.writeFile(modeConfig, JSON.stringify({ deploymentMode: "1p" }));
+  const other = JSON.parse(await fs.readFile(profFile, "utf8"));
+  other.inferenceGatewayBaseUrl = "http://127.0.0.1:9999";
+  await fs.writeFile(profFile, JSON.stringify(other));
+  assert.equal((await syncClaudeDesktop({ env, gateway: "http://127.0.0.1:3426" })).changed, false);
 });
 
 test("a Codex connect whose model list fails leaves the config untouched", async () => {

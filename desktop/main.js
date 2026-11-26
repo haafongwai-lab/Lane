@@ -863,6 +863,19 @@ handleIpc("lane:console-prefs", async (_event, { patch } = {}) => {
   return readConsolePrefs();
 });
 
+// The 客户端 rows' order is a desktop-only display preference: it lives in
+// console.json beside the chat prefs, so neither a status poll nor a gateway
+// settings rewrite can reset it. No startGateway() here — this touches only
+// the local pref file, and must still work while the gateway is starting.
+handleIpc("lane:agent-order", async (_event, { order } = {}) => {
+  if (Array.isArray(order)) {
+    const saved = await writeConsolePrefs({ agentOrder: order });
+    return saved.agentOrder;
+  }
+  const prefs = await readConsolePrefs();
+  return prefs.agentOrder;
+});
+
 handleIpc("lane:console-chat", async (event, { id, model, messages, maxTokens } = {}) => {
   await startGateway();
   const sender = event.sender;
@@ -910,7 +923,7 @@ handleIpc("lane:console-chat", async (event, { id, model, messages, maxTokens } 
     const level = effortOverride === undefined ? effort : effortOverride;
     return fetch(`${GATEWAY}/v1/chat/completions`, {
       method: "POST",
-      headers: { "content-type": "application/json", "x-lane-client": "lane" },
+      headers: controlHeaders({ "content-type": "application/json", "x-lane-client": "lane" }),
       body: JSON.stringify({
         model: model || undefined,
         ...body,
@@ -1349,7 +1362,7 @@ handleIpc("lane:chat-title", async (_event, { model, messages } = {}) => {
   ].filter(Boolean).join("\n");
   const response = await fetch(`${GATEWAY}/v1/chat/completions`, {
     method: "POST",
-    headers: { "content-type": "application/json", "x-lane-client": "lane" },
+    headers: controlHeaders({ "content-type": "application/json", "x-lane-client": "lane" }),
     body: JSON.stringify({
       model: model || undefined,
       messages: [{ role: "user", content: prompt }],
@@ -1596,7 +1609,6 @@ handleIpc("lane:redact-settings", async (_event, patch = {}) => {
   const saved = await readSettings();
   return {
     redactSecrets: saved.redactSecrets !== false,
-    redactPersonal: saved.redactPersonal !== false,
     redactRules: saved.redactRules,
     redactAllowlist: saved.redactAllowlist,
     redactCustom: saved.redactCustom,
@@ -1637,14 +1649,6 @@ handleIpc("lane:redaction-reveal", async (_event, { id } = {}) => {
   }
   return control.revealRedaction(String(id || ""));
 });
-handleIpc("lane:redaction-clear", async () => {
-  await startGateway();
-  if (!ownsGateway) {
-    return { ok: false, reason: "follower", message: "跟随模式不能清空另一个 Lane 进程的流水" };
-  }
-  return control.clearRedaction();
-});
-
 handleIpc("lane:save-gateway-settings", async (_event, patch) => {
   await startGateway();
   const port = Number(patch?.port);
@@ -1675,8 +1679,11 @@ handleIpc("lane:save-gateway-settings", async (_event, patch) => {
   // The agent wirings carry the old address; rewrite the ones that are on
   // with the address the gateway will listen on after the restart. Calling
   // connect() without the override would stamp the port the control center
-  // was built with — the old one — back into every config, and the three
-  // clients would keep pointing at a port nothing listens on.
+  // was built with — the old one — back into every config, and the clients
+  // would keep pointing at a port nothing listens on. Every agent that
+  // persists the gateway URL belongs here: VS Code stores it in each model's
+  // `url` and the harness in its provider `baseURL`, so leaving either out
+  // silently breaks it after a port change.
   // A LANE_PORT env override still wins after a restart, so the effective
   // port comes from readSettings, not from the value just saved.
   const afterSave = await readSettings().catch(() => ({ port, source: "saved" }));
@@ -1685,10 +1692,16 @@ handleIpc("lane:save-gateway-settings", async (_event, patch) => {
   portSource = afterSave.source || "default";
   const nextGateway = `http://${HOST}:${effectivePort}`;
   const state = await readState().catch(() => ({}));
-  const stateKey = { codex: "lane", "claude-desktop": "claude-desktop", zcode: "zcode" };
+  const stateKey = {
+    codex: "lane",
+    "claude-desktop": "claude-desktop",
+    zcode: "zcode",
+    vscode: "vscode",
+    dsh: "dsh"
+  };
   const rewritten = [];
   const failures = [];
-  for (const agent of ["codex", "claude-desktop", "zcode"]) {
+  for (const agent of Object.keys(stateKey)) {
     try {
       // Only rewrite wirings that are on: an agent the user disconnected
       // must not be silently reconnected by a port save.
@@ -1776,7 +1789,7 @@ handleIpc("lane:test", async () => {
   try {
     const response = await fetch(`${GATEWAY}/v1/responses`, {
       method: "POST",
-      headers: { "content-type": "application/json", "x-lane-client": "lane" },
+      headers: controlHeaders({ "content-type": "application/json", "x-lane-client": "lane" }),
       body: JSON.stringify({
         model: model || undefined,
         input: "Reply with exactly LANE_OK",

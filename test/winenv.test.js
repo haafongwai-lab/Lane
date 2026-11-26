@@ -5,6 +5,7 @@ import path from "node:path";
 import { localAppData, userProfile, forgetResolvedFolders } from "../src/winenv.js";
 import { dataDir } from "../src/config.js";
 import { claudePaths, codexConfigPath } from "../src/agents/paths.js";
+import { zcodePaths } from "../src/agents/zcode.js";
 
 /**
  * Resolving the Windows profile folders used to spawn PowerShell, blocking
@@ -48,6 +49,18 @@ test("claudePaths and codexConfigPath stay inside the given home", () => {
     codexConfigPath({ USERPROFILE: home }),
     path.join(path.resolve(home), ".codex", "config.toml")
   );
+});
+
+test("zcodePaths resolves a relative USERPROFILE just like codexConfigPath", () => {
+  forgetResolvedFolders();
+  const relative = "relative/profile";
+  const home = path.resolve(relative);
+  const zc = zcodePaths({ USERPROFILE: relative });
+  assert.ok(path.isAbsolute(zc.home), zc.home);
+  assert.equal(zc.home, path.join(home, ".zcode"));
+  assert.equal(zc.config, path.join(home, ".zcode", "v2", "provider_config.json"));
+  // An explicit ZCODE_HOME still outranks USERPROFILE and is resolved too.
+  assert.equal(zcodePaths({ USERPROFILE: relative, ZCODE_HOME: relative }).home, home);
 });
 
 test("a missing environment still yields absolute paths", () => {

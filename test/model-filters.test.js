@@ -141,6 +141,23 @@ test("the 900K context and 免费可用 filters are on by default", () => {
   assert.match(MODELS, /#model-status-filter"\)\?\.dataset\.value \|\| "free"/);
 });
 
+test("WorkBuddy tier badges are drawn beside the model name", () => {
+  // The config's modelTiers badge is an access label, not a status verdict:
+  // it belongs with the name, and a model without one draws nothing.
+  assert.match(MODELS, /const tier = model\.tier\?\.text/);
+  assert.match(MODELS, /class="model-tier \$\{esc\(model\.tier\.tone \|\| "priority"\)\}"/);
+  assert.match(MODELS, /data-tip="\$\{esc\(model\.tier\.tip\)\}"/);
+  assert.match(MODELS, /\$\{tier\}<\/div>/);
+  // A long name ellipsises without hiding the badge behind it.
+  assert.match(MODELS, /<span class="model-label">\$\{esc\(model\.name \|\| model\.id\)\}<\/span>/);
+  assert.match(CSS, /\.model-name \{[^}]*display: flex/);
+  assert.match(CSS, /\.model-name \.model-label \{[^}]*text-overflow: ellipsis/);
+  assert.match(CSS, /\.model-tier \{[^}]*flex: none/);
+  assert.match(CSS, /\.model-tier\.priority \{[^}]*--green-bg/);
+  assert.match(CSS, /\.model-tier\.pro \{/);
+  assert.match(CSS, /:root\[data-theme="dark"\] \.model-tier\.pro/);
+});
+
 test("an open filter menu is not clipped by the panel", () => {
   // The panel clips rows to its rounded corners; that same clip cut the
   // 全部上游 menu at the last row in a short window. The clip is lifted while

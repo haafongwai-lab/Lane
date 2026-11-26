@@ -24,8 +24,8 @@ import { pluginEntryUrl } from "./plugin-store.js";
 
 // The plugin is vendored under vendor/ so a fresh clone builds and runs with
 // no registry access. The plugin updater can install a newer copy under the
-// data directory; pluginEntryUrl() prefers it and falls back to this vendor
-// copy, which is what keeps a failed update from bricking Lane.
+// data directory; pluginEntryUrl() loads the newer of that copy and this
+// vendor copy, which is what keeps a failed or stale update from bricking Lane.
 
 // The plugin's models hook fetches /v3/config live on every call. Lane asks
 // it from the model routes, the journal's rate lookup and the desktop
@@ -58,12 +58,18 @@ export class WorkBuddyProvider {
     // and the sign-in flow need them.
     this.hooks = hooks;
     this.models = [];
+    this.cachedGeneration = 0;
+    this.modelGeneration = 0;
     this.ready = false;
     // One plugin per site: the domestic build and the international build are
     // separate packages with separate endpoints and separate catalogues.
     this.factories = new Map();
     this.modelCache = new Map();
     this.modelLoads = new Map();
+    // One init per instance. Two first requests in the same tick used to both
+    // reload() and assign this.state, so a sign-in or route switch that landed
+    // between the two reloads was clobbered by the later one's older snapshot.
+    this.initInFlight = null;
     // Reversible redaction for this process. The map is memory-only; a
     // restart leaves old placeholders unresolved rather than inventing a
     // value, so a secret can never be recovered from disk.
@@ -211,12 +217,20 @@ export class WorkBuddyProvider {
 
   async init() {
     if (this.ready) return this;
+    if (this.initInFlight) return this.initInFlight;
     // The plugin is loaded per site in factoryFor(), not here: caching the
     // domestic build as a shared factory would send an international sign-in
     // to the domestic login page.
-    await this.reload();
-    this.ready = true;
-    return this;
+    const load = this.reload().then(() => {
+      this.ready = true;
+      return this;
+    });
+    this.initInFlight = load;
+    try {
+      return await load;
+    } finally {
+      this.initInFlight = null;
+    }
   }
 
   async reload() {
@@ -429,8 +443,12 @@ export class WorkBuddyProvider {
   }
 
   // The catalogue the last listModels() settled on, so request accounting can
-  // cost a model without asking the upstream on every status poll.
+  // cost a model without asking the upstream on every status poll. A cache
+  // cleared by invalidateModels() must not be served from a stale snapshot:
+  // listModels() only refreshes this.models when the generation still matched,
+  // so a catalogue from before the invalidation is no longer trustworthy.
   cachedModels() {
+    if (this.modelGeneration && this.modelGeneration !== this.cachedGeneration) return [];
     return this.models || [];
   }
 
@@ -443,29 +461,43 @@ export class WorkBuddyProvider {
   invalidateModels() {
     this.modelGeneration = (this.modelGeneration || 0) + 1;
     this.modelCache.clear();
+    // A catalogue recorded under the old generation is stale the moment the
+    // invalidation lands. Clear it so cachedModels() cannot serve it before a
+    // fresh listModels() has settled.
+    this.models = [];
+    this.cachedGeneration = this.modelGeneration;
     if (this.modelLoads) for (const load of this.modelLoads.values()) load.catch(() => {});
     this.modelLoads?.clear();
   }
 
   async listModels(id) {
     await this.init();
+    const generation = this.modelGeneration || 0;
     const key = id || this.state.activeId || "";
     const hit = this.modelCache.get(key);
     if (hit && Date.now() - hit.at < MODEL_CACHE_MS) {
       this.models = hit.value;
+      this.cachedGeneration = generation;
       return hit.value;
     }
     // Callers arrive in bursts (the model routes ask twice per request); one
     // load serves them all rather than racing N upstream fetches.
     const existing = this.modelLoads.get(key);
-    if (existing) return existing;
-    const generation = this.modelGeneration || 0;
+    if (existing && existing.generation === generation) {
+      const models = await existing;
+      // Invalidation can land while we await the shared load. Its result was
+      // computed under the old generation then; re-check before returning it.
+      if (generation !== (this.modelGeneration || 0)) return this.listModels(id);
+      return models;
+    }
     const load = this.loadModels(id).finally(() => this.modelLoads.delete(key));
+    load.generation = generation;
     this.modelLoads.set(key, load);
     const models = await load;
     if (generation === (this.modelGeneration || 0)) {
       this.modelCache.set(key, { at: Date.now(), value: models });
       this.models = models;
+      this.cachedGeneration = generation;
     }
     return models;
   }
@@ -543,7 +575,6 @@ export class WorkBuddyProvider {
     const settings = await readSettings(this.env).catch(() => ({
       hideDsh: true,
       redactSecrets: true,
-      redactPersonal: true,
       redactRules: undefined,
       redactAllowlist: [],
       redactCustom: []
@@ -555,8 +586,7 @@ export class WorkBuddyProvider {
     // expand a token minted for another caller.
     const issuedSecrets = new Set();
     const rules = resolveRules(settings.redactRules, {
-      secrets: settings.redactSecrets !== false,
-      personal: settings.redactPersonal !== false
+      secrets: settings.redactSecrets !== false
     });
     const outgoing = settings.redactSecrets !== false
       ? redactBody(prepared.body, {
@@ -828,6 +858,20 @@ function modelDetails(id, value = {}, site = "", ownedBy = "workbuddy") {
   // subscription access are two different facts, and folding them together
   // would report a paid model as free or a free one as locked.
   if (value.needsSubscription === true) details.needsSubscription = true;
+  // WorkBuddy's product config marks Pro-only and subscription-priority
+  // models with its own badge (`modelTiers`). It is an access/scheduling
+  // fact, not a price or a free allowance, so it reaches the model list as
+  // its own field. The international build says "Pro Only"; say what that
+  // means in Lane's language instead of carrying an English badge over.
+  if (value.tier && typeof value.tier === "object") {
+    const label = String(value.tier.label || value.tier.labelEn || "");
+    const pro = /pro\s*only/i.test(label) || value.tier.accessMode === "paywall";
+    details.tier = {
+      text: pro ? "Pro 用户可用" : label,
+      tip: String(value.tier.tipZh || value.tier.tipEn || ""),
+      tone: pro ? "pro" : "priority"
+    };
+  }
   if (Number.isFinite(value.rate) && value.rate >= 0) details.rate = value.rate;
   if (Number.isFinite(value.rateWas) && value.rateWas > 0) details.rateWas = value.rateWas;
   return details;

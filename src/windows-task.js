@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { spawn } from "node:child_process";
+import { spawn, execFileSync } from "node:child_process";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { dataDir } from "./config.js";
@@ -43,6 +43,13 @@ export async function installWindowsTask({
     desktopPath = desktopExe || desktopPath;
   }
   const desktopStart = existsSync(desktopPath);
+  // A startup entry that can only `exit 0` is not an installation. Under
+  // Electron process.execPath is the app binary, and neither it nor a
+  // missing system node can run `cli.js`; claiming success here used to
+  // leave autostart silently broken after an update that moved Lane.exe.
+  if (!desktopStart && !node) {
+    throw new Error("autostart needs a Lane.exe or a node.exe on PATH; neither was found");
+  }
   await fs.mkdir(root, { recursive: true });
   await fs.mkdir(startup, { recursive: true });
   // The runner's node branch exists only when a real node is known: under
@@ -63,6 +70,30 @@ export async function installWindowsTask({
       "$node = " + quotePowerShell(node)
     );
   }
+  // The Startup shortcut is only rewritten on an explicit install, so an
+  // electron-builder update that relocates Lane.exe can leave both it and
+  // the baked-in path stale. Re-resolve at logon: trust the shortcut target
+  // while it still exists, then search the stable install roots an update is
+  // likely to use. A fuller fix would also re-resolve at each desktop
+  // launch in desktop/main.js, which this module deliberately does not own.
+  const installRoots = [
+    "C:\\Program Files\\Lane",
+    env.LOCALAPPDATA ? path.join(env.LOCALAPPDATA, "Programs", "Lane") : ""
+  ].filter(Boolean);
+  runnerLines.push(
+    "$laneShortcut = " + quotePowerShell(installedShortcut),
+    "if (-not (Test-Path -LiteralPath $desktop) -and (Test-Path -LiteralPath $laneShortcut)) {",
+    "  $shell = New-Object -ComObject WScript.Shell",
+    "  $current = $shell.CreateShortcut($laneShortcut).TargetPath",
+    "  if ($current -and (Test-Path -LiteralPath $current)) { $desktop = $current }",
+    "}",
+    "if (-not (Test-Path -LiteralPath $desktop)) {",
+    "  foreach ($installRoot in " + quotePowerShell(installRoots.join(";")) + " -split ';') {",
+    "    $candidate = Join-Path $installRoot 'Lane.exe'",
+    "    if (Test-Path -LiteralPath $candidate) { $desktop = $candidate; break }",
+    "  }",
+    "}"
+  );
   runnerLines.push(
     "if (Test-Path -LiteralPath $desktop) {",
     "  $process = Start-Process -FilePath $desktop -ArgumentList '--hidden' -WorkingDirectory (Split-Path -Parent $desktop) -WindowStyle Hidden -PassThru"
@@ -75,7 +106,7 @@ export async function installWindowsTask({
   }
   runnerLines.push(
     "} else {",
-    "  exit 0",
+    "  exit 1",
     "}",
     // No lane.pid write here: the seat file belongs to claimOwnership alone.
     // The desktop branch may come up as a shared follower that never claims,
@@ -149,6 +180,17 @@ function resolveNode(env) {
   ].filter(Boolean);
   const found = candidates.find((candidate) => existsSync(candidate));
   if (found) return found;
+  // A node installed anywhere else on PATH is still usable. `where node`
+  // resolves it without assuming a fixed install directory; on a non-Windows
+  // host (or with no node at all) this simply fails through to the guard in
+  // installWindowsTask, which reports the problem instead of claiming
+  // autostart was installed with nothing to run.
+  try {
+    const onPath = execFileSync("where.exe", ["node"], {
+      encoding: "utf8", windowsHide: true, timeout: 3000
+    }).split(/\r?\n/).map((line) => line.trim()).find((line) => line && existsSync(line));
+    if (onPath) return onPath;
+  } catch {}
   // Under Electron process.execPath is the app binary, not node; handing it
   // to the runner as node produces an autostart that can only fail.
   return process.versions?.electron ? "" : process.execPath;

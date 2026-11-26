@@ -88,9 +88,15 @@ export function renderModels(models, freeAllowance = null, gate = null) {
     // The plain name is what the upstream calls the model; the namespaced id
     // is Lane's, and only worth showing when it differs.
     const qualified = model.bareId && model.id !== model.bareId ? model.id : "";
+    // WorkBuddy's own modelTiers badge tells a Pro-only model from a
+    // subscription-priority one. Keep it beside the name, not in the status
+    // column: the badge is an access label, not a usable/occupied verdict.
+    const tier = model.tier?.text
+      ? `<span class="model-tier ${esc(model.tier.tone || "priority")}"${model.tier.tip ? ` data-tip="${esc(model.tier.tip)}"` : ""}>${esc(model.tier.text)}</span>`
+      : "";
     return `
     <div class="model-row">
-      <div class="model-name">${esc(model.name || model.id)}${qualified ? `<code class="model-qualified" data-tip="Trae 等上游与 WorkBuddy 有同名模型，用前缀区分">${esc(qualified)}</code>` : ""}</div>
+      <div class="model-name"><span class="model-label">${esc(model.name || model.id)}</span>${qualified ? `<code class="model-qualified" data-tip="Trae 等上游与 WorkBuddy 有同名模型，用前缀区分">${esc(qualified)}</code>` : ""}${tier}</div>
       <span>${model.context ? `${compact(model.context)} tokens` : "—"}</span>
       <span class="credit-rate">${creditRate(model)}</span>
       <code${ownerTip ? ` data-tip="${esc(ownerTip)}"` : ""}>${esc(owner)}</code>

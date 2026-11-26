@@ -3,6 +3,7 @@ import path from "node:path";
 import { randomBytes } from "node:crypto";
 import { dataDir } from "./config.js";
 import { restrictToOwner, writeTextAtomic } from "./agents/store.js";
+import { crossProcessLock } from "./accounts.js";
 
 /**
  * Per-install credentials for the agents Lane wires up.
@@ -51,20 +52,46 @@ export async function readAgentKeys(env = process.env) {
   }
 }
 
+// One creation per key, even when several connectors wire themselves in the
+// same tick. The callers in agents/*.js serialise their own config writes under
+// the `agents-wiring` lock, but they write different files and both can reach
+// here at once: without a per-key queue the second read saw no key and the two
+// writes overwrote each other, leaving one agent wired to a key that is no
+// longer on file. crossProcessLock covers a second Lane (CLI vs gateway).
+const creating = new Map();
+
 /** The agent's key, creating and persisting one the first time it is asked. */
 export async function ensureAgentKey(agent, env = process.env) {
   const name = String(agent || "").trim();
   if (!name) throw new Error("an agent key needs an agent name");
-  const existing = (await readAgentKeys(env))[name];
-  if (existing) return existing;
-  const keys = await readAgentKeys(env);
-  const key = randomBytes(32).toString("hex");
-  keys[name] = key;
   const target = fileOf(env);
-  await fs.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
-  await writeTextAtomic(target, `${JSON.stringify(keys, null, 2)}\n`);
-  await restrictToOwner(target).catch(() => {});
-  return key;
+  const previous = creating.get(target) || Promise.resolve();
+  const run = async () => {
+    // Fast path: an existing key is returned without taking the lock at all.
+    const existing = (await readAgentKeys(env))[name];
+    if (existing) return existing;
+    const key = randomBytes(32).toString("hex");
+    await fs.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
+    return crossProcessLock(target, async () => {
+      // Re-read under the lock: another process (or a connector that won the
+      // in-process queue) may have minted a key for this agent in the meantime.
+      // An existing key is returned unchanged, never overwritten.
+      const stored = await readAgentKeys(env);
+      if (stored[name]) return stored[name];
+      stored[name] = key;
+      await writeTextAtomic(target, `${JSON.stringify(stored, null, 2)}\n`);
+      await restrictToOwner(target).catch(() => {});
+      return key;
+    });
+  };
+  const next = previous.then(run, run);
+  const tail = next.catch(() => {});
+  creating.set(target, tail);
+  try {
+    return await next;
+  } finally {
+    if (creating.get(target) === tail) creating.delete(target);
+  }
 }
 
 /**

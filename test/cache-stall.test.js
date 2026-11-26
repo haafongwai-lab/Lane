@@ -98,15 +98,17 @@ test("the two accounts' interleaved rows cannot fake a run", () => {
   assert.equal([...flags].some((id) => id.startsWith("b")), false, "B's run is broken, not inherited from A");
 });
 
-test("the recent cache cell carries the flag and an explanatory tooltip", () => {
+test("the recent cache cell carries a red warning flag and an explanatory tooltip", () => {
   const from = APP.indexOf("export function renderUsageRecent()");
   assert.ok(from >= 0, "the renderer exists");
   const body = APP.slice(from);
   assert.match(body, /cacheStallFlags\(rows\)/, "the renderer computes the flags");
   assert.match(body, /class="cache-stall-flag"/, "the flag is rendered on the cache cell");
   assert.match(body, /缓存前缀停滞：连续多条请求/, "the tooltip explains what the flag means");
-  assert.match(body, /cacheStalled \? .*cache-stall-flag.*⏸/, "the flag is drawn when the row is flagged");
-  assert.match(CSS, /\.cache-stall-flag \{/, "the flag has a style");
+  assert.match(body, /cacheStalled \? .*cache-stall-flag.*⚠ 停滞/, "the flag is an explicit warning, not the old ⏸ glyph");
+  const flagStyle = CSS.slice(CSS.indexOf(".cache-stall-flag {"));
+  assert.match(flagStyle, /color:\s*var\(--red\)/, "the warning is drawn in red");
+  assert.match(flagStyle, /background:\s*var\(--red-bg\)/, "the warning rides a red chip so it reads as an alert");
 });
 
 test("the tooltip tells the user how to recover the hit rate", () => {

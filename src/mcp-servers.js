@@ -2,6 +2,9 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { dataDir } from "./config.js";
 import { restrictToOwner, writeJSON } from "./agents/store.js";
+import { crossProcessLock } from "./accounts.js";
+import { classifyHost } from "./egress.js";
+import { readSettings } from "./settings.js";
 
 /**
  * The registry of MCP servers the user manages once and Lane deploys into
@@ -27,7 +30,7 @@ export const AGENTS = ["claude-desktop", "codex", "zcode"];
 // another. deploy() re-checks against this at the sink, not just normalize.
 export const SERVER_NAME_PATTERN = /^[\w][\w.-]*$/;
 
-export function normalizeServer(raw = {}) {
+export function normalizeServer(raw = {}, { egressMode = "monitor" } = {}) {
   const name = String(raw.name || "").trim();
   if (!name || !SERVER_NAME_PATTERN.test(name)) return { error: "名称需为字母、数字、点、连字符或下划线" };
   const transport = raw.transport === "http" ? "http" : "stdio";
@@ -48,6 +51,27 @@ export function normalizeServer(raw = {}) {
   } else {
     const url = String(raw.url || "").trim();
     if (!/^https?:\/\//.test(url)) return { error: "http 服务需要一个 http(s) 地址" };
+    // The same policy that guards plugin traffic applies to a remote MCP
+    // endpoint: in enforce mode a host outside the upstream families must be
+    // refused at registration, not after a token has been sent to it. The
+    // fetch itself is guarded too (mcp-session / mcp-test) so a redirect
+    // cannot walk around this check.
+    if (egressMode === "enforce") {
+      let host = "";
+      let protocol = "";
+      try {
+        const parsed = new URL(url);
+        host = parsed.hostname.toLowerCase();
+        protocol = parsed.protocol;
+      } catch {}
+      const verdict = classifyHost(host);
+      if (verdict === "third-party") {
+        return { error: `出站策略禁止该 MCP 主机：${host || "(无效地址)"}` };
+      }
+      if (protocol !== "https:") {
+        return { error: `出站策略要求 MCP 地址使用 https：${host || "(无效地址)"}` };
+      }
+    }
     out.url = url;
     if (raw.headers && typeof raw.headers === "object" && !Array.isArray(raw.headers)) {
       const headers = {};
@@ -124,39 +148,63 @@ async function writeServers(rows, env) {
   await restrictToOwner(target).catch(() => {});
 }
 
+// Every mutation below is a read-modify-write of mcp.json. Two IPC calls from
+// the control center (or a second Lane) arriving together used to read the
+// same rows and the later write dropped the earlier one. The in-process queue
+// orders this instance's calls; the cross-process lock covers another Lane.
+const queues = new Map();
+
+function serial(env, work) {
+  const key = file(env);
+  const previous = queues.get(key) || Promise.resolve();
+  const run = () => crossProcessLock(key, work);
+  const next = previous.then(run, run);
+  queues.set(key, next.catch(() => {}));
+  return next;
+}
+
 export async function upsertServer(raw, env = process.env) {
-  const { server, error } = normalizeServer(raw);
+  const settings = await readSettings(env).catch(() => ({ egressMode: "monitor" }));
+  const { server, error } = normalizeServer(raw, { egressMode: settings.egressMode });
   if (error) throw Object.assign(new Error(error), { status: 400 });
-  const rows = await readServersForWrite(env);
-  const at = rows.findIndex((row) => row.name === server.name);
-  if (at >= 0) rows[at] = { ...rows[at], ...server };
-  else rows.push(server);
-  await writeServers(rows, env);
-  return server;
+  return serial(env, async () => {
+    const rows = await readServersForWrite(env);
+    const at = rows.findIndex((row) => row.name === server.name);
+    if (at >= 0) rows[at] = { ...rows[at], ...server };
+    else rows.push(server);
+    await writeServers(rows, env);
+    return server;
+  });
 }
 
 export async function removeServer(name, env = process.env) {
-  const rows = await readServersForWrite(env);
-  const next = rows.filter((row) => row.name !== name);
-  await writeServers(next, env);
-  return rows.length - next.length;
+  return serial(env, async () => {
+    const rows = await readServersForWrite(env);
+    const next = rows.filter((row) => row.name !== name);
+    await writeServers(next, env);
+    return rows.length - next.length;
+  });
 }
 
 export async function setServerEnabled(name, off, env = process.env) {
-  const rows = await readServersForWrite(env);
-  const row = rows.find((entry) => entry.name === name);
-  if (!row) throw Object.assign(new Error("没有这个 MCP 服务"), { status: 404 });
-  row.off = Boolean(off);
-  await writeServers(rows, env);
-  return row;
+  return serial(env, async () => {
+    const rows = await readServersForWrite(env);
+    const row = rows.find((entry) => entry.name === name);
+    if (!row) throw Object.assign(new Error("没有这个 MCP 服务"), { status: 404 });
+    row.off = Boolean(off);
+    await writeServers(rows, env);
+    return row;
+  });
 }
 
 export async function setServerAgents(name, agents, env = process.env) {
-  const rows = await readServersForWrite(env);
-  const row = rows.find((entry) => entry.name === name);
-  if (!row) throw Object.assign(new Error("没有这个 MCP 服务"), { status: 404 });
-  const list = (Array.isArray(agents) ? agents : []).filter((a) => AGENTS.includes(a));
-  row.agents = [...new Set(list)];
-  await writeServers(rows, env);
-  return row;
+  return serial(env, async () => {
+    const rows = await readServersForWrite(env);
+    const row = rows.find((entry) => entry.name === name);
+    if (!row) throw Object.assign(new Error("没有这个 MCP 服务"), { status: 404 });
+    const list = (Array.isArray(agents) ? agents : []).filter((a) => AGENTS.includes(a));
+    row.agents = [...new Set(list)];
+    await writeServers(rows, env);
+    return row;
+  });
 }

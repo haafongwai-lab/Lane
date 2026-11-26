@@ -12,6 +12,20 @@ import { crossProcessLock } from "./accounts.js";
 // credentials with it.
 const file = (env) => path.join(dataDir(env), "settings.json");
 
+// A fresh install has agents still sending the old public credentials and,
+// for Codex, no credential field Lane can write at all. Tightening the data
+// plane on day one would strand those clients, so unkeyed routes stay open
+// for a bounded grace period. Once it lapses they are refused until the user
+// re-connects (which mints a key) or explicitly renews the window. A stored
+// timestamp is authoritative: a value in the past closes the gap immediately.
+const LEGACY_GRACE_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** Whether an unkeyed data-plane route is still within its grace window. */
+export function dataPlaneLegacyAllowed(settings, now = Date.now()) {
+  const until = Number(settings?.dataPlaneLegacyUntil);
+  return Number.isFinite(until) ? now < until : true;
+}
+
 export function normalizePort(value) {
   const port = Number(value);
   if (!Number.isInteger(port) || port < 1024 || port > 65535) return 0;
@@ -58,11 +72,10 @@ export async function readSettings(env = process.env) {
   const hideDsh = stored.hideDsh !== false;
   // Request redaction is on unless explicitly turned off: the feature exists
   // to keep credentials away from the cloud, so the safe default is on.
-  // Personal-data rules (email, phone, ID card, bank card, address) are in
-  // the same family but can be switched off on their own when a task
-  // legitimately handles personal data.
+  // Personal-data rules (email, phone, ID card, bank card, address) are plain
+  // detail rules now: the old header master switch overrode them invisibly,
+  // so the checkboxes are the only place their state lives.
   const redactSecrets = stored.redactSecrets !== false;
-  const redactPersonal = stored.redactPersonal !== false;
   const redactRules = { ...DEFAULT_RULES, ...normalizeRules(stored.redactRules) };
   const redactAllowlist = normalizeList(stored.redactAllowlist);
   const redactCustom = normalizeList(stored.redactCustom);
@@ -71,12 +84,16 @@ export async function readSettings(env = process.env) {
   // visible in the log instead of breaking a chat on first run. "enforce" is
   // an explicit choice once the recorded list has been reviewed.
   const egressMode = normalizeEgressMode(stored.egressMode || DEFAULT_EGRESS_MODE);
+  const storedLegacy = Number(stored.dataPlaneLegacyUntil);
+  const dataPlaneLegacyUntil = Number.isFinite(storedLegacy) && stored.dataPlaneLegacyUntil !== undefined
+    ? storedLegacy
+    : Date.now() + LEGACY_GRACE_MS;
   return {
     port: fromEnv || saved,
+    dataPlaneLegacyUntil,
     source,
     hideDsh,
     redactSecrets,
-    redactPersonal,
     redactRules,
     redactAllowlist,
     redactCustom,
@@ -90,7 +107,6 @@ export async function readSettings(env = process.env) {
 function applyRedactPatch(next, patch = {}) {
   if (typeof patch.hideDsh === "boolean") next.hideDsh = patch.hideDsh;
   if (typeof patch.redactSecrets === "boolean") next.redactSecrets = patch.redactSecrets;
-  if (typeof patch.redactPersonal === "boolean") next.redactPersonal = patch.redactPersonal;
   if (patch.redactRules && typeof patch.redactRules === "object") {
     next.redactRules = { ...(next.redactRules || {}), ...normalizeRules(patch.redactRules) };
   }
@@ -98,6 +114,13 @@ function applyRedactPatch(next, patch = {}) {
   if (Array.isArray(patch.redactCustom)) next.redactCustom = normalizeList(patch.redactCustom);
   if (typeof patch.egressMode === "string") next.egressMode = normalizeEgressMode(patch.egressMode);
   if (typeof patch.pluginAutoUpdate === "boolean") next.pluginAutoUpdate = patch.pluginAutoUpdate;
+  // A number means "grant until this epoch-ms"; a boolean true renews one full
+  // window from now, so a switch in the settings page needs no clock math.
+  if (typeof patch.dataPlaneLegacyUntil === "number" && Number.isFinite(patch.dataPlaneLegacyUntil)) {
+    next.dataPlaneLegacyUntil = patch.dataPlaneLegacyUntil;
+  } else if (patch.dataPlaneLegacyUntil === true) {
+    next.dataPlaneLegacyUntil = Date.now() + LEGACY_GRACE_MS;
+  }
 }
 
 // Every settings write is a read-merge-write of one file. Two switches flipped
@@ -158,5 +181,8 @@ async function mergeSettings(patch, env) {
   }
   if (!stored || typeof stored !== "object" || Array.isArray(stored)) stored = {};
   delete stored.source;
+  // Drop the retired master switch on the next write. Left in place it would
+  // keep telling an older build to override the detail rules the user can see.
+  delete stored.redactPersonal;
   return { ...stored, ...patch };
 }

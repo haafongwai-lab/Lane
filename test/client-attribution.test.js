@@ -25,6 +25,26 @@ test("an x-api-key client sends the same mark", () => {
   assert.equal(messagesClientAgent(req({ "x-api-key": GATEWAY_TOKEN })), "claude-desktop");
 });
 
+test("a minted per-install key identifies Claude Desktop without a User-Agent", () => {
+  // Once a real key exists the public GATEWAY_TOKEN is refused, so it can no
+  // longer be the durable mark the header comment talks about. The key Lane
+  // wrote into Claude's profile must serve that purpose instead.
+  const key = "a".repeat(64);
+  assert.equal(
+    messagesClientAgent(req({ authorization: `Bearer ${key}` }), { "claude-desktop": key }),
+    "claude-desktop"
+  );
+  assert.equal(
+    messagesClientAgent(req({ "x-api-key": key }), { "claude-desktop": key }),
+    "claude-desktop"
+  );
+  assert.equal(
+    messagesClientAgent(req({ authorization: `Bearer ${key}` }), { "claude-desktop": "b".repeat(64) }),
+    "zcode",
+    "another key is not Claude's mark"
+  );
+});
+
 test("ZCode keeps its own attribution", () => {
   // ZCode's own key is not Claude Desktop's token; a plain Anthropic request
   // from it must stay zcode, not become claude-desktop.

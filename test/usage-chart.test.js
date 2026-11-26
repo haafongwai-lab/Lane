@@ -119,3 +119,89 @@ test("account line styles keep the markers readable in both themes", () => {
   assert.match(CSS, /\.trend-account-dot \{/);
   assert.match(CSS, /:root\[data-theme="dark"\] \.trend-account-dot/);
 });
+
+// ---- the per-model donut shares out requests, not credits -----------------
+
+const pieFrom = APP.indexOf("const MODEL_COLORS =");
+const pieTo = APP.indexOf("// A cache prefix that stops growing", pieFrom);
+const pieBody = APP.slice(pieFrom, pieTo);
+const modelSlices = new Function(pieBody + "\nreturn modelSlices;")();
+const modelPieSvg = new Function("esc", pieBody + "\nreturn modelPieSvg;")((v) => String(v ?? ""));
+
+function renderModels(models, totals) {
+  const center = { num: { textContent: "" }, cap: { textContent: "" } };
+  const handlers = {};
+  const chart = {
+    classList: { add() {}, remove() {} },
+    querySelector: (selector) => (selector === ".pie-num" ? center.num : center.cap),
+    querySelectorAll: () => [],
+    addEventListener: (type, fn) => { handlers[type] = fn; }
+  };
+  const node = { innerHTML: "", querySelector: () => chart, querySelectorAll: () => [] };
+  const render = new Function(
+    "$", "esc", "credits", "rmb", "compact", "percent", "rateBadge", "matchMedia",
+    pieBody + "\nreturn renderUsageModels;"
+  )(
+    () => node, (v) => String(v ?? ""), (v) => String(v ?? ""), (v) => String(v ?? ""),
+    (v) => String(v ?? ""), (v) => `${(Number(v) * 100).toFixed(1)}%`,
+    () => ({ tone: "", text: "" }), () => ({ matches: true })
+  );
+  render(models, totals);
+  return { html: node.innerHTML, chart, center, handlers };
+}
+
+test("the donut slices by request count, including models the upstream never billed", () => {
+  const models = [
+    { model: "wb", requests: 3, credits: 12 },
+    { model: "ca", requests: 20, credits: 0, unbilledRequests: 20 },
+    { model: "tr", requests: 1, credits: 0 }
+  ];
+  const { slices, kept, rest } = modelSlices(models);
+  assert.deepEqual(slices.map(({ name, requests, share }) => [name, requests, Number(share.toFixed(3))]), [
+    ["ca", 20, 0.833],
+    ["wb", 3, 0.125],
+    ["tr", 1, 0.042]
+  ]);
+  assert.equal(kept.length, 3);
+  assert.equal(rest.length, 0);
+});
+
+test("the tail folds by requests, so a credit-free model can lead the ring", () => {
+  const models = Array.from({ length: 8 }, (_, i) => ({
+    model: `m${i}`, requests: i === 7 ? 100 : 8 - i, credits: i === 7 ? 0 : i
+  }));
+  const { slices, kept, rest } = modelSlices(models);
+  assert.equal(kept.length, 6);
+  assert.equal(slices[6].name, "其他 2 个模型", "the grey slice holds the request tail");
+  assert.equal(slices[0].name, "m7", "most requests leads even with no billed credits");
+  assert.ok(Math.abs(slices.reduce((sum, slice) => sum + slice.share, 0) - 1) < 1e-9);
+});
+
+test("the donut centre and hover report request counts, never credits", () => {
+  const { slices } = modelSlices([{ model: "wb", requests: 1200, credits: 5 }]);
+  const totals = { requests: 1200, credits: 5 };
+  const svg = modelPieSvg(slices, totals);
+  assert.match(svg, /aria-label="按模型的请求次数占比"/);
+  assert.match(svg, /<text class="pie-num"[^>]*>1,200<\/text>/);
+  assert.match(svg, /<text class="pie-cap"[^>]*>次请求<\/text>/);
+  assert.doesNotMatch(svg, /积分|¥/);
+
+  const { html, center, handlers } = renderModels([{ model: "wb", requests: 1200, credits: 5 }], totals);
+  assert.match(html, /aria-label="按模型的请求次数占比"/);
+  const hover = () => handlers.mouseover({ target: { closest: () => ({ dataset: { i: "0" } }) } });
+  const leave = () => handlers.mouseout({ target: { closest: () => ({ dataset: { i: "0" } }) } });
+  hover();
+  assert.equal(center.num.textContent, "1,200");
+  assert.match(center.cap.textContent, /^wb · /);
+  leave();
+  assert.equal(center.num.textContent, "1,200");
+  assert.equal(center.cap.textContent, "次请求");
+});
+
+test("the trend headline reports requests only, with no credit figure", () => {
+  const from = APP.indexOf("function renderUsage()");
+  const to = APP.indexOf("function renderUsageChart(", from);
+  const headline = APP.slice(from, to);
+  assert.match(headline, /\$\("#usage-summary"\)\.innerHTML = `<b>\$\{totals\.requests\}<\/b> 次请求`;/);
+  assert.doesNotMatch(headline, /积分/);
+});

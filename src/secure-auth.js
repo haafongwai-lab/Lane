@@ -15,6 +15,15 @@ import { execFile } from "node:child_process";
  */
 
 const PREFIX = "dpapi:";
+// A DPAPI failure makes protectText fall back to plaintext. Callers cannot see
+// the console.error, so record the degraded state here and let the control
+// status report it — a user auditing "are my tokens encrypted?" needs an
+// answer in the app, not only in a log file nobody reads.
+let degradedReason = "";
+export function protectionDegraded() {
+  return degradedReason ? { degraded: true, reason: degradedReason } : { degraded: false, reason: "" };
+}
+
 // Status polling reads accounts.json repeatedly; DPAPI is deliberately slow.
 // Keep the last few decrypted values in memory, keyed by the exact ciphertext,
 // so only a changed file pays the PowerShell round trip.
@@ -75,7 +84,8 @@ export async function protectText(text) {
     // blocked): keep the app usable; restrictToOwner still limits the file.
     // The degradation is announced, not silent — a user auditing "is my
     // token encrypted?" has to be able to see the answer in the log.
-    console.error("DPAPI 不可用，凭据将以明文保存（仍限制为当前用户可读）:", error?.message || error);
+    degradedReason = String(error?.message || error || "unknown DPAPI error");
+    console.error("DPAPI 不可用，凭据将以明文保存（仍限制为当前用户可读）:", degradedReason);
     return text;
   }
 }

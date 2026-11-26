@@ -97,13 +97,55 @@ function stripJsonComments(text) {
     out += ch;
     i += 1;
   }
-  return out.replace(/,\s*([}\]])/g, "$1");
+  return out;
+}
+
+// Trailing commas are legal JSONC but not JSON. Remove them outside strings
+// only: a blind regex also rewrites a string value that happens to contain
+// ",}" or "],", silently changing the user's setting before Lane writes it
+// back. Comments have already been stripped at this point, so only whitespace
+// can sit between the comma and the closing bracket.
+function stripTrailingCommas(text) {
+  let out = "";
+  let i = 0;
+  let quote = "";
+  while (i < text.length) {
+    const ch = text[i];
+    if (quote) {
+      out += ch;
+      if (ch === "\\" && i + 1 < text.length) {
+        out += text[i + 1];
+        i += 2;
+        continue;
+      }
+      if (ch === quote) quote = "";
+      i += 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === ",") {
+      let j = i + 1;
+      while (j < text.length && /\s/.test(text[j])) j += 1;
+      if (j < text.length && (text[j] === "}" || text[j] === "]")) {
+        i = j;
+        continue;
+      }
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
 }
 
 function parseJsonc(text, where) {
   if (!String(text || "").trim()) return null;
   try {
-    return JSON.parse(stripJsonComments(String(text)).replace(/,\s*([}\]])/g, "$1"));
+    return JSON.parse(stripTrailingCommas(stripJsonComments(String(text))));
   } catch (error) {
     throw new Error(`${where} is not valid JSON: ${error.message}`);
   }
@@ -194,6 +236,33 @@ function patchJsoncStringKey(text, key, value) {
       i += 1;
       continue;
     }
+    // The key quote must be recognised before entering string mode. If the
+    // generic quote branch above ran first, it consumed the opening quote of
+    // every key, so the encoded-key test below could never match and the
+    // comment-preserving patch never happened (the whole file was rewritten
+    // instead, dropping the user's comments).
+    if (depth === 1 && ch === '"' && src.startsWith(encoded, i)) {
+      let j = i + encoded.length;
+      while (j < src.length && /\s/.test(src[j])) j += 1;
+      if (src[j] === ":") {
+        j += 1;
+        while (j < src.length && /\s/.test(src[j])) j += 1;
+        if (src[j] !== '"') return null;
+        let end = j + 1;
+        while (end < src.length) {
+          if (src[end] === "\\") { end += 2; continue; }
+          if (src[end] === '"') { end += 1; break; }
+          end += 1;
+        }
+        if (end > src.length) return null;
+        return src.slice(0, j) + JSON.stringify(value) + src.slice(end);
+      }
+      // Not the key we are after — scan the string (and its closing quote)
+      // with the normal string branch so a nested or repeated match is safe.
+      quote = ch;
+      i += 1;
+      continue;
+    }
     if (ch === '"' || ch === "'") { quote = ch; i += 1; continue; }
     if (ch === "/" && src[i + 1] === "/") { while (i < src.length && src[i] !== "\n") i += 1; continue; }
     if (ch === "/" && src[i + 1] === "*") {
@@ -204,22 +273,6 @@ function patchJsoncStringKey(text, key, value) {
     }
     if (ch === "{" || ch === "[") { depth += 1; i += 1; continue; }
     if (ch === "}" || ch === "]") { depth -= 1; i += 1; continue; }
-    if (depth === 1 && ch === '"' && src.startsWith(encoded, i)) {
-      let j = i + encoded.length;
-      while (j < src.length && /\s/.test(src[j])) j += 1;
-      if (src[j] !== ":") { i += 1; continue; }
-      j += 1;
-      while (j < src.length && /\s/.test(src[j])) j += 1;
-      if (src[j] !== '"') return null;
-      let end = j + 1;
-      while (end < src.length) {
-        if (src[end] === "\\") { end += 2; continue; }
-        if (src[end] === '"') { end += 1; break; }
-        end += 1;
-      }
-      if (end > src.length) return null;
-      return src.slice(0, j) + JSON.stringify(value) + src.slice(end);
-    }
     i += 1;
   }
   return null;

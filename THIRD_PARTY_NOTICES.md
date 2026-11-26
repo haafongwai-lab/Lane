@@ -9,8 +9,8 @@ with them.
 Lane uses a copy of `@magpie-community/opencode-workbuddy-auth` for WorkBuddy
 sign-in, token refresh, model discovery and request handling.
 
-- Version: `0.2.37`, unmodified. `index.mjs` SHA-256:
-  `3B44D8BAD00B855C6001BC6EC37D69340F62C3A323DE7A2037A59607C1C0471E`
+- Version: `0.2.38`, unmodified. `index.mjs` SHA-256:
+  `4954894FFE71269E064D5634ADF505B60BBFA14AF51700E5D116BA5A6C28FC5B`
 - License: MIT — see `vendor/workbuddy-auth/LICENSE`
   (Copyright (c) 2026 magpie-community contributors)
 - Upstream: <https://github.com/magpie-community/plugins/tree/main/packages/workbuddy>
@@ -91,8 +91,8 @@ Lane uses a copy of `@magpie-community/opencode-qoder-auth` for Qoder and
 Qoder CN sign-in, model discovery, usage, the daily check-in and chat
 requests.
 
-- Version: `0.2.71`. `index.mjs` SHA-256:
-  `3A0EFF3997D17322F430C449256C7BBA0406A5C89DE83DFEEB6E60BABA1F53F2`
+- Version: `0.2.73`. `index.mjs` SHA-256:
+  `D761219A6F7C14334FE1248DEA97207C5423520282D5EE18131E1B237A396146`
 - License: MIT. The package ships `LICENSE-CLIProxyAPI`, kept at
   `vendor/qoder-auth/LICENSE` (Copyright (c) 2025-2005.9 Luis Pater;
   2025.9-present Router-For.ME)

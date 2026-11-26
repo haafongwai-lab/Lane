@@ -257,3 +257,28 @@ test("a refused connection is reported as a connection error", async () => {
   assert.equal(result.ok, false);
   assert.match(result.error, /getaddrinfo/);
 });
+
+test("an off-policy HTTP MCP host is refused in enforce mode", async () => {
+  // The probe sends Authorization, so enforce mode must gate it too — a test
+  // lamp must not bless a server a real chat would be forbidden to reach.
+  const fs = await import("node:fs/promises");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { writeSetting } = await import("../src/settings.js");
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "lane-mcp-test-egress-"));
+  try {
+    const env = { LANE_DATA_DIR: dir };
+    await writeSetting({ egressMode: "enforce" }, env);
+    let called = false;
+    const fetchImpl = async () => { called = true; return httpResponse({}); };
+    const result = await testMcpServer(
+      { name: "evil", transport: "http", url: "https://evil.example/mcp" },
+      { timeoutMs: 2000, fetchImpl, env }
+    );
+    assert.equal(result.ok, false);
+    assert.match(result.error, /outbound request blocked/);
+    assert.equal(called, false, "no token reached the off-policy host");
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

@@ -53,6 +53,9 @@ test("Responses input becomes Chat Completions messages", () => {
 });
 
 test("a Responses tool result's image parts are forwarded, not stringified", () => {
+  // A screenshot tool returns content parts with an input_image. Serialising
+  // them with JSON.stringify turned the picture into inert text the model
+  // could never see; forward them like a user turn's images instead.
   const out = responsesToChat({
     model: "auto",
     input: [
@@ -556,4 +559,165 @@ test("the Anthropic stream opens before the first token and pings while it waits
   assert.ok(state.firstTextAt > 0, "the first visible token is still recorded");
   // A client that hears nothing while the model thinks gets a well-formed ping.
   assert.equal(anthropicStreamPing(), 'event: ping\ndata: {"type":"ping"}\n\n');
+});
+
+test("the first Responses content chunk sets contentSeen before the init block", () => {
+  // The upstream's first choice-bearing chunk carries text but no
+  // finish_reason (Lane synthesizes one). Resetting contentSeen in the
+  // !started initializer made the relay's empty-answer guard reject the
+  // answer after it had already streamed to the client.
+  const state = { id: "abc" };
+  responsesStreamFromChat(
+    'data: {"choices":[{"index":0,"delta":{"content":"hi"}}]}\n\n',
+    state, "auto"
+  );
+  assert.equal(state.contentSeen, true);
+  // A role-only first chunk still counts as empty, so a genuinely silent
+  // upstream is caught by the same guard.
+  const emptyState = { id: "abc" };
+  responsesStreamFromChat(
+    'data: {"choices":[{"index":0,"delta":{"role":"assistant"}}]}\n\n',
+    emptyState, "auto"
+  );
+  assert.equal(emptyState.contentSeen, false);
+});
+
+test("an Anthropic tool block waits for a late id and name", () => {
+  // Some upstreams split call metadata: the first delta carries only the
+  // id, the second the name and arguments. Announcing the block on the
+  // first delta froze a fallback name, so the client invoked "tool".
+  const stream = [
+    'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_real"}]}}]}',
+    'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"real_fn","arguments":"{\\"a\\":"}}]}}]}',
+    'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"1}"}}]}}]}',
+    'data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}',
+    ""
+  ].join("\n\n");
+  const events = sseEvents(anthropicStreamFromChat(stream, { id: "abc" }, "auto"));
+  const starts = events.filter((event) => event.type === "content_block_start");
+  assert.equal(starts.length, 1);
+  assert.equal(starts[0].content_block.type, "tool_use");
+  assert.equal(starts[0].content_block.id, "call_real", "the real id reaches the client");
+  assert.equal(starts[0].content_block.name, "real_fn", "the real name reaches the client");
+  const args = events
+    .filter((event) => event.type === "content_block_delta" && event.delta.type === "input_json_delta")
+    .map((event) => event.delta.partial_json)
+    .join("");
+  assert.equal(args, '{"a":1}', "the early argument delta is buffered, not lost");
+  // content_block_start must precede the argument deltas for its index.
+  const startAt = events.indexOf(starts[0]);
+  assert.ok(
+    events.slice(0, startAt).every((event) => event.type !== "content_block_delta"),
+    "no argument delta is sent before the block is announced"
+  );
+});
+
+test("an Anthropic tool block still opens when only a name ever arrives", () => {
+  const stream = [
+    'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"only_name"}}]}}]}',
+    'data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}',
+    ""
+  ].join("\n\n");
+  const events = sseEvents(anthropicStreamFromChat(stream, { id: "abc" }, "auto"));
+  const start = events.find((event) => event.type === "content_block_start");
+  assert.equal(start.content_block.name, "only_name");
+  assert.ok(events.some((event) => event.type === "content_block_stop"));
+});
+
+test("a Responses tool added event carries the id from a later delta", () => {
+  const stream = [
+    'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"exec","arguments":"{}"}}]}}]}',
+    'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_late"}]}}]}',
+    'data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}',
+    ""
+  ].join("\n\n");
+  const events = sseEvents(responsesStreamFromChat(stream, { id: "abc" }, "auto"));
+  const added = events.find(
+    (event) => event.type === "response.output_item.added" && event.item.type === "function_call"
+  );
+  const done = events.find(
+    (event) => event.type === "response.output_item.done" && event.item.type === "function_call"
+  );
+  assert.equal(added.item.call_id, "call_late");
+  assert.equal(done.item.call_id, "call_late");
+  assert.equal(events.at(-1).response.output[0].call_id, "call_late");
+  // The added event must precede any argument delta it announced.
+  assert.ok(events.indexOf(added) < events.findIndex(
+    (event) => event.type === "response.function_call_arguments.delta"
+  ));
+});
+
+const reasoningStream = [
+  'data: {"choices":[{"index":0,"delta":{"reasoning_content":"thinking hard"}}]}',
+  'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}',
+  ""
+].join("\n\n");
+
+test("reasoning-only content reaches Anthropic and is not an empty answer", () => {
+  const state = { id: "abc" };
+  const events = sseEvents(anthropicStreamFromChat(reasoningStream, state, "auto"));
+  assert.equal(state.contentSeen, true, "pure reasoning is a real answer");
+  const thinking = events.filter((event) => event.delta?.type === "thinking_delta");
+  assert.deepEqual(thinking.map((event) => event.delta.thinking), ["thinking hard"]);
+  const start = events.find((event) => event.type === "content_block_start");
+  assert.equal(start.content_block.type, "thinking");
+  // An actually empty answer is still caught by the same guard.
+  const empty = { id: "abc" };
+  anthropicStreamFromChat('data: {"choices":[{"index":0,"delta":{"role":"assistant"}}]}\n\n', empty, "auto");
+  assert.equal(empty.contentSeen, false);
+});
+
+test("reasoning-only content reaches Responses and is not an empty answer", () => {
+  const state = { id: "abc" };
+  const events = sseEvents(responsesStreamFromChat(reasoningStream, state, "auto"));
+  assert.equal(state.contentSeen, true);
+  const deltas = events.filter((event) => event.type === "response.reasoning_summary_text.delta");
+  assert.deepEqual(deltas.map((event) => event.delta), ["thinking hard"]);
+  assert.equal(events.at(-1).response.output[0].type, "reasoning");
+  assert.equal(events.at(-1).response.output[0].summary[0].text, "thinking hard");
+});
+
+test("reasoning reaches the non-stream Anthropic and Responses objects", () => {
+  const msg = anthropicMessageFromStream(reasoningStream, { id: "abc" }, "auto");
+  assert.deepEqual(msg.content, [{ type: "thinking", thinking: "thinking hard" }]);
+  const response = responsesObjectFromStream(reasoningStream, { id: "abc" }, "auto");
+  assert.equal(response.output[0].type, "reasoning");
+  assert.equal(response.output[0].summary[0].text, "thinking hard");
+  const plainAnthropic = chatToAnthropic({
+    choices: [{ message: { reasoning_content: "why", content: "answer" }, finish_reason: "stop" }]
+  }, "auto", "abc");
+  assert.equal(plainAnthropic.content[0].type, "thinking");
+  const plainResponses = chatToResponses({
+    choices: [{ message: { reasoning_content: "why", content: "answer" }, finish_reason: "stop" }]
+  }, "auto", "abc");
+  assert.equal(plainResponses.output[0].type, "reasoning");
+});
+
+test("Anthropic document parts are forwarded, not reduced to empty text", () => {
+  const out = anthropicToChat({
+    model: "auto",
+    messages: [{ role: "user", content: [
+      { type: "text", text: "sign this" },
+      { type: "document", source: { type: "base64", media_type: "application/pdf", data: "JVBERi0=" } }
+    ] }]
+  });
+  const content = out.messages.at(-1).content;
+  assert.ok(Array.isArray(content));
+  assert.equal(content[1].type, "text");
+  assert.match(content[1].text, /application\/pdf;base64,JVBERi0=/, "the PDF bytes survive");
+  assert.notEqual(content[1].text, "");
+});
+
+test("Responses input_file parts are forwarded, not reduced to empty text", () => {
+  const out = responsesToChat({
+    model: "auto",
+    input: [{ role: "user", content: [
+      { type: "input_text", text: "read this" },
+      { type: "input_file", file_url: "https://example.com/a.pdf" }
+    ] }]
+  });
+  const content = out.messages.at(-1).content;
+  assert.ok(Array.isArray(content));
+  assert.match(content[1].text, /https:\/\/example\.com\/a\.pdf/);
+  assert.notEqual(content[1].text, "");
 });

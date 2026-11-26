@@ -25,6 +25,13 @@ async function tempEnv(t) {
   return { LANE_DATA_DIR: root };
 }
 
+/** An external install as the updater leaves it: package.json plus entry. */
+async function seedCopy(dir, version) {
+  await fs.mkdir(dir, { recursive: true });
+  await fs.writeFile(path.join(dir, "package.json"), JSON.stringify({ name: "x", version }));
+  await fs.writeFile(path.join(dir, "index.mjs"), `// ${version}\n`);
+}
+
 test("the built-in copies are listed with their real versions and licenses", async (t) => {
   const env = await tempEnv(t);
   const rows = await listPlugins(env);
@@ -49,6 +56,30 @@ test("a provider loads the built-in copy until an external install exists", asyn
   assert.equal(installed.path, target);
   const externalUrl = await pluginEntryUrl("trae-auth", env);
   assert.equal(externalUrl.href, new URL(`file:///${target.replaceAll("\\", "/")}/index.mjs`).href);
+});
+
+test("a newer external copy is the one a provider loads", async (t) => {
+  const env = await tempEnv(t);
+  const target = path.join(pluginRoot(env), "trae-auth");
+  await seedCopy(target, "0.9.9");
+  const url = await pluginEntryUrl("trae-auth", env);
+  assert.equal(url.href, new URL(`file:///${target.replaceAll("\\", "/")}/index.mjs`).href);
+});
+
+test("an external copy older than the built-in one cannot shadow it", async (t) => {
+  const env = await tempEnv(t);
+  const target = path.join(pluginRoot(env), "trae-auth");
+  await seedCopy(target, "0.2.27");
+
+  const url = await pluginEntryUrl("trae-auth", env);
+  assert.match(url.href, /vendor\/trae-auth\/index\.mjs$/, "the newer vendored copy runs");
+
+  const info = await pluginInfo("trae-auth", env);
+  assert.equal(info.installed, false, "the stale directory is not the loaded copy");
+  assert.equal(info.version, "0.2.44", "the built-in version is reported");
+  assert.deepEqual(info.shadowed, { version: "0.2.27", path: target },
+    "the ignored copy is named, not silently forgotten");
+  assert.equal(info.canRollback, true, "the page can still remove it");
 });
 
 test("the archived npm tarball still yields the vendored file's provenance", async () => {

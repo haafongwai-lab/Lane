@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { RequestJournal } from "../src/request-journal.js";
 import { writeAccounts, loadAccounts } from "../src/accounts.js";
+import { ensureAgentKey, readAgentKeys } from "../src/agent-keys.js";
 import { inspectRequest } from "../src/egress-paths.js";
 
 function tempDir(t) {
@@ -66,6 +67,28 @@ test("legacy migration lets the newer log row win over the old array's copy", (t
   const [row] = journal.list();
   assert.equal(row.status, "complete");
   assert.equal(row.outputTokens, 120);
+});
+
+test("two simultaneous ensureAgentKey calls mint one key, never overwrite", async (t) => {
+  // Both connectors can wire themselves in the same tick. They use the
+  // `agents-wiring` lock for their own config files, but both reach here for
+  // the shared key file; without a per-key queue the second write replaced
+  // the first and left one agent holding a key that is no longer on file.
+  const dir = tempDir(t);
+  const env = { LANE_DATA_DIR: dir };
+  const [first, second] = await Promise.all([
+    ensureAgentKey("codex", env),
+    ensureAgentKey("codex", env)
+  ]);
+  assert.equal(first, second, "both callers see the same key");
+  assert.equal((await readAgentKeys(env)).codex, first);
+  assert.equal(await ensureAgentKey("codex", env), first, "a later caller keeps the existing key");
+
+  // Different agents keep distinct keys in the same file.
+  const vscode = await ensureAgentKey("vscode", env);
+  const keys = await readAgentKeys(env);
+  assert.deepEqual(Object.keys(keys).sort(), ["codex", "vscode"]);
+  assert.notEqual(keys.vscode, keys.codex);
 });
 
 test("CodeArts chat traffic is classified as chat, including its thinking field", () => {

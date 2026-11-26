@@ -112,19 +112,53 @@ function toolOutputContent(output) {
 function responseContent(content) {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
-  if (!content.some((part) => part?.type === "input_image")) return textOf(content);
+  if (!content.some((part) => part?.type === "input_image" || part?.type === "input_file")) {
+    return textOf(content);
+  }
   return content.map((part) => {
     if (part.type === "input_image") {
       return { type: "image_url", image_url: { url: part.image_url || dataURLOf(part.source) } };
     }
+    if (part.type === "input_file") return { type: "text", text: fileAsText(part) };
     return { type: "text", text: part.text || "" };
   });
+}
+
+// Chat Completions has no file part; the closest shape the upstream takes is
+// text, so a PDF/file input is forwarded as a labelled data-URI or reference
+// instead of collapsing into the empty string a plain text part produced.
+function fileAsText(part) {
+  if (typeof part.file_url === "string" && part.file_url) return `[file] ${part.file_url}`;
+  if (part.file_id) return `[file id: ${part.file_id}]`;
+  // Responses names the inline base64 `file_data` and the filename
+  // separately; forward both so the bytes do not vanish.
+  if (typeof part.file_data === "string" && part.file_data) {
+    const name = part.filename ? ` ${part.filename}` : "";
+    const media = part.filename?.endsWith(".pdf") ? "application/pdf" : "application/octet-stream";
+    return `[file${name}: ${media};base64,${part.file_data}]`;
+  }
+  const source = part.source;
+  if (source && typeof source === "object") {
+    if (source.type === "base64" && source.data) {
+      return `[file: ${source.media_type || "application/octet-stream"}] ${dataURLOf(source)}`;
+    }
+    if (source.type === "url" && source.url) return `[file] ${source.url}`;
+  }
+  return "[unsupported file input]";
 }
 
 export function chatToResponses(payload, model, id) {
   const choice = payload?.choices?.[0];
   const message = choice?.message || {};
   const output = [];
+  if (message.reasoning_content) {
+    output.push({
+      id: `rs_${id}`,
+      type: "reasoning",
+      status: "completed",
+      summary: [{ type: "summary_text", text: message.reasoning_content }]
+    });
+  }
   if (message.content) {
     output.push({
       id: `msg_${id}`,
@@ -193,22 +227,19 @@ export function responsesStreamFromChat(chunkText, state, model) {
       responseId = payload.id.startsWith("resp_") ? payload.id : `resp_${payload.id}`;
       state.responseId = responseId;
     }
-    // What the upstream actually answered with. `started` only says a
-    // choice-bearing event arrived — a role-only or empty delta sets it — so
-    // the relay's empty-answer guard reads this flag instead. Without it an
-    // upstream that ends after its role chunk produced a "completed"
-    // response with an empty output.
-    if (delta.content || delta.tool_calls?.length || choice.finish_reason) {
-      state.contentSeen = true;
-    }
     if (!state.started) {
       state.started = true;
       // Explicitly false, not left undefined: the relay's guard reads
       // `contentSeen ?? started`, and an undefined flag would fall back to
-      // the "started" answer this one exists to correct.
+      // the "started" answer this one exists to correct. This initializer
+      // must run BEFORE the content check below — setting it afterwards
+      // would wipe out a first chunk that already carried content (and no
+      // finish_reason), making the relay's empty-answer guard reject a
+      // perfectly good answer. Mirrors anthropic.js, which initializes first.
       state.contentSeen = false;
       state.items = [];
       state.nextOutputIndex = 0;
+      state.nextAdded = 0;
       out.push(sseData({
         type: "response.created",
         response: {
@@ -220,15 +251,34 @@ export function responsesStreamFromChat(chunkText, state, model) {
         }
       }));
     }
+    // What the upstream actually answered with. `started` only says a
+    // choice-bearing event arrived — a role-only or empty delta sets it — so
+    // the relay's empty-answer guard reads this flag instead. Without it an
+    // upstream that ends after its role chunk produced a "completed"
+    // response with an empty output.
+    if (delta.content || delta.reasoning_content || delta.tool_calls?.length || choice.finish_reason) {
+      state.contentSeen = true;
+    }
     // A delta after response.completed would announce an item the completed
     // response does not carry; the upstream has finished speaking.
     if (state.finished) continue;
+    if (delta.reasoning_content) {
+      const reasoning = ensureResponsesReasoning(out, state);
+      emitResponsesDelta(out, reasoning, sseData({
+        type: "response.reasoning_summary_text.delta",
+        item_id: reasoning.value.itemId,
+        output_index: reasoning.value.outputIndex,
+        summary_index: 0,
+        delta: delta.reasoning_content
+      }));
+      state.reasoning = `${state.reasoning || ""}${delta.reasoning_content}`;
+    }
     if (delta.content) {
       const message = ensureResponsesMessage(out, state);
-      out.push(sseData({
+      emitResponsesDelta(out, message, sseData({
         type: "response.output_text.delta",
-        item_id: message.itemId,
-        output_index: message.outputIndex,
+        item_id: message.value.itemId,
+        output_index: message.value.outputIndex,
         content_index: 0,
         delta: delta.content
       }));
@@ -273,6 +323,7 @@ export function responsesObjectFromStream(chunkText, state, model) {
   }
   const output = [];
   let text = "";
+  let reasoning = "";
   const calls = new Map();
   let usage = {};
   for (const payload of events) {
@@ -292,11 +343,12 @@ export function responsesObjectFromStream(chunkText, state, model) {
     if (!choice) continue;
     const delta = choice.delta || {};
     // The same "usable" bar the streaming converter applies when it raises
-    // state.started: words, tool calls, or a finish decision.
-    if (delta.content || delta.tool_calls?.length || choice.finish_reason) {
+    // state.started: words, reasoning, tool calls, or a finish decision.
+    if (delta.content || delta.reasoning_content || delta.tool_calls?.length || choice.finish_reason) {
       state.started = true;
       state.contentSeen = true;
     }
+    if (delta.reasoning_content) reasoning += delta.reasoning_content;
     if (delta.content) text += delta.content;
     for (const part of delta.tool_calls || []) {
       const index = part.index ?? 0;
@@ -314,6 +366,14 @@ export function responsesObjectFromStream(chunkText, state, model) {
       call.arguments += part.function?.arguments || "";
     }
     if (choice.finish_reason) usage = payload.usage || usage;
+  }
+  if (reasoning) {
+    output.push({
+      id: `rs_${state.id}`,
+      type: "reasoning",
+      status: "completed",
+      summary: [{ type: "summary_text", text: reasoning }]
+    });
   }
   if (text) {
     output.push({
@@ -352,68 +412,128 @@ export function responsesObjectFromStream(chunkText, state, model) {
   };
 }
 
+// output_item.added freezes the call_id an in-flight function call is keyed
+// by; there is no event that revises it. Some upstreams send the id in a
+// later delta, so the added event waits until the real id is known (or until
+// finish, when a fallback is the best available). Added events are emitted
+// in output order so a waiting call cannot let a later item start early.
+function addedItem(item) {
+  const base = { id: item.itemId, status: "in_progress" };
+  if (item.kind === "function_call") {
+    return {
+      ...base, type: "function_call", call_id: item.callId,
+      name: item.name, arguments: ""
+    };
+  }
+  if (item.kind === "reasoning") {
+    return { ...base, type: "reasoning", summary: [] };
+  }
+  return { ...base, type: "message", role: "assistant", content: [] };
+}
+
+function flushResponsesAdded(out, state) {
+  state.items ||= [];
+  while (state.nextAdded < state.items.length) {
+    const entry = state.items[state.nextAdded];
+    if (!entry.ready) break;
+    if (!entry.added) {
+      entry.added = true;
+      out.push(sseData({
+        type: "response.output_item.added",
+        output_index: entry.value.outputIndex,
+        item: addedItem(entry.value)
+      }));
+      // Argument deltas that arrived before the real id was known are
+      // released now, after the added event that announced the item.
+      if (entry.value.pendingDeltas?.length) {
+        out.push(...entry.value.pendingDeltas);
+        entry.value.pendingDeltas = [];
+      }
+    }
+    state.nextAdded += 1;
+  }
+}
+
+// A delta for an item whose added event is still waiting on an earlier item
+// is buffered, never written early: clients key deltas by an announced
+// item_id and output_index.
+function emitResponsesDelta(out, entry, delta) {
+  if (entry.added) out.push(delta);
+  else entry.value.pendingDeltas.push(delta);
+}
+
 function emitResponsesTool(out, state, call) {
   const index = call.index ?? 0;
   state.calls ||= new Map();
-  let item = state.calls.get(index);
-  if (!item) {
-    item = {
-      itemId: `fc_${call.id || `${state.id}_${index}`}`,
-      callId: call.id || `call_${state.id}_${index}`,
+  let entry = state.calls.get(index);
+  if (!entry) {
+    const id = call.id || `call_${state.id}_${index}`;
+    const item = {
+      kind: "function_call",
+      itemId: `fc_${id}`,
+      callId: id,
       name: call.function?.name || "tool",
       outputIndex: state.nextOutputIndex++,
-      arguments: ""
+      arguments: "",
+      pendingDeltas: []
     };
-    state.calls.set(index, item);
-    state.items.push({ type: "function_call", value: item });
-    out.push(sseData({
-      type: "response.output_item.added",
-      output_index: item.outputIndex,
-      item: {
-        id: item.itemId,
-        type: "function_call",
-        status: "in_progress",
-        call_id: item.callId,
-        name: item.name,
-        arguments: ""
-      }
-    }));
+    entry = { type: "function_call", value: item, ready: Boolean(call.id) };
+    state.calls.set(index, entry);
+    state.items.push(entry);
   }
-  if (call.id) item.callId = call.id;
+  const item = entry.value;
+  if (call.id) {
+    item.callId = call.id;
+    item.itemId = `fc_${call.id}`;
+    entry.ready = true;
+  }
   if (call.function?.name) item.name = call.function.name;
   if (call.function?.arguments) {
     item.arguments += call.function.arguments;
-    out.push(sseData({
+    const delta = sseData({
       type: "response.function_call_arguments.delta",
       item_id: item.itemId,
       output_index: item.outputIndex,
       delta: call.function.arguments
-    }));
+    });
+    emitResponsesDelta(out, entry, delta);
   }
+  flushResponsesAdded(out, state);
 }
 
 function ensureResponsesMessage(out, state) {
   if (state.message) return state.message;
-  state.message = {
+  const item = {
+    kind: "message",
     itemId: `msg_${state.id}`,
-    outputIndex: state.nextOutputIndex++
+    outputIndex: state.nextOutputIndex++,
+    pendingDeltas: []
   };
-  state.items.push({ type: "message", value: state.message });
-  out.push(sseData({
-    type: "response.output_item.added",
-    output_index: state.message.outputIndex,
-    item: {
-      id: state.message.itemId,
-      type: "message",
-      role: "assistant",
-      status: "in_progress",
-      content: []
-    }
-  }));
+  state.message = { type: "message", value: item, ready: true };
+  state.items.push(state.message);
+  flushResponsesAdded(out, state);
   return state.message;
 }
 
+function ensureResponsesReasoning(out, state) {
+  if (state.reasoningItem) return state.reasoningItem;
+  const item = {
+    kind: "reasoning",
+    itemId: `rs_${state.id}`,
+    outputIndex: state.nextOutputIndex++,
+    pendingDeltas: []
+  };
+  state.reasoningItem = { type: "reasoning", value: item, ready: true };
+  state.items.push(state.reasoningItem);
+  flushResponsesAdded(out, state);
+  return state.reasoningItem;
+}
+
 function finishResponsesItems(out, state) {
+  // A tool that never supplied its id cannot hold back the rest of the
+  // output forever; announce it with the best id available at finish.
+  for (const entry of state.items || []) entry.ready = true;
+  flushResponsesAdded(out, state);
   for (const entry of state.items || []) {
     if (entry.type === "function_call") {
       const call = entry.value;
@@ -434,6 +554,27 @@ function finishResponsesItems(out, state) {
           call_id: call.callId,
           name: call.name,
           arguments: call.arguments || "{}"
+        }
+      }));
+      continue;
+    }
+    if (entry.type === "reasoning") {
+      const reasoning = entry.value;
+      out.push(sseData({
+        type: "response.reasoning_summary_text.done",
+        item_id: reasoning.itemId,
+        output_index: reasoning.outputIndex,
+        summary_index: 0,
+        text: state.reasoning || ""
+      }));
+      out.push(sseData({
+        type: "response.output_item.done",
+        output_index: reasoning.outputIndex,
+        item: {
+          id: reasoning.itemId,
+          type: "reasoning",
+          status: "completed",
+          summary: [{ type: "summary_text", text: state.reasoning || "" }]
         }
       }));
       continue;
@@ -472,6 +613,16 @@ function responseCompleted(state, model, usage, responseId = state.responseId ||
         role: "assistant",
         status: "completed",
         content: [{ type: "output_text", text: state.text || "", annotations: [] }]
+      });
+      continue;
+    }
+    if (entry.type === "reasoning") {
+      const reasoning = entry.value;
+      output.push({
+        id: reasoning.itemId,
+        type: "reasoning",
+        status: "completed",
+        summary: [{ type: "summary_text", text: state.reasoning || "" }]
       });
       continue;
     }

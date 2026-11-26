@@ -65,14 +65,10 @@ function renderUsage() {
   if (!usage) return;
   const { totals, series, models, quota, accountRequests } = usage;
 
-  // The trend counts requests per account, so the headline is a request count
-  // rather than a credit total: every request names its account, which makes
-  // this exact for every supplier.
-  const trended = Number(accountRequests?.total) || 0;
-  $("#usage-summary").innerHTML = [
-    `<b>${totals.requests}</b> 次请求`,
-    `<b>${credits(totals.credits)}</b> 积分`
-  ].join(" · ");
+  // The trend counts requests per account, so the headline names only a
+  // request count: every request names its account, which makes this exact
+  // for every supplier.
+  $("#usage-summary").innerHTML = `<b>${totals.requests}</b> 次请求`;
   const money = $("#usage-estimate");
   const unbilled = Number(totals.unbilledRequests) || 0;
   money.hidden = false;
@@ -659,8 +655,10 @@ export function renderUsageRecent() {
     const cache = cacheKnown && item.inputTokens ? item.cachedTokens / item.inputTokens : 0;
     // A stalled prefix is not a bad hit rate: the cached count is a real
     // upstream figure that simply stopped growing while the prompt did. Say
-    // so on the affected rows rather than leaving the sliding percentage to
-    // read like a regression in Lane's accounting.
+    // so on the affected rows with a plain red warning marker rather than
+    // leaving the sliding percentage to read like a regression in Lane's
+    // accounting. The old ⏸ glyph was ambiguous — it read as "paused" and
+    // never said what actually needed attention.
     const cacheStalled = stalled.has(item.id);
     // A stalled run still differs by whether the upstream is writing new
     // cache. If it is, the prefix is being rebuilt from the change point and
@@ -708,7 +706,7 @@ export function renderUsageRecent() {
       <span class="recent-model">${esc(item.model)}</span>
       <span class="recent-state ${state.tone}">${esc(state.text)}</span>
       <span class="recent-ctx">${item.contextWindow ? compact(item.contextWindow) : "—"}</span>
-      <span class="recent-cache"${cacheTip ? ` data-tip="${esc(cacheTip)}"` : ""}>${cacheKnown && item.inputTokens ? percent(cache) : "—"}${cacheStalled ? ' <i class="cache-stall-flag" aria-label="缓存前缀停滞">⏸</i>' : ""}</span>
+      <span class="recent-cache"${cacheTip ? ` data-tip="${esc(cacheTip)}"` : ""}>${cacheKnown && item.inputTokens ? percent(cache) : "—"}${cacheStalled ? ' <i class="cache-stall-flag" aria-label="缓存前缀停滞">⚠ 停滞</i>' : ""}</span>
       <span class="recent-cost"${costTip ? ` data-tip="${esc(costTip)}"` : ""}>${cost}${item.anomaly ? ' <i class="cost-flag" data-tip="同样大小、同样缓存命中率的请求通常远低于此">⚠ 异常</i>' : ""}</span>
     </div>`;
   }).join("");

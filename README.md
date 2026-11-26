@@ -370,7 +370,7 @@ That distinction is asserted in the same test.
 ## Upstream plugins
 
 The WorkBuddy adapter uses a vendored copy of
-`@magpie-community/opencode-workbuddy-auth` `0.2.37` (MIT), kept at
+`@magpie-community/opencode-workbuddy-auth` `0.2.38` (MIT), kept at
 `vendor/workbuddy-auth/`. WorkBuddy-specific sign-in, refresh, model
 discovery, headers, and request fixes live in that one file; Lane imports it
 directly by path from `src/workbuddy.js` and `src/sanitize.js`.
@@ -382,7 +382,7 @@ handling live in that file; Lane imports it directly by path from
 `src/trae.js`.
 
 The Qoder adapter uses a vendored copy of
-`@magpie-community/opencode-qoder-auth` `0.2.71` (MIT), kept at
+`@magpie-community/opencode-qoder-auth` `0.2.73` (MIT), kept at
 `vendor/qoder-auth/`. Qoder-specific sign-in, model discovery, usage, the
 daily check-in and request handling live in that file; Lane imports it
 directly by path from `src/qoder.js`. Only the package's two Qoder factories
@@ -412,8 +412,10 @@ The desktop app's **插件** page lists every plugin with its installed version,
 license and SHA-256. Checking for updates reads the npm registry only when
 asked; an update is downloaded from `registry.npmjs.org`, verified against the
 release's SHA-512 integrity, and unpacked into
-`%LOCALAPPDATA%\lane\plugins\<key>\`. The vendored copy remains the fallback,
-so an unreadable or failed update falls back instead of leaving Lane without a
+`%LOCALAPPDATA%\lane\plugins\<key>\`. A provider loads whichever of that copy
+and the vendored one is newer, so a leftover external directory that the
+vendored baseline has since passed cannot keep running older code; an
+unreadable or failed update falls back instead of leaving Lane without a
 plugin. A package the registry does not carry (CodeArts) is reported as
 **源码内置** rather than checked, so the page never claims a comparison it
 could not make.

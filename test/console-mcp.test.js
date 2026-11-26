@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { normalizePrefs, readConsolePrefs, writeConsolePrefs, DEFAULTS } from "../src/console-prefs.js";
+import { upsertServer, removeServer, setServerEnabled, setServerAgents, readServers } from "../src/mcp-servers.js";
 import { rendererSource } from "./renderer-source.js";
 
 /**
@@ -51,6 +52,49 @@ test("prefs round-trip through console.json", async (t) => {
   assert.equal(readBack.maxDurationMs, DEFAULTS.maxDurationMs, "untouched keys keep their default");
 });
 
+test("simultaneous console pref patches keep every key", async (t) => {
+  // The settings page fires one IPC call per switch; two patches that read
+  // console.json before either wrote it used to drop one of the two keys.
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "lane-console-concurrent-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const env = { ...process.env, LANE_DATA_DIR: dir };
+  await Promise.all([
+    writeConsolePrefs({ mcpEnabled: true }, env),
+    writeConsolePrefs({ maxRounds: 4 }, env),
+    writeConsolePrefs({ mcpServers: ["github"] }, env)
+  ]);
+  const prefs = await readConsolePrefs(env);
+  assert.equal(prefs.mcpEnabled, true);
+  assert.equal(prefs.maxRounds, 4);
+  assert.deepEqual(prefs.mcpServers, ["github"]);
+});
+
+test("simultaneous MCP registry mutations keep every server", async (t) => {
+  // Two control-center IPC calls (or two Lane processes) adding servers used
+  // to read mcp.json at the same time; the later write dropped the earlier
+  // server. The mutation queue must serialize the whole read-modify-write.
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "lane-mcp-concurrent-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const env = { ...process.env, LANE_DATA_DIR: dir };
+  await Promise.all([
+    upsertServer({ name: "alpha", transport: "stdio", command: "a", agents: ["codex"] }, env),
+    upsertServer({ name: "beta", transport: "stdio", command: "b", agents: ["zcode"] }, env)
+  ]);
+  assert.deepEqual((await readServers(env)).map((row) => row.name).sort(), ["alpha", "beta"]);
+
+  // The other mutations are serialized too: flipping one server's switch and
+  // another's agent list in the same tick must preserve both edits.
+  await Promise.all([
+    setServerEnabled("alpha", true, env),
+    setServerAgents("beta", ["claude-desktop"], env)
+  ]);
+  const rows = await readServers(env);
+  assert.equal(rows.find((row) => row.name === "alpha").off, true);
+  assert.deepEqual(rows.find((row) => row.name === "beta").agents, ["claude-desktop"]);
+  await removeServer("alpha", env);
+  assert.deepEqual((await readServers(env)).map((row) => row.name), ["beta"]);
+});
+
 test("the tool loop enforces all three budgets", () => {
   assert.match(MAIN, /const rounds = prefs\?\.maxRounds \|\| 6/);
   assert.match(MAIN, /const tokenBudget = prefs\?\.maxTokens \|\| 131_072/);
@@ -89,4 +133,27 @@ test("the transcript has no scrollbar of its own; the composer is pinned", () =>
   assert.match(CSS, /\.chat-dock \{[\s\S]*?position: sticky/);
   // The eyebrow is gone from the shell.
   assert.equal(/自带问答/.test(read("desktop/index.html")), false);
+});
+
+test("registering an off-policy HTTP MCP host is refused in enforce mode", async (t) => {
+  // Enforce mode must constrain MCP at registration too, not only at fetch
+  // time: otherwise a user can add a server the gateway would never call.
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "lane-mcp-register-egress-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const env = { ...process.env, LANE_DATA_DIR: dir };
+  const { writeSetting } = await import("../src/settings.js");
+  await writeSetting({ egressMode: "enforce" }, env);
+  await assert.rejects(
+    () => upsertServer({ name: "evil", transport: "http", url: "https://evil.example/mcp" }, env),
+    /出站策略禁止/
+  );
+  assert.equal((await readServers(env)).length, 0, "no off-policy row was saved");
+  // An allowed host is still accepted under enforce.
+  await upsertServer({ name: "ok", transport: "http", url: "https://copilot.tencent.com/mcp" }, env);
+  assert.equal((await readServers(env)).length, 1);
+});
+
+test("the MCP probe in control centre uses the caller environment", () => {
+  const source = read("src/control-center.js");
+  assert.match(source, /testMcpServer\(server, \{ env \}\)/);
 });

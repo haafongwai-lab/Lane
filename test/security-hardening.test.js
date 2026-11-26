@@ -265,6 +265,31 @@ test("the data plane refuses the public legacy key once a real key exists", asyn
   }
 });
 
+test("Claude's minted key passes the /v1/messages gate with an unknown UA", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lane-claude-key-"));
+  const env = { LANE_DATA_DIR: dir };
+  const provider = { async listModels() { return []; }, async chat() { throw new Error("unused"); } };
+  const server = createServer({ provider, env });
+  const base = await listen(server);
+  try {
+    const { ensureAgentKey } = await import("../src/agent-keys.js");
+    const claude = await ensureAgentKey("claude-desktop", env);
+    const zcode = await ensureAgentKey("zcode", env);
+    const send = (authorization) => fetch(`${base}/v1/messages`, {
+      method: "POST",
+      headers: { authorization, "content-type": "application/json" },
+      body: JSON.stringify({ model: "any", messages: [{ role: "user", content: "hi" }] })
+    });
+    // The credential itself identifies the client; no Claude-shaped UA.
+    assert.notEqual((await send(`Bearer ${claude}`)).status, 401, "Claude's own key is accepted");
+    assert.notEqual((await send(`Bearer ${zcode}`)).status, 401, "ZCode's own key is accepted");
+    assert.equal((await send("Bearer lane-claude-desktop")).status, 401, "the public value stays refused");
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("an install with no keys yet keeps its existing clients working", async () => {
   // A machine that never re-connected still sends the legacy values; refusing
   // them would break every agent at once with no way to recover in the UI.
@@ -309,6 +334,111 @@ test("a key minted for one agent does not open another agent's route", async () 
       headers: { authorization: `Bearer ${vscodeKey}` }
     });
     assert.equal(now.status, 401, "once codex has its own key, another agent's does not count");
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the public console marker alone cannot open the data plane", async () => {
+  // `x-lane-client: lane` is readable by any local process. It must be backed
+  // by the owner-only control token, not accepted as a credential on its own.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lane-console-marker-"));
+  const env = { LANE_DATA_DIR: dir };
+  const provider = { async listModels() { return []; }, async chat() { throw new Error("unused"); } };
+  const server = createServer({ provider, env });
+  const base = await listen(server);
+  try {
+    const token = await ensureControlToken(env);
+    const post = (extra = {}) => fetch(`${base}/v1/chat/completions`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-lane-client": "lane",
+        ...extra
+      },
+      body: JSON.stringify({ model: "auto", messages: [{ role: "user", content: "hi" }] })
+    });
+    assert.equal((await post()).status, 401, "the marker alone is refused");
+    assert.equal((await post({ "x-lane-token": "wrong" })).status, 401, "a wrong token is refused");
+    assert.notEqual(
+      (await post({ "x-lane-token": token })).status,
+      401,
+      "the marker plus the real control token passes"
+    );
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("an unkeyed generic OpenAI client is refused once agents are keyed", async () => {
+  // Any process can produce the plain OpenAI chat shape. Once the install has
+  // minted real agent keys, a stranger in that shape must not spend credits.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lane-generic-key-"));
+  const env = { LANE_DATA_DIR: dir };
+  const provider = { async listModels() { return []; }, async chat() { throw new Error("unused"); } };
+  const server = createServer({ provider, env });
+  const base = await listen(server);
+  const post = () => fetch(`${base}/v1/chat/completions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: "auto", messages: [{ role: "user", content: "hi" }] })
+  });
+  try {
+    assert.notEqual((await post()).status, 401, "a fresh install without keys still works");
+    const { ensureAgentKey } = await import("../src/agent-keys.js");
+    const key = await ensureAgentKey("vscode", env);
+    assert.equal((await post()).status, 401, "once an agent is keyed, an unkeyed generic route is closed");
+    // Claude's catalogue refresh reaches /v1/models in this generic shape:
+    // it carries a real agent key but no identifying User-Agent. A known key
+    // must still open the route even though there is no "openai" key on file.
+    const withKey = (await fetch(`${base}/v1/models`, {
+      headers: { authorization: `Bearer ${key}` }
+    })).status;
+    assert.notEqual(withKey, 401, "a wired agent's key opens the generic-shaped route");
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("concurrent first control-token calls mint exactly one token", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lane-token-race-"));
+  const env = { ...process.env, LANE_DATA_DIR: dir };
+  try {
+    const results = await Promise.all(Array.from({ length: 16 }, () => ensureControlToken(env)));
+    assert.equal(new Set(results).size, 1, "every caller gets the same token");
+    assert.match(results[0], /^[0-9a-f]{64}$/);
+    const written = fs.readFileSync(path.join(dir, "control.token"), "utf8").trim();
+    assert.equal(written, results[0], "the file holds exactly that token");
+    assert.equal(await ensureControlToken(env), results[0], "later calls reuse it");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("an expired legacy window refuses unkeyed data-plane routes", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lane-plane-expired-"));
+  const env = { LANE_DATA_DIR: dir };
+  fs.writeFileSync(path.join(dir, "settings.json"), JSON.stringify({ dataPlaneLegacyUntil: Date.now() - 1000 }));
+  const provider = { async listModels() { return []; }, async chat() { throw new Error("unused"); } };
+  const server = createServer({ provider, env });
+  const base = await listen(server);
+  try {
+    const body = JSON.stringify({ model: "auto", messages: [{ role: "user", content: "hi" }] });
+    const legacy = await fetch(`${base}/v1/chat/completions`, {
+      method: "POST",
+      headers: { authorization: "Bearer lane", "content-type": "application/json" },
+      body
+    });
+    assert.equal(legacy.status, 401, "the public legacy key is refused once the window lapses");
+    const codex = await fetch(`${base}/backend-api/codex/models`, {
+      headers: { "user-agent": "codex_cli_rs/0.1" }
+    });
+    assert.equal(codex.status, 401, "an unkeyed agent route is refused once the window lapses");
+    const health = await fetch(`${base}/healthz`);
+    assert.equal(health.status, 200, "health stays open");
   } finally {
     await new Promise((resolve) => server.close(resolve));
     fs.rmSync(dir, { recursive: true, force: true });

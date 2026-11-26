@@ -1,9 +1,9 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import os from "node:os";
 import { readState, writeState, writeTextAtomic } from "./store.js";
 import { gatewayBase } from "../config.js";
 import { ensureAgentKey } from "../agent-keys.js";
+import { userProfile } from "../winenv.js";
 
 /**
  * ZCode keeps its providers in a plain JSON file: each entry in
@@ -44,9 +44,13 @@ const FALLBACK_MODELS = [
 ];
 
 export function zcodePaths(env = process.env) {
+  // The same helper codexConfigPath uses: an explicit USERPROFILE is
+  // resolved against the working directory, and an absent one still yields
+  // an absolute home. A relative USERPROFILE used to leave a config path
+  // that moved whenever the caller's cwd changed.
   const home = env.ZCODE_HOME
     ? path.resolve(env.ZCODE_HOME)
-    : path.join(env.USERPROFILE || os.homedir(), ".zcode");
+    : path.join(userProfile(env), ".zcode");
   const dir = path.join(home, "v2");
   return { home, dir, config: path.join(dir, "provider_config.json") };
 }

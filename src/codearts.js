@@ -300,7 +300,6 @@ export class CodeArtsProvider extends WorkBuddyProvider {
     const loader = await this.loaderFor(session);
     const settings = await readSettings(this.baseEnv).catch(() => ({
       redactSecrets: true,
-      redactPersonal: true,
       redactRules: undefined,
       redactAllowlist: [],
       redactCustom: []
@@ -309,8 +308,7 @@ export class CodeArtsProvider extends WorkBuddyProvider {
     // expand a token minted for another caller.
     const issuedSecrets = new Set();
     const rules = resolveRules(settings.redactRules, {
-      secrets: settings.redactSecrets !== false,
-      personal: settings.redactPersonal !== false
+      secrets: settings.redactSecrets !== false
     });
     // CodeArts takes four roles and refuses anything else with a wording that
     // names none of them ("Message role cannot empty"), so OpenAI's `developer`

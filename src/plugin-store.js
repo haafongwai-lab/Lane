@@ -37,6 +37,31 @@ const REGISTRIES = [
   "https://registry.npmmirror.com"
 ];
 
+// A registry response names both the tarball and the hash that vouches for
+// it. Trusting its URL means anyone who can alter that response (or win a
+// race between the two registries) can serve arbitrary bytes with a matching
+// digest. Restrict downloads to the registries themselves and their known
+// CDN; a redirect is followed manually so it cannot escape the allowlist.
+const TARBALL_HOSTS = new Set([
+  ...REGISTRIES.map((base) => new URL(base).hostname),
+  "cdn.npmmirror.com"
+]);
+
+function assertTarballUrl(value) {
+  let url;
+  try {
+    url = new URL(String(value || ""));
+  } catch {
+    throw new Error("插件包地址无效，已拒绝安装");
+  }
+  if (url.protocol !== "https:") throw new Error("插件包必须经 HTTPS 下载，已拒绝安装");
+  if (url.username || url.password) throw new Error("插件包地址不得包含凭据，已拒绝安装");
+  if (!TARBALL_HOSTS.has(url.hostname)) {
+    throw new Error(`插件包来源 ${url.hostname} 不在允许列表，已拒绝安装`);
+  }
+  return url;
+}
+
 /**
  * The vendored upstream plugins, and the updater around them.
  *
@@ -119,24 +144,43 @@ async function readJson(file) {
   }
 }
 
+/**
+ * The copy a provider should import.
+ *
+ * An external install wins only while it is not older than the copy that
+ * ships. An external directory outlives the built-in it replaced: an update
+ * applied against 0.2.34 leaves 0.2.35 on disk, and once the vendored baseline
+ * moves past it that stale copy would otherwise be loaded forever — exactly
+ * how an external 0.2.27 once hid a built-in 0.2.34. Comparing versions keeps
+ * the invariant the store assumes ("a newer copy lives under plugins/<key>")
+ * without deleting anything the user installed.
+ */
+async function pluginCopy(key, env) {
+  const external = externalDir(key, env);
+  const builtin = builtinDir(key);
+  if (!(await exists(path.join(external, "index.mjs")))) {
+    return { dir: builtin, external: false };
+  }
+  const [externalVersion, builtinVersion] = await Promise.all([dirVersion(external), dirVersion(builtin)]);
+  if (externalVersion && builtinVersion && compareVersions(externalVersion, builtinVersion) < 0) {
+    return { dir: builtin, external: false, shadowed: { version: externalVersion, path: external } };
+  }
+  return { dir: external, external: true };
+}
+
 /** The directory a provider should import for this plugin. */
 export async function pluginDir(key, env = process.env) {
-  const external = externalDir(key, env);
-  if (await exists(path.join(external, "index.mjs"))) return external;
-  return builtinDir(key);
+  return (await pluginCopy(key, env)).dir;
 }
 
 /**
- * The URL a provider imports. An external install wins; the vendored copy is
- * the fallback, which is also what keeps a failed update from bricking Lane.
+ * The URL a provider imports. The newer-of-the-two copy wins; the vendored
+ * copy is the fallback, which is also what keeps a failed update from bricking
+ * Lane.
  */
 export async function pluginEntryUrl(key, env = process.env) {
   if (!PLUGINS[key]) throw new Error(`unknown plugin: ${key}`);
-  const external = externalDir(key, env);
-  if (await exists(path.join(external, "index.mjs"))) {
-    return pathToFileURL(path.join(external, "index.mjs"));
-  }
-  return pathToFileURL(path.join(builtinDir(key), "index.mjs"));
+  return pathToFileURL(path.join((await pluginCopy(key, env)).dir, "index.mjs"));
 }
 
 /** Local facts about one plugin: which copy is loaded, version, license, sha. */
@@ -145,8 +189,10 @@ export async function pluginInfo(key, env = process.env) {
   if (!spec) throw new Error(`unknown plugin: ${key}`);
   const external = externalDir(key, env);
   const externalIndex = path.join(external, "index.mjs");
-  const installed = await exists(externalIndex);
-  const dir = installed ? external : builtinDir(key);
+  const externalExists = await exists(externalIndex);
+  const copy = await pluginCopy(key, env);
+  const installed = copy.external;
+  const dir = copy.dir;
   const pkg = await readJson(path.join(dir, "package.json"));
   const indexFile = path.join(dir, "index.mjs");
   let sha = "";
@@ -167,8 +213,12 @@ export async function pluginInfo(key, env = process.env) {
     // the page says so instead of reporting a failed check on every press.
     published: spec.published !== false,
     // Even a first external install can be rolled back: removing it returns
-    // the provider to the built-in copy that shipped with Lane.
-    canRollback: installed || (await exists(backupDir(key, env)))
+    // the provider to the built-in copy that shipped with Lane. A stale
+    // external copy still counts, so the page can offer to remove it.
+    canRollback: externalExists || (await exists(backupDir(key, env))),
+    // Present only when an older external copy is on disk but superseded:
+    // the built-in copy is what runs.
+    ...(copy.shadowed ? { shadowed: copy.shadowed } : {})
   };
 }
 
@@ -267,6 +317,9 @@ export async function latestInfo(key, env = process.env) {
   if (hit && Date.now() - hit.at < META_TTL_MS) return hit.value;
   const encoded = encodeURIComponent(spec.packageName).replace(/^%40/, "@");
   const doc = await fetchJson(`/${encoded}/latest`);
+  // Validate before caching: a malicious registry response must not seed the
+  // metadata cache with a URL a later download would blindly follow.
+  if (doc.dist?.tarball) assertTarballUrl(doc.dist.tarball);
   const value = {
     version: String(doc.version || ""),
     tarball: String(doc.dist?.tarball || ""),
@@ -399,7 +452,18 @@ export async function stageUpdate(key, env = process.env) {
     return { key, upToDate: true, ...info };
   }
   if (!latest.tarball) throw new Error("registry did not return a tarball");
-  const response = await nativeFetch(latest.tarball, { signal: AbortSignal.timeout(30000) });
+  assertTarballUrl(latest.tarball);
+  let tarballUrl = latest.tarball;
+  let response = await nativeFetch(latest.tarball, { signal: AbortSignal.timeout(30000), redirect: "manual" });
+  // Follow redirects by hand so each hop is checked against the allowlist;
+  // the registry's integrity alone cannot vouch for a host it redirected to.
+  for (let hop = 0; hop < 5 && [301, 302, 303, 307, 308].includes(response.status); hop += 1) {
+    const location = response.headers.get("location");
+    if (!location) throw new Error("插件包重定向缺少地址，已拒绝安装");
+    tarballUrl = new URL(location, tarballUrl).toString();
+    assertTarballUrl(tarballUrl);
+    response = await nativeFetch(tarballUrl, { signal: AbortSignal.timeout(30000), redirect: "manual" });
+  }
   if (!response.ok) throw new Error(`下载插件包失败：${response.status}`);
   const buffer = Buffer.from(await response.arrayBuffer());
   if (!verifyIntegrity(buffer, latest.integrity)) {

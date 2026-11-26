@@ -193,6 +193,11 @@ export class RequestJournal {
     // Changes not yet appended. Each entry is the row as it stood when the
     // change happened; the latest line for an id wins on reload.
     this.pending = new Map();
+    // Ids deleted since the last successful compaction. A concurrent writer
+    // can still append a tail row for one of these to the pinned inode while
+    // compact() rewrites the log; the tail recovery must drop it so a deleted
+    // request cannot come back to life. Cleared only after a successful compact.
+    this.removedIds = new Set();
     this.appends = 0;
     this.load();
   }
@@ -507,9 +512,12 @@ export class RequestJournal {
   // by a stale snapshot while the summary recomputes from what remains.
   prune(now = Date.now()) {
     const cutoff = now - KEEP_DAYS * 24 * 60 * 60 * 1000;
-    this.requests = this.requests
-      .filter((request) => request.startedAt >= cutoff)
-      .slice(0, MAX_ROWS);
+    const kept = this.requests.filter((request) => request.startedAt >= cutoff).slice(0, MAX_ROWS);
+    const keptIds = new Set(kept.map((request) => request.id));
+    for (const request of this.requests) {
+      if (!keptIds.has(request.id)) this.removedIds.add(request.id);
+    }
+    this.requests = kept;
     this.rebuildBilledRates();
     // A row that just left may have been another row's baseline, so the
     // surviving flags are re-derived from what is left. Judging only matters
@@ -531,11 +539,17 @@ export class RequestJournal {
       (request) => request.startedAt >= cutoff || request.status === "running"
     );
     const removed = this.requests.length - kept.length;
+    const keptIds = new Set(kept.slice(0, MAX_ROWS).map((request) => request.id));
+    for (const request of this.requests) {
+      if (!keptIds.has(request.id)) this.removedIds.add(request.id);
+    }
     this.requests = kept.slice(0, MAX_ROWS);
     this.rebuildBilledRates();
     // Rows left the journal: a log can only grow, so the removal becomes a
-    // compaction. The next write is the last word on what the file holds.
-    this.appends = COMPACT_AFTER;
+    // compaction. Mark it explicitly rather than faking a full append counter
+    // — with no pending rows that counter used to trigger a bare rewrite with
+    // no safe re-read of what another writer appended in the meantime.
+    this.needsCompact = true;
     this.save();
     console.error(`lane: cleared before today - ${removed} row(s) removed, ${this.requests.length} kept`);
     return removed;
@@ -563,9 +577,19 @@ export class RequestJournal {
       (request) => !drop.has(request.id) || request.status === "running"
     );
     const removed = this.requests.length - kept.length;
+    const keptIds = new Set(kept.map((request) => request.id));
+    for (const request of this.requests) {
+      if (drop.has(request.id) && !keptIds.has(request.id)) {
+        this.removedIds.add(request.id);
+        // A row deleted before its finish() was flushed can still be sitting
+        // in pending; dropping it here stops the append that would otherwise
+        // land on the pinned inode and be carried back by compact().
+        this.pending.delete(request.id);
+      }
+    }
     this.requests = kept;
     this.rebuildBilledRates();
-    this.appends = COMPACT_AFTER;
+    this.needsCompact = true;
     this.save();
     console.error(`lane: deleted by id - ${removed} row(s) of ${drop.size} requested`);
     return removed;
@@ -916,9 +940,9 @@ export class RequestJournal {
 
   async writeNow() {
     if (!this.pending.size) {
-      // Nothing changed, but a compaction may still be due — a long run
-      // appends without a pause and needs the file trimmed.
-      if (this.appends >= COMPACT_AFTER) return this.compact();
+      // Nothing changed, but a compaction may still be due — either an
+      // explicit removal or a long run of appends that needs the file trimmed.
+      if (this.needsCompact || this.appends >= COMPACT_AFTER) return this.compact();
       return;
     }
     const rows = [...this.pending.values()];
@@ -938,7 +962,7 @@ export class RequestJournal {
       // reported again, not swallowed by the last outage's flag.
       this.writeFailed = false;
       this.retryDelay = 0;
-      if (this.appends >= COMPACT_AFTER) await this.compact();
+      if (this.needsCompact || this.appends >= COMPACT_AFTER) await this.compact();
     } catch (error) {
       // The rows are put back so the next write carries them; dropping them
       // here would lose a completed request's accounting silently. Putting
@@ -988,23 +1012,95 @@ export class RequestJournal {
   /**
    * Rewrites the log as one line per surviving row. The replacement is
    * built beside the log and renamed into place, so a crash during the
-   * rewrite leaves the previous log intact; any rows that changed while it
-   * was building are appended afterwards by the next write.
+   * rewrite leaves the previous log intact.
+   *
+   * A plain rename-over loses any line appended to the old log between the
+   * snapshot and the rename: the appended bytes went to the old inode, which
+   * the rename replaces. Pin the old inode with a hard link first, then
+   * re-read it after the rename and append any row the compacted copy did not
+   * already carry. Appends during the rewrite therefore survive, whether they
+   * came from a debounced write in this instance or another writer.
    */
   async compact() {
     const target = `${this.file}.${process.pid}.tmp`;
+    const snapshot = `${this.file}.${process.pid}.${randomUUID().slice(0, 8)}.snap.tmp`;
+    let linked = false;
     try {
       await fsp.mkdir(this.dir, { recursive: true });
+      // The link pins the current log's inode under a second name. Appends
+      // that land on this.file during the rewrite still reach that inode.
+      linked = await fsp.link(this.file, snapshot).then(() => true, () => false);
+      // Bytes beyond this offset were appended after the snapshot — those are
+      // the ones the rewrite must carry forward. Only reading the tail keeps a
+      // deliberate removal from resurrecting old lines still in the snapshot.
+      const pinnedSize = linked ? (await fsp.stat(snapshot).then((s) => s.size, () => 0)) : 0;
       const body = this.requests.map((row) => `${JSON.stringify(row)}\n`).join("");
       await fsp.writeFile(target, body, "utf8");
       await fsp.rename(target, this.file);
+      this.needsCompact = false;
+      if (linked && pinnedSize) {
+        // Only the tail the rewrite never saw is carried forward. The rest of
+        // the pinned log is the pre-compaction state this instance just
+        // replaced — including rows a removal deliberately dropped.
+        const handle = await fsp.open(snapshot, "r").catch(() => null);
+        try {
+          if (handle) {
+            const grown = (await handle.stat()).size - pinnedSize;
+            if (grown > 0) {
+              const buffer = Buffer.alloc(grown);
+              await handle.read(buffer, 0, grown, pinnedSize);
+              let tail = buffer.toString("utf8");
+              // The snapshot may have ended mid-line (a torn write); the first
+              // fragment of the tail belongs to that old line and must be
+              // skipped so it is not appended as a broken row.
+              const lastByte = Buffer.alloc(1);
+              if (pinnedSize > 0) {
+                await handle.read(lastByte, 0, 1, pinnedSize - 1);
+                if (lastByte[0] !== 0x0a) {
+                  const firstBreak = tail.indexOf("\n");
+                  tail = firstBreak < 0 ? "" : tail.slice(firstBreak + 1);
+                }
+              }
+              const extra = tail
+                .split("\n")
+                .filter(Boolean)
+                .map((line) => line.replace(/\s+$/, ""))
+                .filter((line) => {
+                  // A writer that raced the removal may have appended a
+                  // finish() row for an id we deliberately dropped. Replaying
+                  // it here would resurrect a deleted request.
+                  try {
+                    return !this.removedIds.has(JSON.parse(line).id);
+                  } catch {
+                    return true; // a torn line is kept as-is; the loader skips it
+                  }
+                });
+              if (extra.length) {
+                await fsp.appendFile(
+                  this.file,
+                  `${extra.join("\n")}\n`,
+                  { encoding: "utf8", mode: 0o600 }
+                );
+              }
+            }
+          }
+        } finally {
+          await handle?.close().catch(() => {});
+        }
+      }
       this.appends = 0;
+      // The rewrite is durable and the tail has been filtered: tombstones have
+      // served their purpose. A failed compact leaves them in place so a retry
+      // still suppresses the same resurrected rows.
+      this.removedIds.clear();
     } catch (error) {
       try { await fsp.rm(target, { force: true }); } catch {}
       if (!this.writeFailed) {
         this.writeFailed = true;
         console.error(`lane: cannot compact the request journal at ${this.file}: ${error?.message || error}`);
       }
+    } finally {
+      if (linked) await fsp.rm(snapshot, { force: true }).catch(() => {});
     }
   }
 }

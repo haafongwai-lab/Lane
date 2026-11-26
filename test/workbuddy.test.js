@@ -64,7 +64,35 @@ test("model discovery keeps WorkBuddy credit rates", async () => {
   ]);
 });
 
+test("model discovery keeps WorkBuddy's Pro-only and subscription-priority badges", async () => {
+  const provider = providerWith(modelHooks({
+    "gpt-6.2-astra": {
+      name: "GPT-6.2 Astra",
+      tier: {
+        label: "Pro Only", labelEn: "Pro Only", accessMode: "paywall",
+        tipZh: "模型仅面向 Pro 用户开放。"
+      }
+    },
+    "glm-5.3": {
+      name: "GLM-5.3",
+      tier: { label: "订阅优先", tipZh: "资源紧张，订阅会员享受优先调度。" }
+    },
+    hy3: { name: "Hy3" }
+  }));
+  const models = await provider.listModels();
+  assert.deepEqual(models[0].tier, {
+    text: "Pro 用户可用", tip: "模型仅面向 Pro 用户开放。", tone: "pro"
+  });
+  assert.deepEqual(models[1].tier, {
+    text: "订阅优先", tip: "资源紧张，订阅会员享受优先调度。", tone: "priority"
+  });
+  assert.equal(models[2].tier, undefined, "a model with no tier badge gets none");
+});
+
 test("model discovery exposes image input under every plugin spelling", async () => {
+  // The plugins declare vision as `attachment`, `modalities.input`, or
+  // `capabilities.input.image`. Clients building their own catalog need one
+  // boolean; a wrong spelling must not make a vision model text-only.
   const provider = providerWith(modelHooks({
     byAttachment: { name: "A", attachment: true },
     byModalities: { name: "M", modalities: { input: ["text", "image"] } },
@@ -375,4 +403,60 @@ test("a sign-in that ends needs the user told, in this app's words", async () =>
   assert.doesNotMatch(String(usage.error), /magpie/i, "no other app's name reaches the card");
   assert.match(String(usage.error), /登录/, "it says what to do here");
   assert.equal(usage.signIn, "expired", "the alert survives the rewrite");
+});
+
+test("two simultaneous first requests reload the account store only once", async () => {
+  // Without an in-flight init promise both first callers reload() and assign
+  // this.state; a mutation landing between the two reloads was clobbered by
+  // the later one's older snapshot.
+  let reloads = 0;
+  const hooks = modelHooks({ hy3: { name: "Hy3" } });
+  const provider = new WorkBuddyProvider({ hooks });
+  provider.reload = async () => {
+    reloads += 1;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    provider.state = { version: 1, activeId: "", accounts: [] };
+    return provider.state;
+  };
+  await Promise.all([provider.init(), provider.init(), provider.init()]);
+  assert.equal(reloads, 1, "one reload serves the burst");
+  assert.equal(await provider.init(), provider, "ready instances return without reloading");
+  assert.equal(reloads, 1);
+});
+
+test("an in-flight model load does not hand out a stale catalogue after invalidation", async () => {
+  let resolveModels;
+  const hooks = {
+    config(config) { config.provider.workbuddy = { models: {} }; },
+    provider: {
+      models: () => new Promise((resolve) => { resolveModels = resolve; })
+    }
+  };
+  const provider = providerWith(hooks);
+  provider.ready = true;
+  provider.sessions.set("u1", { id: "u1", auth: { type: "oauth", access: "t" }, hooks, loader: null });
+
+  const first = provider.listModels("u1");
+  // Wait until loadModels has actually reached the hook (siteOf/session are
+  // async), so the invalidation lands while the load is genuinely in flight.
+  for (let i = 0; i < 50 && typeof resolveModels !== "function"; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 1));
+  }
+  assert.equal(typeof resolveModels, "function", "the model load reached the hook");
+  let calls = 0;
+  hooks.provider.models = () => {
+    calls += 1;
+    return Promise.resolve({ hy3: { name: "Hy3" } });
+  };
+  provider.invalidateModels();
+  assert.deepEqual(provider.cachedModels(), [], "a cleared catalogue is not served from cache");
+  resolveModels({ old: { name: "Old" } });
+  // The original caller's load began before the invalidation: it must not be
+  // handed out as the current catalogue.
+  const old = await first;
+  assert.equal(old[0].id, "old", "the in-flight load's own result is still returned");
+  const fresh = await provider.listModels("u1");
+  assert.equal(fresh[0].id, "hy3", "a new caller gets the fresh catalogue");
+  assert.ok(calls >= 1, "a fresh load ran after the invalidation");
+  assert.equal(provider.cachedModels()[0].id, "hy3", "only the fresh catalogue is cached");
 });

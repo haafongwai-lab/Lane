@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { SecretVault, redactText, redactBody, restoreResponse, redactForLog, DEFAULT_RULES } from "../src/redact.js";
+import { publicMessage } from "../src/errors.js";
 
 /**
  * Reversible redaction: the model sees placeholders, the local client gets
@@ -240,4 +241,43 @@ test("a response only restores markers this request actually issued", async () =
   });
   const ownText = await restoreResponse(own, vault, firstIssued).text();
   assert.ok(ownText.includes(secret), "the issuing call restores its own value");
+});
+
+
+test("a fake secret prefix does not skip redaction", () => {
+  const open = "{{" + "secret:";
+  const payload = open + "PLAINTEXT_SENTINEL_9931";
+  const out = redactText("password: " + payload);
+  assert.ok(!out.includes("PLAINTEXT_SENTINEL_9931"));
+  assert.ok(out.includes("«redacted»"));
+});
+
+test("a well-formed placeholder is still respected", () => {
+  const open = "{{" + "secret:";
+  const marker = open + "api_key:"+ "a".repeat(32) + "}}";
+  assert.equal(redactText(marker), marker);
+  assert.equal(redactBody({ password: marker }).password, marker);
+});
+
+test("a PEM private key is masked as one block", () => {
+  const pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIBOgIBAAJBALonelyTESTkeyDATA1234567890abcdefghijklmnopqrstuvwxyz\n-----END RSA PRIVATE KEY-----";
+  const out = redactText("key: " + pem, { personal: false });
+  assert.ok(!out.includes("MIIBOgIBAAJBA"), "the base64 body is gone");
+  assert.ok(!out.includes("BEGIN RSA"), "the header is gone");
+  assert.ok(out.includes("«redacted»"));
+});
+
+test("unterminated PEM headers are scanned in linear time", () => {
+  const begin = "-----BEGIN RSA PRIVATE KEY-----\n";
+  const text = begin.repeat(Math.floor(1024 * 1024 / begin.length));
+  const t = performance.now();
+  redactText(text, { personal: false });
+  assert.ok(performance.now() - t < 1500, "1 MB of BEGIN lines must not stall the event loop");
+});
+
+test("public errors scrub echoed credentials but keep plain text", () => {
+  const secret = "sk-" + "live-SENTINEL-CREDENTIAL-4471";
+  const out = publicMessage("upstream said: Authorization: Bearer " + secret + " and quota gone");
+  assert.ok(!out.includes(secret), "the echoed token is gone");
+  assert.ok(out.includes("quota gone"), "ordinary words survive");
 });

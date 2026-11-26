@@ -206,33 +206,39 @@ export function createEgressGuard({
  * the mode. Guards therefore chain straight to the pre-guard fetch and a
  * depth counter unwinds the global only when the LAST active guard finishes.
  */
-let guardCount = 0;
+const stack = [];
 let baseFetch = null;
 
 export function installEgressGuard(options = {}) {
   const previous = globalThis.fetch;
-  if (baseFetch === null) baseFetch = previous;
+  if (stack.length === 0) baseFetch = previous;
   // An explicit `realFetch` wins: tests inject a stub, and a caller that
   // already wrapped the global can hand its own inner fetch through instead
-  // of having this module reach past it.
+  // of having this module reach past it. Every guard chains straight to the
+  // pre-guard fetch, so a request is inspected once no matter how deep the
+  // nesting goes.
   const guarded = createEgressGuard({
     ...options,
-    realFetch: options.realFetch || (guardCount === 0 ? previous : baseFetch)
+    realFetch: options.realFetch || (stack.length === 0 ? previous : baseFetch)
   });
-  guardCount += 1;
+  stack.push(guarded);
   globalThis.fetch = guarded;
+  let restored = false;
   return {
     guarded,
     restore() {
-      guardCount -= 1;
-      // An out-of-order unwind (an inner operation finishing before the one
-      // that installed on top of it) leaves the top guard installed; that one
-      // restores the global itself when it finishes, and every guard chains
-      // to the base fetch, so nothing is recorded twice or left behind.
-      if (guardCount === 0 && globalThis.fetch === guarded) {
-        globalThis.fetch = baseFetch;
-        baseFetch = null;
+      if (restored) return;
+      restored = true;
+      const at = stack.lastIndexOf(guarded);
+      if (at !== -1) stack.splice(at, 1);
+      // Out-of-order unwind: an inner operation can finish before the one that
+      // installed on top of it. Put the global back to whichever guard is now
+      // on top (or the original fetch when none remains). Only touch it while
+      // ours is installed, so an unrelated replacement is never overwritten.
+      if (globalThis.fetch === guarded) {
+        globalThis.fetch = stack.length ? stack[stack.length - 1] : baseFetch;
       }
+      if (stack.length === 0) baseFetch = null;
     }
   };
 }

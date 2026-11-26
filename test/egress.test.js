@@ -141,3 +141,22 @@ test("the settings default is monitor, not enforce", () => {
   assert.ok(ALLOW_HOSTS.size > 0);
   assert.ok(VENDOR_FAMILIES.length > 0);
 });
+
+test("out-of-order guard restores leave no stale fetch installed", () => {
+  const original = globalThis.fetch;
+  try {
+    const base = function BASE() {};
+    globalThis.fetch = base;
+    const outer = installEgressGuard({ mode: "off" });
+    const inner = installEgressGuard({ mode: "off" });
+    assert.equal(globalThis.fetch, inner.guarded);
+    inner.restore();
+    assert.equal(globalThis.fetch, outer.guarded, "the surviving guard is back on top");
+    inner.restore();
+    outer.restore();
+    outer.restore();
+    assert.equal(globalThis.fetch, base, "the original fetch is restored exactly once");
+  } finally {
+    globalThis.fetch = original;
+  }
+});

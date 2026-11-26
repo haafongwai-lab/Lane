@@ -1,6 +1,8 @@
 import { spawn } from "node:child_process";
 import path from "node:path";
 import { killTree } from "./mcp-session.js";
+import { createEgressGuard } from "./egress.js";
+import { readSettings } from "./settings.js";
 
 const WINDOWS_SHELL_SHIMS = new Set(["npx", "npm", "pnpm", "yarn", "bun"]);
 
@@ -34,10 +36,10 @@ function shellSafeArgs(args) {
  * executable (an absolute python.exe, say) still starts directly.
  */
 
-export function testMcpServer(server, { timeoutMs = 30_000, spawnImpl = spawn, fetchImpl = globalThis.fetch } = {}) {
+export function testMcpServer(server, { timeoutMs = 30_000, spawnImpl = spawn, fetchImpl = globalThis.fetch, env = process.env } = {}) {
   // A remote server has no command to spawn. The lamps only say a config was
   // written; this handshake says the URL, the headers and the token all work.
-  if (server?.transport === "http") return testHttpMcpServer(server, { timeoutMs, fetchImpl });
+  if (server?.transport === "http") return testHttpMcpServer(server, { timeoutMs, fetchImpl, env });
   return new Promise((resolve) => {
     const phases = [];
     const args = server.transport === "stdio" ? server.args || [] : [];
@@ -174,8 +176,13 @@ export function testMcpServer(server, { timeoutMs = 30_000, spawnImpl = spawn, f
  * Answers arrive either as a bare JSON object or as an SSE `data:` frame, and
  * the session id from initialize has to ride along on the two later calls.
  */
-async function testHttpMcpServer(server, { timeoutMs, fetchImpl }) {
+async function testHttpMcpServer(server, { timeoutMs, fetchImpl, env }) {
   const phases = [];
+  // The probe sends the configured Authorization header; apply the same
+  // outbound policy as plugin traffic so enforce mode cannot be bypassed by
+  // testing a server that a chat would be forbidden from reaching.
+  const settings = await readSettings(env).catch(() => ({ egressMode: "monitor" }));
+  const guardedFetch = createEgressGuard({ mode: settings.egressMode, realFetch: fetchImpl });
   const base = {
     "content-type": "application/json",
     accept: "application/json, text/event-stream",
@@ -188,7 +195,7 @@ async function testHttpMcpServer(server, { timeoutMs, fetchImpl }) {
     const headers = { ...base };
     if (sessionId) headers["mcp-session-id"] = sessionId;
     try {
-      const response = await fetchImpl(server.url, {
+      const response = await guardedFetch(server.url, {
         method: "POST",
         headers,
         body: JSON.stringify(message),

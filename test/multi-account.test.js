@@ -306,3 +306,25 @@ test("several accounts of one upstream can serve at once, which is what failover
   assert.equal(afterById.get("wb-1").routable, false);
   assert.equal(afterById.get("wb-2").routable, true, "the sibling keeps serving");
 });
+
+test("two simultaneous saveRoute calls cannot clobber each other's route", async (t) => {
+  // A CLI `lane use` and a UI account switch land in the same tick. Each
+  // read-modify-write of provider-route.json used to be unlocked, so the later
+  // write dropped the earlier switch. The last writer now wins deterministically
+  // and the in-memory route matches what is on disk.
+  const env = await tempEnv(t);
+  const workbuddy = fakeProvider("wb", [{ id: "wb-1", provider: "workbuddy", enabled: true }], { "wb-1": [] });
+  const trae = fakeProvider("trae", [{ id: "tr-1", provider: "trae", enabled: true }], { "tr-1": [] });
+  const r = router(env, { workbuddy, trae });
+  await Promise.all([
+    r.saveRoute("workbuddy", "wb-1"),
+    r.saveRoute("trae", "tr-1")
+  ]);
+  const disk = JSON.parse(await fs.readFile(path.join(env.LANE_DATA_DIR, "provider-route.json"), "utf8"));
+  assert.ok(disk.id === "wb-1" || disk.id === "tr-1");
+  assert.deepEqual(r.route, disk, "the in-memory route matches the file");
+  // One more switch still lands; the file is never left with the older route.
+  await r.saveRoute("workbuddy", "wb-1");
+  assert.equal((await r.readRoute()).id, "wb-1");
+  assert.equal(r.route.id, "wb-1");
+});

@@ -13,3 +13,7 @@ coverage/
 .mimosa/
 __pycache__/
 *.pyc
+# local scratch (old audit/bench artifacts; can hold session logs and tokens)
+.tmp/
+# per-session agent plans and scratch state
+.zcode/

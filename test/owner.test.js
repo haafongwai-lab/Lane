@@ -89,6 +89,38 @@ test("a seat gone quiet names no owner, even at a live pid", async (t) => {
   await releaseOwnership(env);
 });
 
+test("a contender never reads a half-written pid from a fresh claim", async (t) => {
+  // The claim used to create an empty seat and write the pid into it as a
+  // second step. A loser could read that window and, if the partial digits
+  // happened to name a live process, rename a live winner's seat aside.
+  // Creating the seat via link() of a fully written temp makes the content
+  // visible atomically, so a read sees either no file or the complete pid.
+  const { env } = tempEnv(t);
+  const dir = env.LANE_DATA_DIR;
+  await fs.mkdir(dir, { recursive: true });
+  const seen = [];
+  const stop = setInterval(async () => {
+    try {
+      seen.push(await fs.readFile(pidFile(env), "utf8"));
+    } catch {
+      // No seat yet — also a valid observation.
+    }
+  }, 0);
+  try {
+    const seat = await claimOwnership(env);
+    assert.equal(seat.claimed, true);
+  } finally {
+    clearInterval(stop);
+  }
+  // Every observation that saw bytes must be a complete pid line, never a
+  // truncated prefix of the process id.
+  for (const text of seen) {
+    if (!text) continue;
+    assert.match(text, new RegExp(`^${process.pid} \\d+$`));
+  }
+  await releaseOwnership(env);
+});
+
 test("release only removes one's own seat", async (t) => {
   const { env } = tempEnv(t);
   await fs.writeFile(pidFile(env), "424242\n", "utf8");
@@ -98,4 +130,18 @@ test("release only removes one's own seat", async (t) => {
   await fs.writeFile(pidFile(env), String(process.pid), "utf8");
   await releaseOwnership(env);
   await assert.rejects(() => fs.readFile(pidFile(env), "utf8"), { code: "ENOENT" });
+});
+
+test("a volume without hard-link support still claims the seat", async (t) => {
+  const { env } = tempEnv(t);
+  const realLink = fs.link;
+  fs.link = async () => { const e = new Error("not supported"); e.code = "EPERM"; throw e; };
+  try {
+    const seat = await claimOwnership(env);
+    assert.equal(seat.claimed, true);
+    assert.equal(parsePid(await fs.readFile(pidFile(env), "utf8")), process.pid);
+    await releaseOwnership(env);
+  } finally {
+    fs.link = realLink;
+  }
 });
