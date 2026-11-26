@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import yaml from "js-yaml";
 import {
   connectDsh,
   disconnectDsh,
@@ -284,4 +285,115 @@ test("status reports a key missing from dsh's store", async () => {
   const status = await dshStatus({ env });
   assert.equal(status.connected, true);
   assert.match(status.drift.join(" "), /key is missing/);
+});
+
+/**
+ * A fresh profile ships as a comment header over an empty sequence (`[]`).
+ * Appending an entry after it produced two YAML documents in one file, which
+ * dsh refuses to parse — so the layer was ignored whole and no provider
+ * existed, however healthy the switch looked. The tests above only matched
+ * substrings, so nothing caught it. These parse the result the way dsh does.
+ */
+test("a fresh profile template becomes one valid YAML document", async () => {
+  const { env } = await temp();
+  await writePatch(env, "# Your patch layer for this dsh profile.\n[]\n");
+  await connectDsh({ env, gateway: "http://127.0.0.1:3427", providerModels: async () => MODELS });
+  const text = await fs.readFile(dshPatchPath(env), "utf8");
+  const doc = yaml.load(text);
+  assert.ok(Array.isArray(doc), "one sequence document, not two");
+  const pi = doc.find((entry) => entry.id === "llm-pi-ai");
+  assert.ok(pi, "the provider entry is there");
+  assert.equal(pi.config.providers.lane.baseURL, "http://127.0.0.1:3427/v1");
+  assert.equal(pi.config.providers.lane.apiKeyEnv, "LANE_GATEWAY_KEY");
+  assert.match(text, /^# Your patch layer for this dsh profile\.$/m, "the header survives");
+});
+
+test("every shape of patch layer yields valid YAML after connect and disconnect", async () => {
+  const shapes = {
+    "empty file": "",
+    "no llm-pi-ai entry": "- id: ui-theme\n  config:\n    preference: dark\n",
+    "entry without providers": "- id: llm-pi-ai\n  name: \"@deepseek-ai/dsh-llm-pi-ai\"\n  config:\n    other: 1\n",
+    "providers left null": "- id: llm-pi-ai\n  config:\n    providers:\n- id: ui-theme\n  config:\n    x: 1\n"
+  };
+  for (const [name, text] of Object.entries(shapes)) {
+    const { env } = await temp();
+    await writePatch(env, text);
+    await connectDsh({ env, gateway: "http://127.0.0.1:3427", providerModels: async () => MODELS });
+    const doc = yaml.load(await fs.readFile(dshPatchPath(env), "utf8"));
+    assert.ok(Array.isArray(doc), `${name}: connect writes one document`);
+    const pi = doc.find((entry) => entry.id === "llm-pi-ai");
+    assert.ok(pi?.config?.providers?.lane, `${name}: Lane's provider is present`);
+    assert.equal((await fs.readFile(dshPatchPath(env), "utf8")).match(/providers:/g).length, 1, `${name}: one providers key`);
+
+    await disconnectDsh({ env });
+    const after = yaml.load(await fs.readFile(dshPatchPath(env), "utf8"));
+    assert.ok(Array.isArray(after), `${name}: disconnect writes one document`);
+    const left = after.find((entry) => entry.id === "llm-pi-ai");
+    assert.ok(!left || !left.config?.providers?.lane, `${name}: Lane's provider is gone`);
+    if (left?.config) assert.deepEqual(left.config.providers ?? {}, {}, `${name}: an emptied providers is the empty dict, not null`);
+  }
+});
+
+/**
+ * The switch could not be turned off on a machine whose wiring.json had lost
+ * its `dsh` record while an older connector's provider blocks remained in the
+ * web and headless profiles: status read "connected" from files a disconnect
+ * never visited. The files, not the record, are the truth.
+ */
+test("disconnect clears Lane from profiles no record remembers", async () => {
+  const { env } = await temp();
+  const stale = "- id: llm-pi-ai\n  config:\n    providers:\n      lane:\n        displayName: Lane\n";
+  for (const name of ["web", "headless"]) {
+    const file = path.join(env.DSH_HOME, "profiles", name, "cordis.patch.yml");
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, stale);
+  }
+  await writePatch(env, "# header\n[]\n");
+  // No connect ran, so wiring.json holds nothing about dsh at all.
+  assert.equal((await dshStatus({ env })).connected, true, "the stale blocks read as connected");
+
+  const off = await disconnectDsh({ env });
+  assert.equal(off.changed, true);
+  const status = await dshStatus({ env });
+  assert.equal(status.connected, false, "the switch can now go off");
+  assert.deepEqual(status.wired, []);
+  for (const name of ["web", "headless"]) {
+    const text = await fs.readFile(path.join(env.DSH_HOME, "profiles", name, "cordis.patch.yml"), "utf8");
+    assert.doesNotMatch(text, /lane:/, `${name} no longer routes to Lane`);
+    assert.ok(Array.isArray(yaml.load(text)), `${name} is still valid YAML`);
+  }
+});
+
+test("a disconnect followed by a connect round-trips without a duplicate providers key", async () => {
+  // A disconnect writes `providers: {}` so an emptied layer stays valid YAML.
+  // A connect that did not recognise that spelling appended a second
+  // `providers:` key — a duplicate mapping key, which YAML refuses, so the
+  // whole layer was dropped by dsh.
+  const { env } = await temp();
+  await writePatch(env, "# header\n[]\n");
+  for (let round = 0; round < 3; round += 1) {
+    await connectDsh({ env, gateway: "http://127.0.0.1:3427", providerModels: async () => MODELS });
+    const text = await fs.readFile(dshPatchPath(env), "utf8");
+    const doc = yaml.load(text);
+    const pi = doc.find((entry) => entry.id === "llm-pi-ai");
+    assert.ok(pi?.config?.providers?.lane, `round ${round}: Lane's provider is present`);
+    assert.equal((text.match(/providers:/g) || []).length, 1, `round ${round}: one providers key`);
+    await disconnectDsh({ env });
+    assert.ok(Array.isArray(yaml.load(await fs.readFile(dshPatchPath(env), "utf8"))), `round ${round}: valid after disconnect`);
+  }
+});
+
+test("a generated key is never stashed as the user's own", async () => {
+  const { env } = await temp();
+  await writePatch(env, "# header\n[]\n");
+  const creds = path.join(env.DSH_HOME, ".credentials.yaml");
+  const generated = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+  await fs.writeFile(creds, `version: 1\nrefs:\n  LANE_GATEWAY_KEY: ${generated}\n  DEEPSEEK_API_KEY: sk-theirs\n`);
+  await connectDsh({ env, gateway: "http://127.0.0.1:3427", providerModels: async () => MODELS });
+  const state = JSON.parse(await fs.readFile(path.join(env.LANE_DATA_DIR, "wiring.json"), "utf8"));
+  assert.equal(state.dsh?.previousKey, undefined, "a stale generated key is replaced, not restored");
+  await disconnectDsh({ env });
+  const after = await fs.readFile(creds, "utf8");
+  assert.doesNotMatch(after, /LANE_GATEWAY_KEY/, "the stale key goes");
+  assert.match(after, /DEEPSEEK_API_KEY: sk-theirs/, "the user's other key stays");
 });

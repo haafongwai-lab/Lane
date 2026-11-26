@@ -158,7 +158,9 @@ function locateEntry(lines, id) {
     let configStart = -1;
     let configIndent = -1;
     for (let j = i + 1; j < end; j += 1) {
-      const inner = /^(\s*)config:\s*$/.exec(lines[j]);
+      // `config: {}` and `config:` (a null a sync may leave behind) are both
+      // config keys; the block span below finds whatever children follow.
+      const inner = /^(\s*)config:\s*(\{\s*\})?\s*(#.*)?$/.exec(lines[j]);
       if (inner) {
         configStart = j;
         configIndent = inner[1].length;
@@ -182,7 +184,11 @@ function locateEntry(lines, id) {
 function locateProviders(lines, range) {
   if (!range || range.configStart < 0) return null;
   for (let i = range.configStart + 1; i < range.end; i += 1) {
-    const m = /^(\s*)providers:\s*$/.exec(lines[i]);
+    // Three spellings name the same key: the inline empty dict a disconnect
+    // writes, and the bare key a user or an older file may leave with nothing
+    // (or only comments) under it. All must be found — appending a second
+    // `providers:` is a duplicate mapping key, which YAML refuses outright.
+    const m = /^(\s*)providers:\s*(\{\s*\})?\s*(#.*)?$/.exec(lines[i]);
     if (!m) continue;
     const providersIndent = m[1].length;
     let providersEnd = range.end;
@@ -344,6 +350,50 @@ function requestedFrom(lines, range) {
   return { model, effort };
 }
 
+/**
+ * Whether a patch document is nothing but comments and an empty sequence
+ * (`[]`). DSH writes exactly this into a fresh profile, and appending an entry
+ * after it produced two YAML documents in one file — invalid, so the harness
+ * refused the whole layer and no provider existed. Such a document is replaced
+ * by the entry instead of appended to; a comment header is kept.
+ */
+function isEmptySequence(text) {
+  let sawSequence = false;
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    if (!sawSequence && /^\[\s*\]$/.test(trimmed)) {
+      sawSequence = true;
+      continue;
+    }
+    return false;
+  }
+  return sawSequence;
+}
+
+/** A document's comment header — the lines before its first entry — kept when the body is replaced. */
+function commentHeader(text) {
+  const kept = [];
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    if (!trimmed.startsWith("#")) break;
+    kept.push(line);
+  }
+  return kept;
+}
+
+/**
+ * The `llm-pi-ai` entry as a fresh document, with a comment header above it
+ * when one is given. The provider block is indented for a `providers:` under a
+ * `config:` at two spaces, which is the shape this entry has at the root.
+ */
+function freshEntry(header, block, insertDefault) {
+  const body = ["- id: llm-pi-ai", '  name: "@deepseek-ai/dsh-llm-pi-ai"', "  config:", "    providers:", block];
+  if (insertDefault) body.push("", defaultModelBlock(insertDefault.id, insertDefault.level));
+  return [...header, ...(header.length ? [""] : []), ...body].join("\n");
+}
+
 /** Rewrites the lane provider in one patch file's text, leaving everything else. */
 function writeProvider(text, gateway, models, agentKey, insertDefault = null) {
   const lines = text ? text.split(/\r?\n/) : [];
@@ -352,10 +402,10 @@ function writeProvider(text, gateway, models, agentKey, insertDefault = null) {
   const entryIndent = providers?.entryIndent ?? 6;
   const block = providerBlock(models, entryIndent, gateway, agentKey);
   let next;
-  if (!text.trim()) {
-    next = ["- id: llm-pi-ai", '  name: "@deepseek-ai/dsh-llm-pi-ai"', "  config:", "    providers:", block];
-    if (insertDefault) next.push("", defaultModelBlock(insertDefault.id, insertDefault.level));
-    next = next.join("\n");
+  if (!text.trim() || isEmptySequence(text)) {
+    // A template is not a body to append to: `[]` followed by an entry is two
+    // documents. Replace it, keeping the template's comment header.
+    next = freshEntry(commentHeader(text), block, insertDefault);
   } else if (!piRange) {
     const body = text.replace(/\s*$/, "");
     next = `${body}\n\n- id: llm-pi-ai\n  name: "@deepseek-ai/dsh-llm-pi-ai"\n  config:\n    providers:\n${block}\n`;
@@ -373,7 +423,10 @@ function writeProvider(text, gateway, models, agentKey, insertDefault = null) {
     const [start, end] = providers.entry;
     next = [...lines.slice(0, start), block, ...lines.slice(end)].join("\n");
   } else {
-    next = [...lines.slice(0, providers.end), block, ...lines.slice(providers.end)].join("\n");
+    // The bare key line stays as the head of the block; an inline `{}` on it
+    // must go, or the children that follow are a syntax error beside it.
+    const head = `${/^(\s*)/.exec(lines[providers.start])[1]}providers:`;
+    next = [...lines.slice(0, providers.start), head, block, ...lines.slice(providers.start + 1)].join("\n");
   }
 
   // The default model must name a level the model declares; repair it in
@@ -407,6 +460,43 @@ function writeProvider(text, gateway, models, agentKey, insertDefault = null) {
   return `${next.replace(/\s*$/, "")}\n`;
 }
 
+/**
+ * Every patch layer that carries Lane's provider, whether or not wiring.json
+ * remembers it. The record is what a disconnect restores; the files are the
+ * truth about what is there. An older connector wrote only the desktop
+ * profile, a hand-wired one wrote any of them, and a wiring.json that lost
+ * its `dsh` key (a second Lane overwriting it, a restore from backup) left
+ * both invisible: the switch read "connected" from a file no disconnect
+ * would touch, and the only way off was editing YAML by hand.
+ */
+export async function dshWiredFiles(env = process.env) {
+  const candidates = await dshProfiles(env);
+  const files = [];
+  for (const { file } of candidates) {
+    const text = await readText(file);
+    if (laneBlock(text)) files.push(file);
+  }
+  return files;
+}
+
+/** The span of Lane's provider block in one patch file's text, or null. */
+function laneBlock(text) {
+  if (!text.trim()) return null;
+  return locateProviders(text.split(/\r?\n/), locateEntry(text.split(/\r?\n/), PI_AI_ENTRY))?.entry ?? null;
+}
+
+/** Whether `providers:` (the last one a locate returns) has no children left under it. */
+function providersEmpty(lines) {
+  const providers = locateProviders(lines, locateEntry(lines, PI_AI_ENTRY));
+  if (!providers) return false;
+  if (/\{\s*\}/.test(lines[providers.start])) return true;
+  for (let i = providers.start + 1; i < providers.end; i += 1) {
+    const trimmed = lines[i].trim();
+    if (trimmed && !trimmed.startsWith("#")) return false;
+  }
+  return true;
+}
+
 /** Removes Lane's provider from one patch file's text. */
 function eraseProvider(text, restoreDefault) {
   const lines = text.split(/\r?\n/);
@@ -414,6 +504,12 @@ function eraseProvider(text, restoreDefault) {
   if (!providers?.entry) return text;
   const [start, end] = providers.entry;
   let kept = [...lines.slice(0, start), ...lines.slice(end)];
+  // An emptied `providers:` is a null, which dsh's dict schema rejects; write
+  // the empty dict so a layer that no longer names Lane is still valid YAML.
+  if (providersEmpty(kept)) {
+    const at = locateProviders(kept, locateEntry(kept, PI_AI_ENTRY)).start;
+    kept = [...kept.slice(0, at), `${/^(\s*)/.exec(kept[at])[1]}providers: {}`, ...kept.slice(at + 1)];
+  }
   const current = locateEntry(kept, DEFAULT_MODEL_ENTRY);
   if (current) {
     if (Array.isArray(restoreDefault) && restoreDefault.length) {
@@ -625,14 +721,22 @@ export async function syncDshCatalog({ env = process.env, gateway = gatewayBase(
   return { agent: "dsh", changed: changed > 0, synced: changed };
 }
 
-/** Removes Lane's provider from every patch layer and both key stores. */
+/**
+ * Removes Lane's provider from every patch layer and both key stores.
+ *
+ * The files are discovered from disk, not from the wiring record: the record
+ * says which files this Lane wrote, but a `lane` block can also be an older
+ * connector's (which wrote one profile), a hand edit's, or one whose record
+ * was lost. Disconnecting means no profile routes to Lane, whatever put it
+ * there. A file the record alone names is still visited, so a block removed
+ * by hand and re-added by a sync is not left behind either.
+ */
 export async function disconnectDsh({ env = process.env } = {}) {
   const home = dshHome(env);
   const state = await readState(env);
   const saved = state.dsh || { hadFiles: {} };
-  const files = Array.isArray(saved.files) && saved.files.length
-    ? saved.files
-    : [dshPatchPath(env)];
+  const recorded = Array.isArray(saved.files) ? saved.files : [dshPatchPath(env)];
+  const files = [...new Set([...recorded, ...await dshWiredFiles(env)])];
   let changed = false;
 
   for (const file of files) {
@@ -666,8 +770,13 @@ export async function dshStatus({ env = process.env } = {}) {
   const files = profiles.length ? profiles.map((p) => p.file) : [file];
   let connected = false;
   let installed = files.length > 0;
+  const wired = [];
   const drift = [];
   const home = dshHome(env);
+  // Read the store once: the same file answers for every profile, and a
+  // missing key is one fact about the install, not one per layer.
+  const stored = await readText(path.join(home, ".credentials.yaml"));
+  const keyStored = stored.includes(`${KEY_REF}:`);
   for (const target of files) {
     const text = await readText(target);
     if (!text.trim()) continue;
@@ -676,9 +785,9 @@ export async function dshStatus({ env = process.env } = {}) {
     const providers = locateProviders(lines, locateEntry(lines, PI_AI_ENTRY));
     if (!providers?.entry) continue;
     connected = true;
+    wired.push(target);
     const block = lines.slice(providers.entry[0], providers.entry[1]).join("\n");
-    const stored = await readText(path.join(home, ".credentials.yaml"));
-    if (!stored.includes(`${KEY_REF}:`)) {
+    if (!keyStored && !drift.includes("Lane's key is missing from dsh's store; reconnect to write it")) {
       drift.push("Lane's key is missing from dsh's store; reconnect to write it");
     }
     if (!/apiKeyEnv:\s*LANE_GATEWAY_KEY/.test(block)) {
@@ -689,6 +798,9 @@ export async function dshStatus({ env = process.env } = {}) {
     connected,
     configPath: file,
     files,
+    // The layers that actually carry Lane's provider. Disconnect works from
+    // the same set, so "connected" and "what disconnect removes" cannot drift.
+    wired,
     installed,
     drift: [...new Set(drift)]
   };
