@@ -24,7 +24,11 @@ export function responsesToChat(body) {
         messages.push({
           role: "tool",
           tool_call_id: item.call_id,
-          content: typeof item.output === "string" ? item.output : JSON.stringify(item.output ?? "")
+          // A tool that returns a screenshot sends image parts, not a string.
+          // JSON.stringify would turn them into inert JSON text, so the model
+          // never sees the picture. Convert the parts the same way a normal
+          // user turn's images are; plain strings stay as they were.
+          content: toolOutputContent(item.output)
         });
         continue;
       }
@@ -85,6 +89,24 @@ function toolChoice(choice) {
     return { type: "function", function: { name: choice.name } };
   }
   return "auto";
+}
+
+// A function_call_output is usually a string. Some tools (a screenshot, a
+// rendered page) instead return content parts with an input_image in them.
+// Keep the string case cheap, forward image parts as image_url, and fall back
+// to JSON text only for object shapes with no recognizable parts.
+function toolOutputContent(output) {
+  if (typeof output === "string") return output;
+  if (Array.isArray(output)) {
+    if (!output.some((part) => part?.type === "input_image")) return textOf(output);
+    return output.map((part) => {
+      if (part?.type === "input_image") {
+        return { type: "image_url", image_url: { url: part.image_url || dataURLOf(part.source) } };
+      }
+      return { type: "text", text: part?.text || "" };
+    });
+  }
+  return JSON.stringify(output ?? "");
 }
 
 function responseContent(content) {

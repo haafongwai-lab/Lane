@@ -83,6 +83,17 @@ function catalog(models) {
   return {
     models: models.map((model, index) => {
       const efforts = Array.isArray(model.efforts) ? model.efforts : [];
+      // Codex reads this list to decide whether to send images at all. A
+      // hard-coded ["text"] made every vision model text-only from the
+      // client's point of view, so attaching a picture never reached the
+      // gateway. The provider marks vision models with `image` (also accept
+      // the alternative spellings a caller may pass); only those get image.
+      const seesImages = Boolean(
+        model.image || model.vision || model.images
+        || model.attachment
+        || model.capabilities?.input?.image
+        || (Array.isArray(model.modalities?.input) && model.modalities.input.includes("image"))
+      );
       return {
         slug: model.id,
         display_name: model.name || model.id,
@@ -102,7 +113,7 @@ function catalog(models) {
         apply_patch_tool_type: "freeform",
         truncation_policy: { mode: "tokens", limit: 10000 },
         experimental_supported_tools: [],
-        input_modalities: ["text"],
+        input_modalities: seesImages ? ["text", "image"] : ["text"],
         context_window: model.context || undefined,
         service_tiers: [],
         supports_search_tool: true,

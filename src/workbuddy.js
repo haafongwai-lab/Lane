@@ -780,6 +780,18 @@ function modelDetails(id, value = {}, site = "", ownedBy = "workbuddy") {
     context: value.limit?.context || 0,
     owned_by: ownedBy
   };
+  // The plugins declare image input three ways; clients that build their own
+  // model catalog (VS Code's vision flag, Codex's input_modalities) need one
+  // boolean. Recognise all three so a vision model is not silently advertised
+  // as text-only just because this upstream picked a different spelling.
+  const imageInput = Boolean(
+    value.attachment
+    || value.images
+    || value.capabilities?.attachment
+    || value.capabilities?.input?.image
+    || (Array.isArray(value.modalities?.input) && value.modalities.input.includes("image"))
+  );
+  details.image = imageInput;
   // The plugin's live /v3/config carries the real reply cap; keep it with
   // the model instead of dropping it, so a client that reads a model's
   // output limit is not left to models.dev's guess (the 0.2.26 issue).

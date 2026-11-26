@@ -41,6 +41,7 @@ test("model discovery keeps WorkBuddy credit rates", async () => {
       name: "Hy3",
       context: 192000,
       owned_by: "workbuddy",
+      image: false,
       rate: 0.34,
       rateWas: 1
     },
@@ -49,6 +50,7 @@ test("model discovery keeps WorkBuddy credit rates", async () => {
       name: "Free",
       context: 32000,
       owned_by: "workbuddy",
+      image: false,
       free: true,
       rate: 0
     },
@@ -56,9 +58,27 @@ test("model discovery keeps WorkBuddy credit rates", async () => {
       id: "unknown",
       name: "Unknown",
       context: 0,
-      owned_by: "workbuddy"
+      owned_by: "workbuddy",
+      image: false
     }
   ]);
+});
+
+test("model discovery exposes image input under every plugin spelling", async () => {
+  const provider = providerWith(modelHooks({
+    byAttachment: { name: "A", attachment: true },
+    byModalities: { name: "M", modalities: { input: ["text", "image"] } },
+    byCapability: { name: "C", capabilities: { input: { image: true } } },
+    byImages: { name: "I", images: true },
+    textOnly: { name: "T", modalities: { input: ["text"] } }
+  }));
+  const models = await provider.listModels();
+  const byId = Object.fromEntries(models.map((model) => [model.id, model]));
+  assert.equal(byId.byAttachment.image, true);
+  assert.equal(byId.byModalities.image, true);
+  assert.equal(byId.byCapability.image, true);
+  assert.equal(byId.byImages.image, true);
+  assert.equal(byId.textOnly.image, false, "a text-only model stays text-only");
 });
 
 test("model discovery carries the real output limit", async () => {
@@ -88,6 +108,7 @@ test("model discovery keeps WorkBuddy reasoning levels", async () => {  const pr
     name: "Hy3",
     context: 0,
     owned_by: "workbuddy",
+    image: false,
     reasoning: true,
     efforts: ["low", "high"]
   });

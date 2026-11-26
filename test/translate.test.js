@@ -52,6 +52,26 @@ test("Responses input becomes Chat Completions messages", () => {
   assert.equal(out.messages[1].content, "hello");
 });
 
+test("a Responses tool result's image parts are forwarded, not stringified", () => {
+  const out = responsesToChat({
+    model: "auto",
+    input: [
+      { type: "function_call", call_id: "call_1", name: "shot", arguments: "{}" },
+      { type: "function_call_output", call_id: "call_1", output: [
+        { type: "input_image", source: { type: "base64", media_type: "image/png", data: "aGk=" } },
+        { type: "input_text", text: "the screenshot" }
+      ] }
+    ]
+  });
+  const tool = out.messages.find((message) => message.role === "tool");
+  assert.ok(Array.isArray(tool.content));
+  assert.deepEqual(tool.content[0], {
+    type: "image_url",
+    image_url: { url: "data:image/png;base64,aGk=" }
+  });
+  assert.equal(tool.content[1].text, "the screenshot");
+});
+
 test("Responses requests keep the selected reasoning effort", () => {
   const out = responsesToChat({
     model: "hy3",

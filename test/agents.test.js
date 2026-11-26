@@ -49,6 +49,7 @@ test("Codex connect is reversible", async () => {
   ]);
   assert.equal(model.supports_reasoning_summaries, true);
   assert.ok(model.supported_reasoning_levels.every((level) => level.description));
+  assert.deepEqual(model.input_modalities, ["text"], "a text-only model stays text-only");
 
   await fs.writeFile(catalogPath, '{"models":[]}\n');
   assert.equal((await syncCodexCatalog({
@@ -66,6 +67,30 @@ test("Codex connect is reversible", async () => {
   assert.doesNotMatch(restored, /^model_catalog_json/m);
   assert.doesNotMatch(restored, /\[model_providers\.lane\]/);
   assert.match(restored, /approval_policy = "on-request"/);
+});
+
+test("Codex catalog advertises image input for vision models", async () => {
+  const root = await temp();
+  const env = {
+    LANE_DATA_DIR: path.join(root, "data"),
+    LANE_CODEX_CONFIG: path.join(root, "codex", "config.toml")
+  };
+  await fs.mkdir(path.dirname(env.LANE_CODEX_CONFIG), { recursive: true });
+  await connectCodex({
+    env,
+    gateway: "http://127.0.0.1:3426",
+    providerModels: async () => [
+      { id: "vision", name: "Vision", image: true },
+      { id: "modal", name: "Modal", modalities: { input: ["text", "image"] } },
+      { id: "plain", name: "Plain" }
+    ]
+  });
+  const catalogPath = path.join(root, "codex", "lane-models.json");
+  const models = JSON.parse(await fs.readFile(catalogPath, "utf8")).models;
+  const byId = Object.fromEntries(models.map((model) => [model.slug, model]));
+  assert.deepEqual(byId.vision.input_modalities, ["text", "image"]);
+  assert.deepEqual(byId.modal.input_modalities, ["text", "image"], "the modalities spelling works too");
+  assert.deepEqual(byId.plain.input_modalities, ["text"]);
 });
 
 test("a CRLF config.toml survives a connect and disconnect byte for byte", async () => {
