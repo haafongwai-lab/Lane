@@ -19,6 +19,44 @@ and `build.files` excludes this directory from the packaged app.
   fetched from Google's model storage; the per-file hashes and model URLs are
   in `../mediapipe/NOTICE.md`.
 
+## `opencode-trae-auth-0.2.57.tgz`
+
+- Package: `@magpie-community/opencode-trae-auth@0.2.57`
+- Downloaded from: `https://registry.npmjs.org/@magpie-community/opencode-trae-auth/-/opencode-trae-auth-0.2.57.tgz`
+- Size: 101,912 bytes
+- npm integrity:
+  `sha512-lghCZ9pB9ebRqG3BfeE2mpdu8eE5PxAUkvzulW3qQ5qfUiBY6uy+OkZ+AJ7Voj2ExY6FZT22yufBdeFUXTGDNA==`
+- Verified on download: SHA-512 of this file equals the integrity above.
+- License: MIT (upstream `LICENSE` copied to `../trae-auth/LICENSE`)
+- The copy Lane ships: 0.2.45–0.2.57's enterprise-seat work (console sign-in,
+  the model's own `base_url` endpoint, `TRAE_CUT` continuation), plus Lane's own
+  `needsSubscription` patch (see `../trae-auth/NOTICE.md`).
+
+## `opencode-workbuddy-auth-0.2.42.tgz`
+
+- Package: `@magpie-community/opencode-workbuddy-auth@0.2.42`
+- Downloaded from: `https://registry.npmjs.org/@magpie-community/opencode-workbuddy-auth/-/opencode-workbuddy-auth-0.2.42.tgz`
+- Size: 106,772 bytes
+- npm integrity:
+  `sha512-rYXch1po2LnSdEJw+/TiS6MRr3IDI3qF/YRt64X0NDcmWFn3b9AOdo2YTjvz5Cz16QseEk5GzMCEGwb3TQxafw==`
+- Verified on download: SHA-512 of this file equals the integrity above.
+- License: MIT (upstream `LICENSE` copied to `../workbuddy-auth/LICENSE`)
+- The copy Lane ships: 0.2.39–0.2.42's ahead-renewal (`ahead`), coalesced
+  stream deltas and the free window's AI rule, plus Lane's own `modelTiers`
+  → `tier` patch (see `../workbuddy-auth/NOTICE.md`).
+
+## `opencode-qoder-auth-0.2.74.tgz`
+
+- Package: `@magpie-community/opencode-qoder-auth@0.2.74`
+- Downloaded from: `https://registry.npmjs.org/@magpie-community/opencode-qoder-auth/-/opencode-qoder-auth-0.2.74.tgz`
+- Size: 90,343 bytes
+- npm integrity:
+  `sha512-wP7PcUIkQA9W2V8RHrlf2PI7DXjerBhUp4/3KQh60RwRLa5+mOgbYnC0FkhF7E9CH/vaKPuj2dTae5eLEM+0Gg==`
+- Verified on download: SHA-512 of this file equals the integrity above.
+- License: MIT (`LICENSE-CLIProxyAPI` copied to `../qoder-auth/LICENSE`)
+- The copy Lane ships: 0.2.74's queue-lease fix (`/algo/api/v2/service/ask/finish`),
+  unmodified.
+
 ## `opencode-workbuddy-auth-0.2.38.tgz`
 
 - Package: `@magpie-community/opencode-workbuddy-auth@0.2.38`
@@ -161,5 +199,5 @@ and `build.files` excludes this directory from the packaged app.
 Verify any time with:
 
 ```sh
-node -e "const c=require('crypto'),f=require('fs');for(const p of ['vendor/originals/opencode-workbuddy-auth-0.2.38.tgz','vendor/originals/opencode-qoder-auth-0.2.73.tgz','vendor/originals/opencode-trae-auth-0.2.38.tgz','vendor/originals/opencode-qoder-auth-0.2.68.tgz','vendor/originals/opencode-workbuddy-auth-0.2.35.tgz','vendor/originals/opencode-workbuddy-auth-0.2.34.tgz','vendor/originals/opencode-workbuddy-auth-0.2.27.tgz','vendor/originals/opencode-trae-auth-0.2.33.tgz','vendor/originals/opencode-qoder-auth-0.2.65.tgz'])console.log(p,'sha512-'+c.createHash('sha512').update(f.readFileSync(p)).digest('base64'))"
+node -e "const c=require('crypto'),f=require('fs');for(const p of ['vendor/originals/opencode-workbuddy-auth-0.2.42.tgz','vendor/originals/opencode-trae-auth-0.2.57.tgz','vendor/originals/opencode-qoder-auth-0.2.74.tgz','vendor/originals/opencode-workbuddy-auth-0.2.38.tgz','vendor/originals/opencode-qoder-auth-0.2.73.tgz','vendor/originals/opencode-trae-auth-0.2.44.tgz','vendor/originals/opencode-trae-auth-0.2.38.tgz','vendor/originals/opencode-qoder-auth-0.2.68.tgz','vendor/originals/opencode-workbuddy-auth-0.2.35.tgz','vendor/originals/opencode-workbuddy-auth-0.2.34.tgz','vendor/originals/opencode-workbuddy-auth-0.2.27.tgz','vendor/originals/opencode-trae-auth-0.2.33.tgz','vendor/originals/opencode-qoder-auth-0.2.65.tgz'])console.log(p,'sha512-'+c.createHash('sha512').update(f.readFileSync(p)).digest('base64'))"
 ```

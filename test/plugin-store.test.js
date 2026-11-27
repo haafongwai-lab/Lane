@@ -76,14 +76,14 @@ test("an external copy older than the built-in one cannot shadow it", async (t) 
 
   const info = await pluginInfo("trae-auth", env);
   assert.equal(info.installed, false, "the stale directory is not the loaded copy");
-  assert.equal(info.version, "0.2.44", "the built-in version is reported");
+  assert.equal(info.version, "0.2.57", "the built-in version is reported");
   assert.deepEqual(info.shadowed, { version: "0.2.27", path: target },
     "the ignored copy is named, not silently forgotten");
   assert.equal(info.canRollback, true, "the page can still remove it");
 });
 
 test("the archived npm tarball still yields the vendored file's provenance", async () => {
-  const tgz = await fs.readFile(path.join(ROOT, "vendor/originals/opencode-trae-auth-0.2.44.tgz"));
+  const tgz = await fs.readFile(path.join(ROOT, "vendor/originals/opencode-trae-auth-0.2.57.tgz"));
   const files = untar(tgz);
   const index = files.get("package/index.mjs");
   assert.ok(index, "package/index.mjs is in the tarball");

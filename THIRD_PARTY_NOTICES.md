@@ -9,8 +9,11 @@ with them.
 Lane uses a copy of `@magpie-community/opencode-workbuddy-auth` for WorkBuddy
 sign-in, token refresh, model discovery and request handling.
 
-- Version: `0.2.38`, unmodified. `index.mjs` SHA-256:
-  `4954894FFE71269E064D5634ADF505B60BBFA14AF51700E5D116BA5A6C28FC5B`
+- Version: `0.2.42`. `index.mjs` SHA-256 of the published file:
+  `8A5ADF05CB36935E4D7A70FC8E5A4506F9B23FEDEF98DEAA20B4951D46E57690`; the copy
+  Lane ships (same file plus the `modelTiers` → `tier` patch recorded in
+  `vendor/workbuddy-auth/NOTICE.md`) has SHA-256
+  `85A3FDEE20C33DE3ED9A6477518853FF426049B1A5FBE94838D654EF2AFBB832`
 - License: MIT — see `vendor/workbuddy-auth/LICENSE`
   (Copyright (c) 2026 magpie-community contributors)
 - Upstream: <https://github.com/magpie-community/plugins/tree/main/packages/workbuddy>
@@ -19,8 +22,8 @@ sign-in, token refresh, model discovery and request handling.
 
 The copy is imported directly by path from `src/workbuddy.js` and
 `src/sanitize.js`; it is **not** an npm dependency, so a fresh clone builds
-without reaching the registry. No modifications have been made yet —
-`vendor/workbuddy-auth/NOTICE.md` records any future change. The MIT copyright
+without reaching the registry. The one local change is recorded in
+`vendor/workbuddy-auth/NOTICE.md`. The MIT copyright
 notice and permission notice are shipped inside the built application because
 `vendor/**/*` is listed in `build.files`.
 
@@ -76,8 +79,11 @@ The chat panel renders `$...$` and `$$...$$` math through a copy of KaTeX.
 Lane uses a copy of `@magpie-community/opencode-trae-auth` for Trae CN and
 Trae Global sign-in, model discovery, usage and chat requests.
 
-- Version: `0.2.44`. `index.mjs` SHA-256:
-  `860A23F8F3A45D7DAC258ABD32E6685E51FB75880845C22429A41F2FFA329EB8`
+- Version: `0.2.57`. `index.mjs` SHA-256 of the published file:
+  `769ADFBDE56769C853526AF2C673DCFEE7F754B5E9BE8F4BC77D59217EA50126`; the copy
+  Lane ships (same file plus the `needsSubscription` patch recorded in
+  `vendor/trae-auth/NOTICE.md`) has SHA-256
+  `1F16CCD2F556CF2C8743CEC132621483E43A9E76FB63EABBA0DADF9804C9C6B1`
 - License: MIT — see `vendor/trae-auth/LICENSE`
   (Copyright (c) 2026 magpie-community contributors)
 - Upstream: <https://github.com/magpie-community/plugins/tree/main/packages/trae>
@@ -91,8 +97,8 @@ Lane uses a copy of `@magpie-community/opencode-qoder-auth` for Qoder and
 Qoder CN sign-in, model discovery, usage, the daily check-in and chat
 requests.
 
-- Version: `0.2.73`. `index.mjs` SHA-256:
-  `D761219A6F7C14334FE1248DEA97207C5423520282D5EE18131E1B237A396146`
+- Version: `0.2.74`. `index.mjs` SHA-256:
+  `47CC7A21A32C8F4CF23E2363C5BD351FD0D1D40703049FA6B1D861BCAB167F7F`
 - License: MIT. The package ships `LICENSE-CLIProxyAPI`, kept at
   `vendor/qoder-auth/LICENSE` (Copyright (c) 2025-2005.9 Luis Pater;
   2025.9-present Router-For.ME)

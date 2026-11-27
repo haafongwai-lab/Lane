@@ -51,6 +51,7 @@ export const KNOWN_PATHS = new Map([
   ["/algo/api/v2/model/list", "model catalogue"],
   ["/algo/api/v1/version", "client version probe"],
   ["/algo/api/v2/service/ask/queue/status", "queue status"],
+  ["/algo/api/v2/service/ask/finish", "queue lease release (0.2.74)"],
   ["/sash/api/v2/me/usage", "credits usage"],
   ["/sash/api/v1/me/campaigns", "daily check-in campaigns"],
   ["/api/v1/deviceToken/poll", "device sign-in poll"],

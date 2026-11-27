@@ -4,6 +4,7 @@
 
 /algo/api/v1/version
 /algo/api/v2/model/list
+/algo/api/v2/service/ask/finish
 /algo/api/v2/service/ask/queue/status
 /algo/api/v2/service/pro/sse/agent_chat_generation
 /api/agent/v3/llm_utils_chat

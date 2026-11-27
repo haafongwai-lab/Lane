@@ -1,7 +1,7 @@
 {
   "name": "@lane/trae-auth",
-  "version": "0.2.44",
-  "description": "Vendored copy of @magpie-community/opencode-trae-auth 0.2.44 (MIT) for Trae CN and Trae Global",
+  "version": "0.2.57",
+  "description": "Vendored copy of @magpie-community/opencode-trae-auth 0.2.57 (MIT) for Trae CN and Trae Global",
   "type": "module",
   "main": "./index.mjs",
   "exports": "./index.mjs",
