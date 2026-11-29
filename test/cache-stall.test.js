@@ -102,13 +102,42 @@ test("the recent cache cell carries a red warning flag and an explanatory toolti
   const from = APP.indexOf("export function renderUsageRecent()");
   assert.ok(from >= 0, "the renderer exists");
   const body = APP.slice(from);
-  assert.match(body, /cacheStallFlags\(rows\)/, "the renderer computes the flags");
+  // The gateway judges this over the journal, grouped by conversation; the
+  // renderer asks for that answer and only falls back to its own twelve rows
+  // when a gateway too old to send one is on the other end.
+  assert.match(body, /stalledRowIds\(rows\)/, "the renderer asks for the stalled rows");
   assert.match(body, /class="cache-stall-flag"/, "the flag is rendered on the cache cell");
   assert.match(body, /缓存前缀停滞：连续多条请求/, "the tooltip explains what the flag means");
   assert.match(body, /cacheStalled \? .*cache-stall-flag.*⚠ 停滞/, "the flag is an explicit warning, not the old ⏸ glyph");
   const flagStyle = CSS.slice(CSS.indexOf(".cache-stall-flag {"));
   assert.match(flagStyle, /color:\s*var\(--red\)/, "the warning is drawn in red");
   assert.match(flagStyle, /background:\s*var\(--red-bg\)/, "the warning rides a red chip so it reads as an alert");
+});
+
+test("the renderer prefers the gateway's judgement and falls back to its own rows", () => {
+  const lift = (name) => {
+    // `reportedStalls` is a private helper, `stalledRowIds` is exported; both
+    // are lifted by name so the test does not depend on which is which.
+    const exported = APP.indexOf(`export function ${name}(`);
+    const from = exported >= 0 ? exported : APP.indexOf(`function ${name}(`);
+    assert.ok(from >= 0, `${name} is defined by the renderer`);
+    const end = APP.indexOf("\n}", from);
+    return APP.slice(from, end + 2).replace(/^export\s+/, "");
+  };
+  // The two functions the preference is built from, evaluated together so the
+  // helper sees the module's own `state` and the local judgement.
+  const source = `${lift("reportedStalls")}\n${lift("stalledRowIds")}`;
+  const build = (snapshot) => new Function(
+    "state", "cacheStallFlags", `${source}\nreturn stalledRowIds;`
+  )(snapshot, () => new Set(["local"]));
+
+  // A gateway that reported runs: its answer wins, even for a row the local
+  // twelve-row judgement would have missed.
+  assert.deepEqual([...build({ snapshot: { stalled: [{ id: "srv" }] } })([])], ["srv"]);
+  // A gateway too old to send the field: the local judgement answers instead.
+  assert.deepEqual([...build({ snapshot: {} })([])], ["local"]);
+  // No snapshot at all must not throw.
+  assert.deepEqual([...build({})([])], ["local"]);
 });
 
 test("the tooltip tells the user how to recover the hit rate", () => {

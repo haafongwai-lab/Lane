@@ -463,7 +463,29 @@ test("Codex wiring carries magpie's bearer token and actor header", async () => 
   assert.match(wired, new RegExp(`experimental_bearer_token = "${key}"`));
   assert.match(wired, /http_headers = \{ x-openai-actor-authorization = "lane" \}/);
   const catalog = JSON.parse(await fs.readFile(path.join(root, "codex", "lane-models.json"), "utf8"));
+  // A model with no declared window keeps the vendor's share: with no capacity
+  // to divide, an invented one would be worse than the vendor's own number.
   assert.equal(catalog.models[0].effective_context_window_percent, 95);
+});
+
+test("Codex is told to compact earlier on a model that declares its window", async () => {
+  const root = await temp();
+  const env = {
+    LANE_DATA_DIR: path.join(root, "data"),
+    LANE_CODEX_CONFIG: path.join(root, "codex", "config.toml")
+  };
+  await fs.mkdir(path.dirname(env.LANE_CODEX_CONFIG), { recursive: true });
+  await connectCodex({
+    env,
+    gateway: "http://127.0.0.1:3426",
+    providerModels: async () => [{ id: "big", name: "Big", context: 1_000_000 }]
+  });
+  const catalog = JSON.parse(await fs.readFile(path.join(root, "codex", "lane-models.json"), "utf8"));
+  // 95% of a 1M window would leave Codex condensing only past ~950k tokens,
+  // by which point the cache prefix has long stopped being extended. 70 keeps
+  // the working set where the prefix is still being written.
+  assert.equal(catalog.models[0].effective_context_window_percent, 70);
+  assert.equal(catalog.models[0].context_window, 1_000_000, "the real window is still declared");
 });
 
 test("Codex sync repairs a provider table that drifted", async () => {

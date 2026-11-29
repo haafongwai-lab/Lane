@@ -22,6 +22,7 @@ import {
 import { randomUUID } from "node:crypto";
 import { withAliases, resolveModel, nearestEffort, isLaneAlias } from "./aliases.js";
 import { projectOf } from "./project.js";
+import { conversationOf } from "./conversation.js";
 import { proxyChat, proxyProtocol, projectFields, isStreamRequest } from "./relay.js";
 import { cooldowns, nextCandidate } from "./failover.js";
 import { redactForLog } from "./redact.js";
@@ -261,6 +262,7 @@ export function createApp({ provider = new FallbackProvider(), control = null, e
           accountId: resolved?.accountId || await activeAccountId(provider),
           rate: meta.rate,
           contextWindow: meta.contextWindow,
+          conversation: conversationOf(body, req.headers),
           failover,
           ...projectFields(projectOf(body, req.headers))
         });
@@ -335,6 +337,7 @@ export function createApp({ provider = new FallbackProvider(), control = null, e
           accountId: servedCodex?.accountId || await activeAccountId(provider),
           rate: meta.rate,
           contextWindow: meta.contextWindow,
+          conversation: conversationOf(body, req.headers),
           ...projectFields(projectOf(body, req.headers))
         });
         await proxyProtocol(res, servingCodex, chat, {
@@ -446,6 +449,7 @@ export function createApp({ provider = new FallbackProvider(), control = null, e
           accountId: served?.accountId || await activeAccountId(provider),
           rate: meta.rate,
           contextWindow: meta.contextWindow,
+          conversation: conversationOf(body, req.headers),
           ...projectFields(projectOf(body, req.headers))
         });
         await proxyProtocol(res, servingProvider, chat, {

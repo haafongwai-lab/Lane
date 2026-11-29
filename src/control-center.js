@@ -589,10 +589,27 @@ export function createControlCenter({
         signInPending: signInPending.size > 0,
         signInError,
         recent: journal.recent(),
+        // The cache-stall runs, judged in here over the journal's own rows:
+        // the page's twelve-row window clips a longer run and cannot group by
+        // conversation at all. Empty when nothing is stalled, which is the
+        // usual answer.
+        stalled: journal.stalled(),
+        // One entry per conversation whose newest request is still in a
+        // stalled run — the alarm's own input, so a conversation that has
+        // recovered stops alarming instead of keeping its history red.
+        stallAlarms: journal.stallAlarms(),
         // Counted over the whole journal: the recent window alone hides old
         // history behind a busy day's traffic.
         clearableHistory: journal.countBeforeToday()
       };
+    },
+
+    /**
+     * The active cache-stall alarms, provider-free and cheap enough for the
+     * desktop watcher to poll while the window sits in the tray.
+     */
+    stallAlarms() {
+      return journal.stallAlarms();
     },
 
     async accounts() {

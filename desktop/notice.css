@@ -1,0 +1,121 @@
+:root {
+  color-scheme: light;
+  --card: #f6f6f4;
+  --ink: #191a19;
+  --muted: #8b8d87;
+  --line: rgba(25, 26, 25, .07);
+  --mark-a: #f0655a;
+  --mark-b: #b84235;
+  --mark-halo: rgba(202, 74, 60, .10);
+  --mark-glow: rgba(190, 62, 49, .30);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --card: #232527;
+  --ink: #f5f4ef;
+  --muted: #8f938d;
+  --line: rgba(255, 255, 255, .09);
+  --mark-a: #ff7568;
+  --mark-b: #c54636;
+  --mark-halo: rgba(255, 117, 104, .12);
+  --mark-glow: rgba(229, 82, 66, .34);
+}
+
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; overflow: hidden; background: transparent; }
+
+/* The window is exactly the card: no gutter and no shadow painted outside it,
+   so there is only ever one layer on screen. The rounded outline is CSS; the
+   transparent window shows only the four corner cut-outs. */
+body {
+  color: var(--ink);
+  font-family: "Segoe UI Variable Text", "Aptos", "Microsoft YaHei UI", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+.notice {
+  position: relative;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 14px 20px;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: var(--card);
+  cursor: pointer;
+  opacity: 0;
+}
+
+body.ready .notice { animation: arrive .28s cubic-bezier(.22, 1, .36, 1) forwards; }
+body.leaving .notice {
+  opacity: 0;
+  transform: translateY(8px) scale(.985);
+  transition: opacity .15s ease, transform .15s ease;
+  pointer-events: none;
+}
+
+@keyframes arrive {
+  from { opacity: 0; transform: translateY(14px) scale(.97); }
+  to { opacity: 1; transform: none; }
+}
+
+/* The single mark that carries the alarm: a red circle with a white
+   exclamation, softly ringed in its own colour. */
+.mark {
+  width: 52px;
+  height: 52px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: linear-gradient(145deg, var(--mark-a), var(--mark-b));
+  box-shadow:
+    0 0 0 6px var(--mark-halo),
+    0 10px 22px var(--mark-glow);
+  color: #fff;
+}
+.mark-glyph {
+  display: block;
+  margin-top: -2px;
+  font-family: "Segoe UI Variable Display", "Segoe UI", sans-serif;
+  font-size: 26px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.title {
+  margin: 0;
+  color: var(--ink);
+  font-size: 20px;
+  font-weight: 650;
+  line-height: 1.25;
+  letter-spacing: -.01em;
+}
+
+.close {
+  position: absolute;
+  top: 8px;
+  right: 9px;
+  width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  font: 500 15px/1 "Segoe UI", sans-serif;
+  cursor: pointer;
+  opacity: .7;
+}
+.close:hover { color: var(--ink); background: var(--line); opacity: 1; }
+
+@media (prefers-reduced-motion: reduce) {
+  body.ready .notice { animation: none; opacity: 1; }
+  body.leaving .notice { transition: none; }
+}

@@ -7,6 +7,7 @@ import {
 import { providerViewAccount, renderAccounts, renderCheckin } from "./app/accounts.js";
 import { renderModels } from "./app/models.js";
 import { loadUsage, renderUsageRecent } from "./app/usage.js";
+import { renderStallAlarm } from "./app/stall-alarm.js";
 import { renderChatModels, loadChatPrefs, chatScroll } from "./app/chat.js";
 import { loadPlugins } from "./app/plugins.js";
 import { loadExtensions } from "./app/extensions.js";
@@ -25,7 +26,7 @@ export function go(view) {
   state.activeView = view;
   // Entering the page always re-reads it: the status poll is paused while
   // it is open, so the figures would otherwise be as old as the last visit.
-  if (view === "activity") loadUsage();
+  if (view === "activity") { refresh({ quiet: true }); loadUsage(); }
   if (view === "extensions") loadExtensions();
   if (view === "plugins") loadPlugins();
   if (view === "camera") initCamera();
@@ -295,6 +296,7 @@ function render() {
   if (!state.autostartPending) $("#autostart").checked = Boolean(state.snapshot.autostart);
 
   renderModels(state.snapshot.catalogue || models || [], state.snapshot.freeAllowance || null, state.snapshot.modelGate || null);
+  renderStallAlarm();
   renderUsageRecent();
   renderAccounts();
   renderCheckin();

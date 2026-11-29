@@ -340,6 +340,72 @@ test("every shape of patch layer yields valid YAML after connect and disconnect"
  * web and headless profiles: status read "connected" from files a disconnect
  * never visited. The files, not the record, are the truth.
  */
+test("connect writes the compaction policy, and disconnect takes it back", async () => {
+  const { env } = await temp();
+  await writePatch(env);
+  await connectDsh({ env, gateway: "http://127.0.0.1:3427", providerModels: async () => MODELS });
+
+  const text = await fs.readFile(dshPatchPath(env), "utf8");
+  const doc = yaml.load(text);
+  const row = doc.find((entry) => entry.id === "compaction-basic");
+  assert.ok(row, "the policy row is written");
+  assert.equal(row.name, "@deepseek-ai/dsh-compaction-basic");
+  // Lane asks dsh to condense earlier than its 0.8 default, which on a 1M
+  // window would not start until ~800k tokens were already in the request.
+  assert.equal(row.config.thresholdRatio, 0.6);
+  // Only the trigger moves: retention and the summary cap stay dsh's own.
+  assert.deepEqual(Object.keys(row.config), ["thresholdRatio"], "no other field is restated");
+
+  await disconnectDsh({ env });
+  const after = yaml.load(await fs.readFile(dshPatchPath(env), "utf8"));
+  assert.equal(after.find((entry) => entry.id === "compaction-basic"), undefined,
+    "Lane's policy leaves with the provider it was written for");
+});
+
+test("a compaction policy the user wrote is left exactly as it is", async () => {
+  const { env } = await temp();
+  // No Lane mark: this is the user's own choice about when to compact.
+  const own = "- id: compaction-basic\n  name: \"@deepseek-ai/dsh-compaction-basic\"\n  config:\n    thresholdRatio: 0.9\n";
+  await writePatch(env, `${USER_PATCH}${own}`);
+  await connectDsh({ env, gateway: "http://127.0.0.1:3427", providerModels: async () => MODELS });
+
+  const doc = yaml.load(await fs.readFile(dshPatchPath(env), "utf8"));
+  const rows = doc.filter((entry) => entry.id === "compaction-basic");
+  assert.equal(rows.length, 1, "no second row is appended");
+  assert.equal(rows[0].config.thresholdRatio, 0.9, "the user's ratio survives");
+
+  await disconnectDsh({ env });
+  const after = yaml.load(await fs.readFile(dshPatchPath(env), "utf8"));
+  assert.equal(after.find((entry) => entry.id === "compaction-basic")?.config?.thresholdRatio, 0.9,
+    "disconnect leaves a policy Lane did not write");
+});
+
+test("a changed ratio is rewritten in place rather than duplicated", async () => {
+  const { env } = await temp();
+  await writePatch(env);
+  await connectDsh({ env, gateway: "http://127.0.0.1:3427", providerModels: async () => MODELS });
+  const first = await fs.readFile(dshPatchPath(env), "utf8");
+  // A second connect and a catalogue sync both rewrite the layer; neither may
+  // leave a second policy row behind (a duplicate id is a YAML error).
+  await connectDsh({ env, gateway: "http://127.0.0.1:3427", providerModels: async () => MODELS });
+  await syncDshCatalog({ env, gateway: "http://127.0.0.1:3427", providerModels: async () => MODELS });
+  const text = await fs.readFile(dshPatchPath(env), "utf8");
+  assert.equal(text.match(/- id: compaction-basic/g).length, 1, "exactly one policy row");
+  assert.ok(Array.isArray(yaml.load(text)), "still one valid document");
+  assert.equal(text, first, "an unchanged policy rewrites to the same bytes");
+});
+
+test("the compaction policy lands in a fresh profile template too", async () => {
+  const { env } = await temp();
+  await writePatch(env, "# header\n[]\n");
+  await connectDsh({ env, gateway: "http://127.0.0.1:3427", providerModels: async () => MODELS });
+  const text = await fs.readFile(dshPatchPath(env), "utf8");
+  const doc = yaml.load(text);
+  assert.ok(Array.isArray(doc), "one document, not two");
+  assert.ok(doc.find((entry) => entry.id === "compaction-basic"), "the policy is present");
+  assert.match(text, /^# header$/m, "the template's comment header survives");
+});
+
 test("disconnect clears Lane from profiles no record remembers", async () => {
   const { env } = await temp();
   const stale = "- id: llm-pi-ai\n  config:\n    providers:\n      lane:\n        displayName: Lane\n";

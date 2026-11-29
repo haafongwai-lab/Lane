@@ -564,10 +564,21 @@ function renderUsageModels(models, totals) {
 // pattern, not to massage the figure. See the 06:41 conversation on 2026-11-26
 // where a frozen 106,944 cached tokens rode an input that grew 108k → 186k and
 // the hit rate slid 99% → 57%.
+//
+// The judgement itself now runs in the gateway (src/cache-stall.js), over the
+// journal's rows grouped by conversation. It used to run here, over the twelve
+// rows this page draws: a run longer than the window was clipped, and two
+// concurrent conversations on one model interleaved into a group where neither
+// had a run of its own. `state.snapshot.stalled` is that answer.
 const CACHE_STALL_MIN_RUN = 5;
 
 /**
  * Which rows in a newest-first window show a stalled cache prefix.
+ *
+ * This is the twelve-row judgement, kept pure and self-contained: it is the
+ * fallback for a window beside a gateway too old to send `stalled`, and it is
+ * what the flag means when nothing better is on offer. Prefer
+ * `stalledRowIds()`, which takes the gateway's answer when there is one.
  *
  * For each account and model, walk back from the newest row. A run starts at
  * the first pair of consecutive rows whose cached count is identical (> 0)
@@ -617,6 +628,37 @@ export function cacheStallFlags(rows = []) {
   return flagged;
 }
 
+/** The gateway's stalled runs, or null when it reported none this way. */
+function reportedStalls() {
+  const reported = state.snapshot?.stalled;
+  return Array.isArray(reported) ? reported : null;
+}
+
+/**
+ * The rows to mark as stalled.
+ *
+ * The gateway judges this over the journal's own rows, grouped by conversation
+ * (src/cache-stall.js). That answer is preferred because this page cannot
+ * reproduce it: it holds twelve rows, so a longer run is clipped and one
+ * straddling the window's edge is invisible, and it has no conversation key to
+ * group by, so two chats on one model used to interrupt each other's run.
+ *
+ * A gateway that predates that field sends nothing, and the local judgement
+ * answers instead — a fallback, never a preference.
+ */
+export function stalledRowIds(rows = []) {
+  const reported = reportedStalls();
+  if (reported) return new Set(reported.map((run) => run.id));
+  return cacheStallFlags(rows);
+}
+
+/** The gateway's run for one row, when it reported one. */
+function stallRunOf(id) {
+  const reported = reportedStalls();
+  if (!reported) return null;
+  return reported.find((run) => run.id === id) || null;
+}
+
 export function renderUsageRecent() {
   // Never truncate the snapshot in place: the route card and the activity
   // page read the same array, and a shorter list would silently shrink them.
@@ -638,7 +680,7 @@ export function renderUsageRecent() {
   // hides a column hides its label with it. The first cell is the select
   // box: tick rows to delete them, or the head box for all of them.
   const selectable = rows.filter((item) => item.status !== "running");
-  const stalled = cacheStallFlags(rows);
+  const stalled = stalledRowIds(rows);
   const head = `<div class="recent-row recent-head">
     <input type="checkbox" class="recent-pick" id="recent-pick-all" aria-label="全选"${selectable.length ? "" : " disabled"}>
     <span>时间</span><span>来源</span><span>模型</span><span>状态</span>
@@ -665,16 +707,21 @@ export function renderUsageRecent() {
     // may recover on its own; if writes are zero too, nothing is extending
     // the prefix at all and the user has to reset the conversation.
     const cacheWriting = Number(item.cacheCreationTokens) > 0;
+    // How far the run reaches, when the gateway said. The page's own window is
+    // twelve rows, so a longer run is one the user would otherwise read as
+    // "a few requests" — the number is the part that says it is not.
+    const run = stallRunOf(item.id);
     const cacheTip = cacheStalled
       ? [
         "缓存前缀停滞：连续多条请求的缓存命中 token 未增长，而输入 token 持续变长，因此命中率被摊薄。",
+        run?.length ? `这段对话已连续 ${run.length} 条请求停在同一个缓存前缀上。` : "",
         cacheWriting
           ? "上游仍在写入新缓存（有 cache_creation token），前缀可能正在变化点之后重建，命中率有机会自行回升。"
           : "上游没有写入新缓存，前缀不会自行前移。",
         "缓存由客户端标记、上游按前缀判定复用；这个百分比是真实上报，不是 Lane 算错。",
         `上游上报缓存命中 ${compact(item.cachedTokens)} token，本次输入 ${compact(item.inputTokens)} token。`,
         "想恢复命中率：开一个新对话，或用客户端的「压缩上下文 / 总结历史」重置前缀；把稳定背景放前面、每轮变化的内容放后面。"
-      ].join("\n")
+      ].filter(Boolean).join("\n")
       : "";
     const state = requestState(item);
     // A billed credit is the upstream's own number and the only one shown as

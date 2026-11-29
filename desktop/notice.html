@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'">
+  <title>Lane</title>
+  <link rel="stylesheet" href="notice.css">
+</head>
+<body>
+  <div class="notice" id="notice" role="alert" aria-live="assertive">
+    <span class="mark" aria-hidden="true"><span class="mark-glyph">!</span></span>
+    <h1 class="title" id="notice-title">停滞报警</h1>
+    <button type="button" class="close" id="notice-close" aria-label="关闭">×</button>
+  </div>
+  <script type="module" src="notice.js"></script>
+</body>
+</html>

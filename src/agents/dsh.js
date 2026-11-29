@@ -55,6 +55,26 @@ const DSH_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 // A vendor output limit near the context window leaves dsh compacting at a
 // sliver of it, so the figure is held to what leaves room to compact in.
 const DSH_HEADROOM = 65536;
+// The window fraction Lane asks dsh's compaction to compact at, when Lane
+// writes the policy itself.
+//
+// dsh's own default is 0.8, which on the ~1M-token windows these models
+// advertise means it does not start condensing until roughly 800k tokens are
+// in the request. By then a long conversation has spent most of its life with
+// a prompt big enough that the cache prefix stops being extended — the stall
+// the usage page flags — and every turn is billed on a large, poorly-reused
+// prompt. Compacting earlier keeps the working set where the prefix is still
+// being written.
+//
+// 0.6 is a deliberate compromise, not a guess at a maximum: low enough to bite
+// well before the stall, high enough to leave a long conversation intact (dsh
+// keeps the newest 16% of the window verbatim regardless of this). It is a
+// *policy Lane writes into the profile*, visible and removable, not a hidden
+// rewrite of anything the user sent.
+const DSH_THRESHOLD_RATIO = 0.6;
+// The patch entry Lane adds for that policy. Named so a disconnect removes
+// exactly this row and nothing the user wrote.
+const COMPACTION_ENTRY = "compaction-basic";
 // llm-pi-ai's own stream idle timeout is five minutes and counts only pi-ai
 // events; the gateway's keepalive comments while a request waits in a queue
 // are not events, so a long turn was cut at five minutes. Match the gateway's
@@ -322,6 +342,86 @@ function providerBlock(models, entryIndent, gateway, agentKey) {
     }
   }
   return lines.join("\n");
+}
+
+/**
+ * The compaction policy Lane asks dsh to use, as a patch row.
+ *
+ * `dsh-compaction-basic` is mounted by dsh's own base bundle with its defaults;
+ * a patch that targets the same id replaces the row's `config` wholesale (the
+ * loader never deep-merges), so every field the row needs is restated here.
+ * Only `thresholdRatio` moves: retention, headroom, retries and the summary
+ * cap stay dsh's, so this changes *when* condensation starts and nothing else.
+ *
+ * The row is marked with Lane's comment, like the provider block, so a
+ * disconnect can find and remove exactly this one row without touching a
+ * policy the user wrote for themselves.
+ */
+function compactionBlock(ratio = DSH_THRESHOLD_RATIO) {
+  return [
+    `- id: ${COMPACTION_ENTRY} ${MARK}`,
+    `  name: "@deepseek-ai/dsh-compaction-basic"`,
+    `  config:`,
+    `    thresholdRatio: ${ratio}`
+  ].join("\n");
+}
+
+/** Whether a patch document already carries Lane's compaction row. */
+function hasCompactionEntry(lines) {
+  const range = locateEntry(lines, COMPACTION_ENTRY);
+  if (!range) return false;
+  return lines.slice(range.start, range.end).some((line) => line.includes(MARK));
+}
+
+/**
+ * Adds or updates Lane's compaction row, leaving every other entry alone.
+ *
+ * A row Lane wrote is rewritten in place (so a changed ratio lands); a row the
+ * user wrote — same id, no Lane mark — is left exactly as it is, because their
+ * choice about when to compact is theirs.
+ *
+ * A new row goes immediately *before* the provider entry rather than at the
+ * end of the document. The end of the file is where a user (or dsh's own
+ * Models-page save) appends their own routes, indented under whatever entry
+ * happens to be last; putting Lane's row there made those appends part of its
+ * span, and the next sync rewrote them away.
+ */
+function writeCompaction(text) {
+  const lines = text ? text.split(/\r?\n/) : [];
+  const range = locateEntry(lines, COMPACTION_ENTRY);
+  if (range) {
+    if (!hasCompactionEntry(lines)) return text;
+    return withTrailingNewline(
+      [...lines.slice(0, range.start), ...compactionBlock().split("\n"), ...lines.slice(range.end)].join("\n")
+    );
+  }
+  if (!text.trim() || isEmptySequence(text)) {
+    const header = commentHeader(text);
+    return withTrailingNewline(
+      [...header, ...(header.length ? [""] : []), compactionBlock()].join("\n")
+    );
+  }
+  const anchor = locateEntry(lines, PI_AI_ENTRY);
+  if (anchor) {
+    return withTrailingNewline(
+      [...lines.slice(0, anchor.start), ...compactionBlock().split("\n"), ...lines.slice(anchor.start)].join("\n")
+    );
+  }
+  return withTrailingNewline(`${text.replace(/\s*$/, "")}\n\n${compactionBlock()}`);
+}
+
+/** One trailing newline, whichever shape the rewrite produced. */
+function withTrailingNewline(text) {
+  return `${text.replace(/\s*$/, "")}\n`;
+}
+
+/** Removes Lane's compaction row from one patch file's text. */
+function eraseCompaction(text) {
+  const lines = text.split(/\r?\n/);
+  const range = locateEntry(lines, COMPACTION_ENTRY);
+  if (!range) return text;
+  if (!hasCompactionEntry(lines)) return text;
+  return withTrailingNewline([...lines.slice(0, range.start), ...lines.slice(range.end)].join("\n"));
 }
 
 /** The default-model entry, pointed at Lane and at a level the model takes. */
@@ -651,7 +751,11 @@ export async function connectDsh({ env = process.env, gateway = gatewayBase(), p
   const insertDefault = target ? { id: target.id, level } : null;
 
   for (const file of files) {
-    const next = writeProvider(current.get(file) || "", gateway, models, key, insertDefault);
+    // The provider first, then the compaction policy: the policy row is a
+    // separate top-level entry, so writing it after leaves the provider span
+    // this same loop just measured untouched.
+    const withProvider = writeProvider(current.get(file) || "", gateway, models, key, insertDefault);
+    const next = writeCompaction(withProvider);
     const before = current.get(file) || "";
     if (next !== before) await writeTextAtomic(file, next);
   }
@@ -709,7 +813,7 @@ export async function syncDshCatalog({ env = process.env, gateway = gatewayBase(
     const lines = text.split(/\r?\n/);
     const providers = locateProviders(lines, locateEntry(lines, PI_AI_ENTRY));
     if (!providers?.entry) continue; // the user took Lane out: leave it out
-    const next = writeProvider(text, link.gateway || gateway, models, key);
+    const next = writeCompaction(writeProvider(text, link.gateway || gateway, models, key));
     if (next !== text) {
       await writeTextAtomic(file, next);
       changed += 1;
@@ -743,7 +847,11 @@ export async function disconnectDsh({ env = process.env } = {}) {
     const text = await readText(file);
     if (!text.trim()) continue;
     const restore = saved.previousDefaultModels?.[file] || saved.previousDefaultModel || null;
-    const next = eraseProvider(text, restore);
+    // The compaction policy goes with the provider it was written for: a
+    // profile Lane no longer routes has no reason to keep Lane's threshold,
+    // and a row left behind would silently hold the user's own dsh to a
+    // policy they can no longer see a reason for.
+    const next = eraseCompaction(eraseProvider(text, restore));
     if (next !== text) {
       changed = true;
       if (!saved.hadFiles?.[file] && !next.trim()) {

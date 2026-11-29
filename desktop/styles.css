@@ -223,6 +223,25 @@ nav p {
 .nav:hover { background: var(--glass-soft); color: var(--ink); }
 .nav.active { color: var(--ink); background: var(--surface); font-weight: 650; box-shadow: 0 1px 2px rgba(25,27,25,.04); }
 .nav.active i { color: var(--green); }
+/* An alarm belongs where the user will notice it from any page. The count is
+   the number of conversations currently stalled, not a generic dot: a "1" is
+   the difference between one stuck chat and a whole day of them. */
+.nav-alarm {
+  margin-left: auto;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--red);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 18px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.nav-alarm[hidden] { display: none; }
+.nav.active .nav-alarm { color: #fff; }
 .dot { width: 7px; height: 7px; display: inline-block; flex: 0 0 7px; border-radius: 50%; background: var(--faint); }
 .dot.ok { background: var(--green); box-shadow: 0 0 0 3px rgba(45,152,97,.12); }
 .dot.bad { background: var(--red); box-shadow: 0 0 0 3px rgba(166,75,60,.11); }

@@ -149,6 +149,16 @@ calibrated price; the catalogue's `rate` is a relative multiplier, not a
 price. It is kept separate from WorkBuddy's whole-account meter, which
 cannot be split per request.
 
+When a conversation's cache prefix stops growing while its prompt keeps
+getting longer, the request rows are marked **⚠ 停滞** and the sidebar's
+**积分花费** item carries a red count. A new stall also slides a small red
+**停滞报警** card into the bottom-right corner of the screen, even while
+Lane sits in the tray; clicking it opens the usage view. The alarm is
+announced once per conversation and clears once that conversation's newest
+request grows the cached prefix again. Cache breakpoints belong to the
+client and the upstream, so Lane reports the pattern rather than rewriting
+the hit rate.
+
 The **脱敏** view is the live view of request redaction. Every replacement and
 restore is listed with its upstream source, request path, rule and a masked
 preview. **显示原文** asks the process that owns the vault for one value; that

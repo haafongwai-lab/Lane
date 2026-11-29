@@ -4,6 +4,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { processAlive } from "./pid.js";
 import { billedRates } from "./usage.js";
+import { stallRuns, stallAlarms } from "./cache-stall.js";
 import { kindFromText } from "./error-kind.js";
 import { redactForLog } from "./redact.js";
 
@@ -19,6 +20,11 @@ const MAX_ROWS = Number(process.env.LANE_JOURNAL_MAX_ROWS) || 60000;
 // The window polls status every 3 seconds; sending the whole journal each
 // time would repeat tens of kilobytes that only the usage page reads.
 const MAX_RECENT = 20;
+// How far back the cache-stall diagnosis looks. A stall is a live condition,
+// and this runs on every status poll; the journal holds up to 60,000 rows, so
+// judging all of them every three seconds would cost far more than it tells
+// anyone. A frozen prefix that has run this long is still running now.
+const STALL_SCAN_ROWS = 400;
 const TRIM_EVERY = 200;
 // start/note/usage arrive in bursts inside one request's lifetime; merging
 // them into one write keeps a busy gateway from sync-writing megabytes of
@@ -632,7 +638,7 @@ export class RequestJournal {
     ).length;
   }
 
-  start({ agent, endpoint, requestedModel, model, accountId, rate, contextWindow, project, projectName }) {
+  start({ agent, endpoint, requestedModel, model, accountId, rate, contextWindow, project, projectName, conversation }) {
     const request = {
       id: randomUUID().replaceAll("-", ""),
       owner: process.pid,
@@ -642,6 +648,12 @@ export class RequestJournal {
       // the one field that says where a request came from.
       project: project || "",
       projectName: projectName || "",
+      // Which conversation this request belongs to, as `conversationOf` read
+      // it: a hash, never the client's own id. Empty when the body names
+      // nothing to fingerprint. The cache-stall diagnosis groups by it — a
+      // directory is not a conversation, and account+model let two chats on
+      // one model interrupt each other's run.
+      conversation: conversation || "",
       endpoint,
       requestedModel: requestedModel || "",
       model: model || requestedModel || "",
@@ -872,6 +884,58 @@ export class RequestJournal {
   // activity list, without repeating the whole journal every poll.
   recent(limit = MAX_RECENT) {
     return this.list().slice(0, limit);
+  }
+
+  /**
+   * The stalled cache runs, judged over the journal rather than over the
+   * handful of rows the page draws.
+   *
+   * Returns the row ids a run covers plus, per row, how long that run is and
+   * which conversation it belongs to. The window cannot compute this itself:
+   * it holds twelve rows, so a run longer than the window is clipped and one
+   * straddling the edge is invisible — and it has no conversation to group by,
+   * so two chats on one model interrupted each other's run.
+   *
+   * Bounded on purpose. Only a recent slice is judged: a stall is a live
+   * condition the user can act on now, and a full-history scan on every
+   * three-second status poll would cost more than the diagnosis is worth.
+   */
+  stalled() {
+    const rows = this.list().slice(0, STALL_SCAN_ROWS);
+    const runs = stallRuns(rows);
+    if (!runs.size) return [];
+    // One lookup table, not a scan per row: this runs on every status poll,
+    // and a long run covers as many rows as the slice holds.
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    const out = [];
+    for (const [id, run] of runs) {
+      const row = byId.get(id);
+      out.push({
+        id,
+        conversation: row?.conversation || "",
+        accountId: row?.accountId || "",
+        model: row?.model || "",
+        length: run.length,
+        cachedTokens: run.cached,
+        inputTokens: run.input,
+        writing: Number(row?.cacheCreationTokens) > 0
+      });
+    }
+    return out;
+  }
+
+  /**
+   * The active cache-stall alarms: one per conversation whose newest request
+   * is still part of a stalled run.
+   *
+   * Separate from `stalled()` because the two questions differ. The recent
+   * list marks every row that ever sat in a run — history it can explain. An
+   * alarm is only true while the run is still the conversation's latest state;
+   * a conversation that recovered must not keep alarming. Same bounded window
+   * for the same reason: this runs on the status poll.
+   */
+  stallAlarms() {
+    return stallAlarms(this.list().slice(0, STALL_SCAN_ROWS));
   }
 
   // Merges a burst of changes into one write, shortly from now.

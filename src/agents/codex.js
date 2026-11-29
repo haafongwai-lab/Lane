@@ -121,11 +121,17 @@ function catalog(models) {
         truncation_policy: { mode: "tokens", limit: 10000 },
         experimental_supported_tools: [],
         input_modalities: seesImages ? ["text", "image"] : ["text"],
-        // magpie's codexcat sets this on every entry (95, the share Codex
-        // counts as the conversation's room). Without it a newer Codex has
-        // no limit to compact against, so a long conversation only sees the
-        // vendor's "too long" and cannot recover.
-        effective_context_window_percent: 95,
+        // Codex reads this as the share of the model's window it may fill
+        // before compacting. magpie's codexcat sets 95, which on a ~1M-token
+        // window means Codex does not condense until roughly 950k tokens are
+        // in the request — by then a long conversation has spent most of its
+        // life with a prompt so large the cache prefix stopped being extended,
+        // and every turn is billed on a large, poorly-reused prompt. 70 leaves
+        // a working set where the prefix is still being written, and still
+        // gives a long conversation far more room than Codex's own default.
+        // A model that declares no window keeps the old value: with no
+        // capacity to divide, an invented one is worse than the vendor's.
+        effective_context_window_percent: model.context ? 70 : 95,
         context_window: model.context || undefined,
         service_tiers: [],
         supports_search_tool: true,

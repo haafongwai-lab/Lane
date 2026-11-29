@@ -31,6 +31,7 @@ import {
 import { redactForLog } from "../src/redact.js";
 import { redactionFeed } from "../src/redaction-feed.js";
 import { repetitionLoop, withoutRepetitionLoop } from "../src/repetition.js";
+import { partitionStallAlarms, stallNoticePayload, STALL_NOTICE_MS } from "./stall-notice.js";
 
 const HOST = "127.0.0.1";
 const isSmokeTest = process.argv.includes("--smoke-test");
@@ -72,6 +73,17 @@ let control;
 let quitting = false;
 let starting;
 let ownsGateway = false;
+// The stall notice: one small always-on-top window in the screen's
+// bottom-right corner. Kept separate from the main window so it can appear
+// while Lane itself is hidden in the tray.
+let noticeWindow = null;
+let noticeReady = false;
+let noticePayload = null;
+let stallWatchTimer = null;
+let stallSeen = new Set();
+const STALL_WATCH_MS = 5000;
+const NOTICE_WIDTH = 300;
+const NOTICE_HEIGHT = 150;
 // Set once this window has attached itself to an external `lane serve`
 // gateway. startGateway() runs for every IPC handler; without this the
 // follower branch (which never assigns `server`) rebuilt `control` on each
@@ -223,9 +235,11 @@ async function startGateway() {
   } finally {
     starting = null;
   }
+  startStallWatch();
 }
 
 async function stopGateway() {
+  stopStallWatch();
   await logStream?.close().catch(() => {});
   logStream = null;
   if (control) {
@@ -459,6 +473,160 @@ function showWindow() {
   window.show();
   window.focus();
 }
+
+/**
+ * The stall notice: a small frameless window in the screen's bottom-right
+ * corner. It is ordinary DOM so the card can follow Lane's own surfaces and
+ * typography, and it is shown without focus so a notification never pulls the
+ * user out of what they are typing.
+ */
+function isNoticeSender(event) {
+  return Boolean(
+    noticeWindow
+      && !noticeWindow.isDestroyed()
+      && event?.sender === noticeWindow.webContents
+  );
+}
+
+function positionStallNotice() {
+  if (!noticeWindow || noticeWindow.isDestroyed()) return;
+  const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
+  const x = Math.round(area.x + area.width - NOTICE_WIDTH - 18);
+  const y = Math.round(area.y + area.height - NOTICE_HEIGHT - 18);
+  noticeWindow.setPosition(x, y, false);
+}
+
+function closeStallNotice() {
+  const open = noticeWindow;
+  noticeWindow = null;
+  noticeReady = false;
+  noticePayload = null;
+  if (open && !open.isDestroyed()) open.destroy();
+}
+
+function openUsageFromNotice() {
+  if (!window || window.isDestroyed()) return;
+  showWindow();
+  window.webContents
+    .executeJavaScript("document.querySelector('.nav[data-view=\"activity\"]')?.click()")
+    .catch(() => {});
+}
+
+function showStallNotice(payload) {
+  if (!payload) return;
+  noticePayload = payload;
+  if (noticeWindow && !noticeWindow.isDestroyed()) {
+    positionStallNotice();
+    // While the page is still loading there is no listener yet; the ready
+    // handshake below carries the latest payload instead.
+    if (noticeReady) {
+      noticeWindow.webContents.send("lane:notice-data", payload);
+      noticeWindow.showInactive();
+    }
+    return;
+  }
+  noticeReady = false;
+  noticeWindow = new BrowserWindow({
+    width: NOTICE_WIDTH,
+    height: NOTICE_HEIGHT,
+    show: false,
+    frame: false,
+    transparent: true,
+    backgroundColor: "#00000000",
+    roundedCorners: false,
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    hasShadow: false,
+    webPreferences: {
+      preload: path.join(DESKTOP_DIR, "notice-preload.cjs"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      // A notice that is occluded by a full-screen app must still run its
+      // countdown and dismiss itself when the clock says so.
+      backgroundThrottling: false
+    }
+  });
+  noticeWindow.setAlwaysOnTop(true);
+  noticeWindow.setMenuBarVisibility(false);
+  noticeWindow.on("closed", () => {
+    noticeWindow = null;
+    noticeReady = false;
+    noticePayload = null;
+  });
+  // This page is Lane's own local file; it has no business navigating away.
+  noticeWindow.webContents.on("will-navigate", (event) => event.preventDefault());
+  noticeWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  positionStallNotice();
+  noticeWindow.loadFile(path.join(DESKTOP_DIR, "notice.html")).catch((error) => {
+    console.error(`lane: stall notice failed to load: ${error?.message || error}`);
+    closeStallNotice();
+  });
+}
+
+/**
+ * Compare the current alarms with the last scan. `fresh` is announced; `next`
+ * replaces the seen set, dropping conversations that recovered so they can
+ * alarm again after a later stall.
+ */
+function scanStallAlarms(announce) {
+  if (quitting || !control) return;
+  let alarms;
+  try {
+    alarms = control.stallAlarms();
+  } catch {
+    return;
+  }
+  if (!Array.isArray(alarms)) return;
+  const { fresh, next } = partitionStallAlarms(alarms, stallSeen);
+  stallSeen = next;
+  if (!announce || !fresh.length) return;
+  const payload = stallNoticePayload(fresh, alarms, {
+    dark: nativeTheme.shouldUseDarkColors,
+    lifeMs: STALL_NOTICE_MS
+  });
+  if (payload) showStallNotice(payload);
+}
+
+function startStallWatch() {
+  if (isSmokeTest || stallWatchTimer || !control) return;
+  // Seed the seen set silently: an alarm that predates this launch is already
+  // shown by the sidebar badge, and a popup for a stall the user lived with
+  // yesterday would be noise rather than news.
+  scanStallAlarms(false);
+  stallWatchTimer = setInterval(() => scanStallAlarms(true), STALL_WATCH_MS);
+  stallWatchTimer.unref?.();
+}
+
+function stopStallWatch() {
+  if (stallWatchTimer) clearInterval(stallWatchTimer);
+  stallWatchTimer = null;
+  stallSeen = new Set();
+  closeStallNotice();
+}
+
+ipcMain.on("lane:notice-ready", (event) => {
+  if (!isNoticeSender(event)) return;
+  noticeReady = true;
+  positionStallNotice();
+  if (noticeWindow && noticePayload) {
+    noticeWindow.webContents.send("lane:notice-data", noticePayload);
+  }
+  noticeWindow?.showInactive();
+});
+ipcMain.on("lane:notice-close", (event) => {
+  if (!isNoticeSender(event)) return;
+  closeStallNotice();
+});
+ipcMain.on("lane:notice-open", (event) => {
+  if (!isNoticeSender(event)) return;
+  closeStallNotice();
+  openUsageFromNotice();
+});
 
 /**
  * The window chrome palette: the titlebar and the desk are the same colour,
@@ -2018,6 +2186,9 @@ app.whenReady().then(async () => {
 app.on("window-all-closed", () => {});
 app.on("before-quit", async (event) => {
   quitting = true;
+  // The stall watcher and its notice window outlive the main window by
+  // design; a quit must not leave either behind.
+  stopStallWatch();
   // A wake nudge still running must not outlive the app.
   if (wakeChild) {
     try { wakeChild.kill(); } catch {}
