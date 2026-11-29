@@ -42,6 +42,9 @@ const SITES = {
       auth: "https://api.trae.cn", // tokens, the account, credits
       api: "https://trae-api-cn.mchost.guru", // the models
       console: "https://console.enterprise.trae.cn", // an enterprise (SaaS) account's usage, in yuan
+      // the commercial usage endpoint: the settled charge and the real cache
+      // counters of a turn, which token_usage often reports as 0
+      billing: "https://api5-normal.mchost.guru",
     },
     // the console an enterprise (SaaS) sign-in names as its account's host,
     // which is what tells an enterprise account apart: it bills there, not
@@ -241,6 +244,10 @@ const SITES = {
       pay: "https://api-sg-central.trae.ai", // usage
       usPay: "https://api-us-east.trae.ai", // usage, the US deployment
       console: "https://console.enterprise.trae.ai", // an enterprise (SaaS) account's usage, in dollars
+      // No billing host: api5-normal.trae.ai does not resolve (NXDOMAIN on
+      // this machine, 1.1.1.1 and 8.8.8.8), and no Global IDE's own host was
+      // measured. A realm without one reads no settlement, rather than asking
+      // a host that never answers (TRAE_USAGE_API_HOST still names one).
     },
     // the console an enterprise (SaaS) sign-in names as its account's host,
     // as on Trae CN: it bills there, not on the dollar billing's page. Kept
@@ -1663,7 +1670,10 @@ function sessionOf(headers) {
 // when it takes none of that name — Trae rejects a level a model has no entry
 // for, and serves its default when none is asked.
 function chatBody(req, fn, modelName, most = 0, max = null, session = "", sees = false, levels = null, entry = null) {
-  const config = max?.base ?? req.model
+  // an enterprise model is asked by its own config_name, as Trae's client
+  // asks it: the id it is listed under can be its twin id (twinId), which
+  // Trae doesn't know
+  const config = enterpriseModel(entry) && entry.config_name != null ? String(entry.config_name) : max?.base ?? req.model
   const body = {
     messages: traeMessages(req, sees),
     function: fn,
@@ -1672,6 +1682,13 @@ function chatBody(req, fn, modelName, most = 0, max = null, session = "", sees =
     ...(modelName ? { model_name: modelName } : {}),
     stream: true, // Trae answers in SSE either way
     request_id: randomUUID(),
+    // session_id is the conversation's, as the IDE keeps one per conversation
+    // (plugins#58): Trae counts a conversation by the session its requests
+    // name, and one user send that takes several steps (a tool result sent
+    // back, a retry, another function answering) is one conversation, not
+    // several. It is also the session the commercial record of a turn is
+    // booked under, which is why that record is read as a conversation's and
+    // each turn takes its share of it (turnBilling).
     session_id: session || randomUUID(),
   }
   const effort = effortOf(levels, req.reasoning_effort ?? req.reasoningEffort)
@@ -2073,6 +2090,174 @@ function tokensOf(u) {
   const thought = n(u.reasoning_tokens, u.completion_tokens_details?.reasoning_tokens)
   if (thought) out.completion_tokens_details = { reasoning_tokens: thought }
   return out
+}
+
+// A turn's settled charge is the only place Trae names what it really spent:
+// token_usage often names no cache (or a 0 read) while Trae still bills the
+// turn at its cache price, and the credits the turn used are in the same
+// record (credits_by_source, a string with the precision credits_float
+// rounds away). The record is the conversation's, not the turn's: since
+// plugins#58 the session_id a request carries is the conversation's, and
+// Trae books every turn of it under that one session. So a turn's share is
+// the record now, less the record this plugin last read for the same
+// conversation. A turn with no baseline yet - the conversation's first one
+// here, or a caller that names no conversation and so gets a session of its
+// own per request - reports the record as it is when it holds only that
+// turn's own prompt and reply (ownCharge), and the reading it takes is the
+// baseline of the turns after it. The realm must name a billing host to be
+// read at all: Trae Global's commercial host is not known, so it reads none.
+const BILLING_PATH = "/api/v1/commercial/get_session_usage"
+// BILLING_TIMEOUT is the longest one read may take: no answer is held by a
+// connection that hangs. BILLING_WAIT is how long an answer's end waits for
+// the record at all: a stream's is short, because a settled record arrives
+// with the answer and a stream's end must not be held back for it; a body's
+// is the longer one, since nothing closes early there. BILLING_SETTLE is how
+// long a record still being written is asked again, within that wait.
+const BILLING_TIMEOUT = 2000
+const BILLING_WAIT = { stream: 400, body: 2500 }
+const BILLING_SETTLE = [150, 300, 600]
+const BILLING_KEPT = 512 // conversations whose last reading is remembered
+const BILLING_CREDITS = ["credits_float", "creditsFloat", "credits_consumed", "consumed_credits", "credit_cost", "credits_cost", "amount_float", "amountFloat"]
+const numOrNull = (v) => {
+  const x = typeof v === "string" ? Number(v.trim()) : Number(v)
+  return v != null && Number.isFinite(x) ? x : null
+}
+
+// readings is each conversation's last settled record, by account and
+// session. Two accounts answering one conversation are two conversations to
+// Trae (#58), so each keeps its own reading.
+const readings = new Map()
+
+// signalWithTimeout is signal, plus one abort of its own after ms.
+function signalWithTimeout(signal, ms) {
+  const ctl = new AbortController()
+  const timer = setTimeout(() => ctl.abort(), ms)
+  const onAbort = () => ctl.abort()
+  if (signal) {
+    if (signal.aborted) ctl.abort()
+    else signal.addEventListener("abort", onAbort, { once: true })
+  }
+  return {
+    signal: ctl.signal,
+    done() {
+      clearTimeout(timer)
+      signal?.removeEventListener?.("abort", onAbort)
+    },
+  }
+}
+
+// recordOf reads the conversation's record once, within budget ms. null when
+// Trae refuses it, or names nothing settled yet: an empty record is one still
+// being written, not a turn that spent nothing.
+async function recordOf(a, site, session, signal, budget) {
+  // a realm with no billing host (Trae Global) has no settlement to read, and
+  // no request is made for one
+  const host = process.env.TRAE_USAGE_API_HOST || site.hosts.billing
+  if (!host) return false
+  const url = String(host).replace(/\/+$/, "") + BILLING_PATH
+  const headers = { "content-type": "application/json", authorization: "Cloud-IDE-JWT " + a.token }
+  const t = signalWithTimeout(signal, Math.max(50, Math.min(BILLING_TIMEOUT, budget)))
+  try {
+    const res = await fetch(url, { method: "POST", headers, body: JSON.stringify({ session_id: session }), signal: t.signal })
+    // a 4xx is a record this turn will not get: asking again will not settle
+    // it. A 429 or a 5xx may settle, and is asked again within the wait.
+    if (!res.ok) return res.status === 429 || res.status >= 500 ? null : false
+    const payload = await res.json()
+    const data = payload.data && typeof payload.data === "object" ? payload.data : payload
+    const code = String(data.code ?? payload.code ?? 0)
+    if (code !== "0") return false // a rejected record will not settle during this turn
+    const bill = data.user_usage_group_by_session ?? data.userUsageGroupBySession ?? data
+    const info = bill?.extra_info ?? bill?.extraInfo ?? {}
+    const bySource = bill?.credits_by_source ?? bill?.creditsBySource
+    const fromSource = bySource && typeof bySource === "object" ? Object.values(bySource).map(numOrNull).filter((v) => v != null) : []
+    const number = (keys) => {
+      for (const k of keys) {
+        const v = numOrNull(bill?.[k])
+        if (v != null) return v
+      }
+      return null
+    }
+    const credits = fromSource.length ? fromSource.reduce((x, y) => x + y, 0) : number(BILLING_CREDITS)
+    const cacheRead = numOrNull(info.cache_read_token ?? info.cacheReadToken)
+    const input = numOrNull(info.input_token ?? info.inputToken)
+    const output = numOrNull(info.output_token ?? info.outputToken)
+    // an empty envelope is a record still being written: keep waiting
+    if ((credits || 0) > 0 || (input || 0) > 0 || (output || 0) > 0 || (cacheRead || 0) > 0) return { credits, cacheRead, input, output }
+    return null
+  } catch {
+    return null
+  } finally {
+    t.done()
+  }
+}
+
+// total is what a reading comes to: its tokens, cache and charge together.
+// Every one of them only grows within a conversation, so two readings of the
+// same total are the same record, and one that went back is another record.
+const total = (r) => (r?.input ?? 0) + (r?.output ?? 0) + (r?.cacheRead ?? 0) + (r?.credits ?? 0)
+
+// remember keeps a reading as the conversation's baseline, keeping the map
+// from growing without bound.
+function remember(key, record) {
+  if (!readings.has(key) && readings.size >= BILLING_KEPT) readings.delete(readings.keys().next().value)
+  readings.set(key, record)
+}
+
+// ownCharge says a reading is this turn's own charge: its prompt is the one
+// this turn sent, no earlier turn's added, and its reply no more than this
+// one's. Trae counts a session's turns into one record, so only a record with
+// just this turn's prompt in it can be reported without a baseline.
+function ownCharge(record, usage) {
+  const asked = Number(usage?.prompt_tokens) || 0
+  const wrote = Number(usage?.completion_tokens) || 0
+  if (!(asked > 0) || record.input == null) return false
+  if (Math.abs(record.input - asked) > Math.max(64, asked * 0.02)) return false
+  return record.output == null || record.output <= wrote + 64
+}
+
+// turnBilling is one turn's share of the conversation's record. wait bounds
+// how long the answer's end waits for it, so a slow settlement costs the
+// answer a bounded delay at most, never an open connection. A record that
+// hasn't moved past the last reading is one still being written - Trae has the
+// earlier turns in it already, and this one's charge is not there yet - so it
+// is asked again within the wait, and a turn that never moved reports nothing
+// rather than a false 0: its share is then taken with the next turn's, which
+// is what keeps a real cache hit from reading as a 0% miss.
+async function turnBilling(a, site, session, { usage = null, signal = null, wait = BILLING_WAIT.body } = {}) {
+  if (!session) return null
+  const key = (a.uid || a.accountId || "") + "|" + session
+  const before = readings.get(key) ?? null
+  const saw = before ? total(before) : null
+  const deadline = Date.now() + wait
+  let record = null
+  for (let attempt = 0; ; attempt++) {
+    record = await recordOf(a, site, session, signal, deadline - Date.now())
+    if (record === false) return null // a record Trae refused: asking again will not settle it
+    if (record && (saw === null || total(record) > saw)) break // this turn's charge is in it
+    if (record && total(record) < saw) {
+      // its books went back: another record (a new period, a reset), not
+      // this turn's share. It becomes the baseline, and this turn reports
+      // nothing of Trae's.
+      remember(key, record)
+      return null
+    }
+    const pause = BILLING_SETTLE[attempt]
+    if (!pause || Date.now() + pause >= deadline) break
+    await new Promise((r) => setTimeout(r, pause))
+  }
+  if (traeDebug()) console.error(`trae debug: billing ${String(session).slice(0, 8)} ${record ? `in=${record.input} out=${record.output} cache=${record.cacheRead} credits=${record.credits}` : "no settled record"}${before ? " (a baseline is held)" : ""}`)
+  if (!record || (saw !== null && total(record) <= saw)) return null // never moved: keep the old baseline
+  remember(key, record)
+  if (!before) {
+    // no baseline for this conversation: a record that holds only this turn's
+    // own prompt and reply is this turn's charge - a conversation this plugin
+    // has not read before, or one whose session names the turn (a caller that
+    // names no conversation) - and is reported as it is. One that holds more
+    // is the conversation's, and is only the baseline of the turns after it.
+    return ownCharge(record, usage) ? { credits: record.credits, cacheRead: record.cacheRead } : null
+  }
+  const share = (now, then) => Math.max(0, (now ?? 0) - (then ?? 0))
+  return { credits: share(record.credits, before.credits), cacheRead: share(record.cacheRead, before.cacheRead) }
 }
 
 let callSeq = 0
@@ -3522,12 +3707,31 @@ function failure(site, status, code, message, ctx = "") {
   return errorResponse(status >= 400 ? status : 502, `${site.realm}: ${message}${code ? ` (code ${code})` : ""}${ctx ? `; ${ctx}` : ""}`)
 }
 
+// the settled turn record fills the two readings token_usage leaves out: the
+// credits the turn spent and the cache it really read. A cache the stream
+// named wins; the commercial count is only used when the stream gave none.
+function withBilling(usage, bill) {
+  if (!usage || !bill) return usage
+  // magpie's ledger reads the settled charge as `credit` (singular) on the
+  // usage object (yetone/magpie#4328, as kiro reports it). Keep `credits`
+  // beside it for clients that name it that way.
+  if (bill.credits != null) {
+    usage.credit = bill.credits
+    usage.credits = bill.credits
+  }
+  if (bill.cacheRead != null && !usage.prompt_tokens_details?.cached_tokens && !usage.cache_read_input_tokens) {
+    usage.prompt_tokens_details = { ...(usage.prompt_tokens_details ?? {}), cached_tokens: bill.cacheRead }
+    delete usage.magpie_cache_unknown
+  }
+  return usage
+}
+
 // openai is the answer as an OpenAI chat completion: a stream, or one body
 // abort, when given, lets the answer's reader close Trae's connection the
 // moment the agent goes away (a tool call made, a request cancelled): a
 // generator's return can't break a read that is already waiting, so the
 // fetch itself is what has to be stopped
-async function openai(req, it, abort, site, limit = 0, cut = 0) {
+async function openai(req, it, abort, site, limit = 0, cut = 0, billing = null) {
   const id = "chatcmpl-" + randomBytes(12).toString("hex")
   const created = Math.floor(Date.now() / 1000)
   const model = req.model
@@ -3546,6 +3750,7 @@ async function openai(req, it, abort, site, limit = 0, cut = 0) {
       if (p.finish) finish = p.finish
     }
     const end = ending(calls, finish, usage, limit, cut)
+    if (usage && billing) withBilling(usage, await billing(usage))
     const message = { role: "assistant", content: text || (end.calls.length ? null : "") }
     if (reasoning) message.reasoning_content = reasoning
     if (end.calls.length) message.tool_calls = end.calls.map((c) => ({ id: c.id, type: "function", function: { name: c.name, arguments: c.arguments } }))
@@ -3609,6 +3814,9 @@ async function openai(req, it, abort, site, limit = 0, cut = 0) {
           const end = ending([...sent, ...held], finish, usage, limit, cut)
           if (!end.dropped) for (const c of held) putCall(c)
           put(chunk({}, end.finish))
+          // the settled charge is read after the finish, so a bill Trae
+          // settles a moment later doesn't hold the answer's end back
+          if (usage && billing) withBilling(usage, await billing(usage))
           if (usage) put(enc.encode(`data: ${JSON.stringify({ id, object: "chat.completion.chunk", created, model, choices: [], usage })}\n\n`))
         }
       } catch (e) {
@@ -3689,6 +3897,20 @@ const enterpriseModel = (m) => Number(m?.config_source) === ENTERPRISE
 // enterpriseDetail is the model detail an enterprise model is asked by: its
 // __dev one when it names one, else the first that names a model
 const enterpriseDetail = (m) => devModel(m) ?? (Array.isArray(m?.model_detail_list) ? m.model_detail_list : []).find((d) => d?.model_name)
+// twinId is the id an enterprise model is listed under when a Trae preset
+// has its config_name too: its provider, TWIN, then the name, as the
+// enterprise console writes it (aliyuncs//kimi-k3.1-pro). Trae CN's lists
+// can give one config_name twice, a preset (config_source 1) and the
+// tenant's own model (config_source 2) with a provider of its own, and
+// Trae's client tells them apart by config_source; keyed by the name alone,
+// the preset's __dev entry won the tie and the enterprise one could not be
+// asked at all (plugins#1605, shex816: kimi-k3.1-pro, the preset 4222 on
+// that seat and its aliyuncs twin served in Trae's client). Only a twin is
+// renamed: an enterprise model no preset shares a name with keeps its
+// config_name as its id (AI/deekseek-v4.1-flash, #1258), and the preset
+// keeps the bare name, which is what a request for it asked before.
+const TWIN = "//"
+const twinId = (m) => (String(m?.provider || enterpriseDetail(m)?.provider || "").trim() || "enterprise") + TWIN + String(m?.config_name ?? "")
 function chatModel(m, site) {
   const id = String(m?.config_name ?? "")
   if (!id) return false
@@ -4115,6 +4337,12 @@ const makePlugin = (site) => async ({ client }) => {
   // the reasoning levels it takes (reasoning_effort_config)
   const liveEntry = new Map()
   const liveEntryOf = (id) => liveEntry.get(String(id)) ?? site.models?.[String(id)]?.entry ?? null
+  // the id each entry of the last read is listed under (idOf): its
+  // config_name, or an enterprise twin's twinId; and each preset that has
+  // an enterprise twin, by its id, so a refusal of the preset names the twin
+  const listedAs = new WeakMap()
+  const idOf = (m) => listedAs.get(m) ?? String(m.config_name)
+  const twins = new Map()
   // when each account's list was last read, and what that read returned:
   // {at, p, done, expired}. A read that answered, failed or hung all leave
   // their stamp, so a list that fails or leaves the model out costs one read
@@ -4224,6 +4452,7 @@ const makePlugin = (site) => async ({ client }) => {
     const kind = enterpriseModel(entry) ? "enterprise built-in model" : "model"
     let out = `${kind} ${id} asked through ${fns.join(", ")} on ${host.replace(/^https?:\/\//, "")}`
     if (!listed && liveEntry.size) out += `; this account's model list doesn't have ${id}, so Trae may not serve it under that id`
+    else if (!enterpriseModel(entry) && twins.has(id)) out += `; this account's enterprise has a model of its own named ${id}, listed as ${twins.get(id)}`
     return out
   }
 
@@ -4612,11 +4841,16 @@ const makePlugin = (site) => async ({ client }) => {
     // entry is misnamed: its name is another model's in the same list, and
     // other lists name it otherwise.
     const nameOf = (m) => String(m.display_config?.display_name || m.display_name || m.display_model_name || m.config_name)
+    // an enterprise model a preset shares its config_name with is its twin,
+    // listed under twinId; every other entry under its config_name
+    const presets = new Set()
+    for (const fn of site.functions) for (const m of lists[fn] ?? []) if (chatModel(m, site) && !enterpriseModel(m)) presets.add(String(m.config_name))
+    const keyOf = (m) => (enterpriseModel(m) && presets.has(String(m.config_name)) ? twinId(m) : String(m.config_name))
     const names = new Map() // id → the names its lists give it, and how many give each
     for (const fn of site.functions) {
       for (const m of lists[fn] ?? []) {
         if (!chatModel(m, site)) continue
-        const id = String(m.config_name), name = nameOf(m)
+        const id = keyOf(m), name = nameOf(m)
         const by = names.get(id) ?? new Map()
         by.set(name, (by.get(name) ?? 0) + 1)
         names.set(id, by)
@@ -4635,8 +4869,8 @@ const makePlugin = (site) => async ({ client }) => {
       agreed.set(id, most.length === 1 ? most[0][0] : "")
     }
     const misnamed = (fn, m) => {
-      const id = String(m.config_name), name = nameOf(m)
-      return names.get(id).size > 1 && (lists[fn] ?? []).some((o) => chatModel(o, site) && String(o.config_name) !== id && nameOf(o) === name)
+      const id = keyOf(m), name = nameOf(m)
+      return names.get(id).size > 1 && (lists[fn] ?? []).some((o) => chatModel(o, site) && keyOf(o) !== id && nameOf(o) === name)
     }
     // a function's entry is worth more when it names a __dev model, then
     // when it isn't misnamed, then when it carries the name its lists agree
@@ -4649,17 +4883,20 @@ const makePlugin = (site) => async ({ client }) => {
     // entry that names none while a sibling names some would leave the model
     // with no level to pick although Trae serves it with levels — doubling
     // the three keeps them decisive and lets this only break a tie.
-    const worth = (fn, m) => ((devModel(m) ? 2 : 0) + (misnamed(fn, m) ? 0 : 1) + (nameOf(m) === agreed.get(String(m.config_name)) ? 1 : 0)) * 2 + (levelsOf(m)?.length ? 1 : 0)
+    const worth = (fn, m) => ((devModel(m) ? 2 : 0) + (misnamed(fn, m) ? 0 : 1) + (nameOf(m) === agreed.get(keyOf(m)) ? 1 : 0)) * 2 + (levelsOf(m)?.length ? 1 : 0)
     const out = new Map()
     for (const fn of site.functions) {
       for (const m of lists[fn] ?? []) {
         if (!chatModel(m, site)) continue
-        const id = String(m.config_name)
+        const id = keyOf(m)
         const was = out.get(id)
         if (!was || worth(fn, m) > was.worth) out.set(id, { m, fn, worth: worth(fn, m) })
       }
     }
+    twins.clear()
     for (const [id, { m, fn }] of out) {
+      listedAs.set(m, id)
+      if (id !== String(m.config_name)) twins.set(String(m.config_name), id)
       listedBy.set(id, fn)
       liveEntry.set(id, m)
       const sees = seesOf(m)
@@ -4673,7 +4910,7 @@ const makePlugin = (site) => async ({ client }) => {
       // model, the entries carrying the agreed name first: Trae books the
       // Max under that name too
       const plain = (e) => (nameOf(e.m) === agreed.get(id) ? 0 : 1)
-      const entries = [{ m, fn }, ...site.functions.flatMap((f) => (lists[f] ?? []).filter((o) => o !== m && chatModel(o, site) && String(o.config_name) === id).map((o) => ({ m: o, fn: f })))].sort((a, b) => plain(a) - plain(b))
+      const entries = [{ m, fn }, ...site.functions.flatMap((f) => (lists[f] ?? []).filter((o) => o !== m && chatModel(o, site) && keyOf(o) === id).map((o) => ({ m: o, fn: f })))].sort((a, b) => plain(a) - plain(b))
       const max = maxModel(...entries.map((e) => e.m))
       maxes.set(id, max)
       if (max) {
@@ -4683,6 +4920,18 @@ const makePlugin = (site) => async ({ client }) => {
       } else {
         listedBy.delete(id + MAX)
         modelNames.delete(id + MAX)
+      }
+    }
+    // an enterprise model listed under its config_name answers to its twin id
+    // as well, so an id saved while a preset shared its name keeps reaching it
+    // once Trae lists the preset no more
+    for (const [id, { m }] of out) {
+      if (!enterpriseModel(m)) continue
+      const alias = twinId(m)
+      if (alias === id || out.has(alias)) continue
+      for (const [map, from, to] of [[listedBy, id, alias], [liveEntry, id, alias], [sight, id, alias], [modelNames, id, alias], [listedBy, id + MAX, alias + MAX], [modelNames, id + MAX, alias + MAX]]) {
+        if (map.has(from)) map.set(to, map.get(from))
+        else map.delete(to)
       }
     }
     // this account's list has just answered: recorded, so a request that wants
@@ -4706,7 +4955,7 @@ const makePlugin = (site) => async ({ client }) => {
   // reads capabilities.reasoning alone, host.js). The fallback list stays
   // the authority where it has an entry.
   const modelOf = (provider, m) => {
-    const id = String(m.config_name)
+    const id = idOf(m)
     const was = provider.models?.[id] ?? {}
     // context_window_tokens: dev is the budget Trae's own agent asks with;
     // the model's window is its Max one, put on the entry by provider.models
@@ -4788,9 +5037,9 @@ const makePlugin = (site) => async ({ client }) => {
           // re-throwing that same object carries its unhandled state with it
           if (expired) throw new Expired(expired.message)
           if (!ms.length) return provider.models
-          const ids = new Set(ms.map((m) => String(m.config_name)))
+          const ids = new Set(ms.map(idOf))
           return Object.fromEntries(ms.flatMap((m) => {
-            const id = String(m.config_name)
+            const id = idOf(m)
             const own = modelOf(provider, m)
             const max = maxes.get(id)
             // the window the model takes, not the budget Trae's own agent asks
@@ -4842,6 +5091,13 @@ const makePlugin = (site) => async ({ client }) => {
             }
             const signIn = a.renewed ? "renewed" : "kept"
             const who = a.uid || a.name
+            // a twin id asked before the list was read here: Trae knows it by
+            // no name, so the list is read (once per REREAD_MS) for its entry
+            {
+              const asked = String(req.model)
+              const base = asked.endsWith(MAX) ? asked.slice(0, -MAX.length) : asked
+              if (base.includes(TWIN) && !liveEntry.has(base)) await readList(a)
+            }
             // the function that lists the model first, then the one that
             // served this account last, then the rest
             const fns = [...new Set([listedBy.get(String(req.model)), fnOf.get(who), ...site.functions].filter(Boolean))]
@@ -5012,7 +5268,11 @@ const makePlugin = (site) => async ({ client }) => {
                   const p = parts(sse(r.body), Array.isArray(req.tools) ? req.tools : [])
                   return traeDebug() ? debugEnd(id, p, body.max_tokens || 0, cut) : p
                 }
-                const out = await openai(req, cut ? continued(got, sent.max_tokens || 0, cut, more, req.model) : got, () => ac.abort(), site, sent.max_tokens || 0, cut)
+                // this turn's share of the conversation's record, read when the
+                // answer ends: a stream waits only a little for it, a body as
+                // long as the record may settle
+                const bill = (usage) => turnBilling(a, site, sent.session_id, { usage, signal: ac.signal, wait: req.stream ? BILLING_WAIT.stream : BILLING_WAIT.body })
+                const out = await openai(req, cut ? continued(got, sent.max_tokens || 0, cut, more, req.model) : got, () => ac.abort(), site, sent.max_tokens || 0, cut, bill)
                 out.headers.set("X-Magpie-Sign-In", signIn)
                 return out
               }
@@ -5041,4 +5301,4 @@ const makePlugin = (site) => async ({ client }) => {
 export const TraeCNAuthPlugin = makePlugin(SITES["trae-cn"])
 export const TraeGlobalAuthPlugin = makePlugin(SITES["trae-global"])
 
-export const _internal = { chatModel, needsSubscriptionOf, cutFinish, ending, TRAE_CUT, continued, addUsage, GO_ON, THINK_ON, reasoned, CUT_ROUNDS, THOUGHT_ROUNDS, tune, ownClient, clientStoragePaths, clientDevice, clientProfiles, deviceNote, clientDecode, thisMachine, traeHost, accountOf, HOSTS: SITES["trae-cn"].hosts, MODELS: SITES["trae-cn"].models, TextTools, NativeCalls, looseJSON, glmCall, nameCall, toolNamed, unwrapped, traeMessages, chatBody, nativeTools, moonshotSchema, credits, dollarUsageOf, seatPoolOf, seatSpentOf, entResetOf, isEnterprise, yuan, whenOf, newDevice, ugDevice, proofOf, SITES, SESSION, conversationID, LEVELS, levelsOf, variantsOf, effortOf, offered, traeRateOf, directOf, directBody, directParts, directRefused }
+export const _internal = { chatModel, needsSubscriptionOf, cutFinish, ending, TRAE_CUT, continued, addUsage, GO_ON, THINK_ON, reasoned, CUT_ROUNDS, THOUGHT_ROUNDS, tune, ownClient, clientStoragePaths, clientDevice, clientProfiles, deviceNote, clientDecode, thisMachine, traeHost, accountOf, HOSTS: SITES["trae-cn"].hosts, MODELS: SITES["trae-cn"].models, TextTools, NativeCalls, looseJSON, glmCall, nameCall, toolNamed, unwrapped, traeMessages, chatBody, nativeTools, moonshotSchema, credits, dollarUsageOf, seatPoolOf, seatSpentOf, entResetOf, isEnterprise, yuan, whenOf, newDevice, ugDevice, proofOf, SITES, SESSION, conversationID, LEVELS, levelsOf, variantsOf, effortOf, offered, traeRateOf, directOf, directBody, directParts, directRefused, turnBilling, twinId }

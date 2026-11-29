@@ -387,12 +387,22 @@ function renew(site, a, save) {
       if (!got?.accessToken) throw Object.assign(new Error("WorkBuddy gave no refreshed token"), { bare: true })
       const next = merge(a, got)
       renewed.set(key, { next, at: Date.now() })
-      await save?.(next)
+      // saved only when WorkBuddy gave another token: a refresh that hands
+      // back the same one changes nothing worth a save, and a save in a
+      // models listing has magpie read every sign-in again (plugins#1670)
+      if (renewedTokens(a, next)) await save?.(next)
       return next
     })().finally(() => renewing.delete(key))
     renewing.set(key, r)
   }
   return r.then((next) => merged(a, next))
+}
+
+// renewedTokens is whether next, what a refresh of a gave, holds another
+// token than a: its expiry alone, worked out again from the answer, is
+// no new sign-in.
+function renewedTokens(a, next) {
+  return ["access", "refresh", "domain", "tokenType"].some((k) => (a?.[k] ?? "") !== (next?.[k] ?? ""))
 }
 
 // merged is a with the tokens another's refresh gave over it.
@@ -423,7 +433,11 @@ async function fresh(site, client, a) {
         await client?.auth?.set?.({ path: { id: site.id }, body: next })
       } catch {}
     })
-    aheadHeld.delete(key)
+    // an ahead renewal that gave the same access token back renewed
+    // nothing: it is held as a failed one is, so the next use (a listing
+    // of models, a request) doesn't ask WorkBuddy again at once
+    if (early && next.access === a.access) aheadFailed(key)
+    else aheadHeld.delete(key)
     return next
   } catch (e) {
     if (early) aheadFailed(key)
@@ -2195,6 +2209,216 @@ function unsaid(res) {
 }
 
 
+// ---- the reasoning signature (extra_fields) --------------------------------
+//
+// WorkBuddy signs a model's thinking on its chat endpoint the way Anthropic
+// signs a thinking block: a chunk's delta carries extra_fields
+// ({reasoning_detail: {content_signature, text}, _meta, …}), on any chunk of
+// the reply, a trailing one too. WorkBuddy's own client (WorkBuddy 5.5.6 and
+// WorkBuddy AI 5.6.2, convertChatCompletionsStreamToResponses and
+// itemsToMessages in app.asar) merges each chunk's into one object
+// (mergeExtraFields), keeps it with the reasoning and with the turn's tool
+// calls, and sends it back on that assistant message next turn, beside
+// `reasoning`: {role: "assistant", content, reasoning, extra_fields,
+// tool_calls}. The server reads it: measured 2026-11-27 on
+// www.workbuddy.ai, an extra_fields of the wrong type is turned away with
+// "cannot unmarshal … into Go struct field Message.messages.extra_fields of
+// type v2.ExtraFields", reasoning_detail is a v2.ReasoningDetail whose
+// content_signature and text are strings, and _meta is a v2.Meta.
+//
+// No client but WorkBuddy's own keeps it: OpenCode's AI SDK reads the
+// fields it knows off a delta and drops the rest, and magpie's translations
+// carry none they don't know, so the next turn went without its signature
+// (@Anotiaww on X: "Chat 协议会丢思考签名"). So the plugin keeps it: what a
+// reply carried is kept under the conversation, the account and the model
+// it was made for, found again by the turn's tool call ids (else its text,
+// else its reasoning), and set on that assistant message when a later chat
+// sends it without one, with the reasoning it was signed with when the
+// client sent none. A message that carries its own is sent as it is.
+//
+// Kept in memory: after a restart an earlier turn goes unsigned, as every
+// turn went before.
+
+// mergeExtraFields is WorkBuddy's own, word for word: a record merged into a
+// record one level deep, anything else replaced.
+function mergeExtraFields(previous, incoming) {
+  const isRecord = (v) => v && typeof v === "object" && !Array.isArray(v)
+  if (!isRecord(incoming)) return isRecord(previous) ? previous : undefined
+  const merged = isRecord(previous) ? { ...previous } : {}
+  for (const [key, next] of Object.entries(incoming)) {
+    const current = merged[key]
+    merged[key] = isRecord(current) && isRecord(next) ? { ...current, ...next } : next
+  }
+  return Object.keys(merged).length > 0 ? merged : undefined
+}
+
+// EXTRA_TURNS is how many replies' extra_fields are kept, EXTRA_CHARS how
+// much text (reasoning, mostly) they may hold together; the oldest go first,
+// and a turn sent again is the newest.
+const EXTRA_TURNS = 2048
+const EXTRA_CHARS = 64 << 20
+const extraTurns = new Map() // turn → {extra, reasoning, size, keys}
+const extraIndex = new Map() // scope + anchor → turn
+let extraSize = 0
+let extraTurnN = 0
+
+// extraConversation is what names a chat's conversation for the store:
+// magpie's (or OpenCode's) session when one is said, else the chat's first
+// user message (conversationParts); "" when neither is there.
+function extraConversation(chat, session) {
+  const parts = conversationParts(chat, session)
+  return parts.length ? idFor("extra-conversation", parts) : ""
+}
+
+// extraScope is the store's name for one conversation, account and model.
+function extraScope(site, a, model, conversation) {
+  if (!conversation || typeof model !== "string" || !model) return ""
+  return idFor("extra", [site.id, "|", scopeOf(a), "|", model, "|", conversation])
+}
+
+const textOfContent = (c) =>
+  typeof c === "string" ? c : Array.isArray(c) ? c.map((p) => (typeof p === "string" ? p : typeof p?.text === "string" ? p.text : "")).join("") : ""
+
+// extraAnchors are the names a turn is found again by: its tool calls' ids,
+// else its text, else its reasoning.
+function extraAnchors(ids, text, reasoning) {
+  const out = ids.filter((id) => typeof id === "string" && id).map((id) => "c:" + id)
+  if (!out.length && text.trim()) out.push("t:" + idFor("extra-text", text.trim()))
+  if (!out.length && reasoning.trim()) out.push("r:" + idFor("extra-reasoning", reasoning.trim()))
+  return out
+}
+
+function forgetExtraTurn(turn) {
+  const t = extraTurns.get(turn)
+  if (!t) return
+  extraTurns.delete(turn)
+  extraSize -= t.size
+  for (const k of t.keys) if (extraIndex.get(k) === turn) extraIndex.delete(k)
+}
+
+// keepExtra keeps a reply's extra_fields under scope.
+function keepExtra(scope, extra, ids, text, reasoning) {
+  if (!scope || !extra) return
+  const anchors = extraAnchors(ids, text, reasoning)
+  if (!anchors.length) return
+  const keys = anchors.map((x) => scope + "\n" + x)
+  const size = reasoning.length + JSON.stringify(extra).length
+  if (size > EXTRA_CHARS) return
+  const turn = ++extraTurnN
+  for (const k of keys) {
+    const was = extraIndex.get(k)
+    if (was !== undefined) forgetExtraTurn(was)
+  }
+  extraTurns.set(turn, { extra, reasoning, size, keys })
+  extraSize += size
+  for (const k of keys) extraIndex.set(k, turn)
+  while (extraTurns.size > EXTRA_TURNS || extraSize > EXTRA_CHARS) forgetExtraTurn(extraTurns.keys().next().value)
+}
+
+// extraTap reads a reply's chunks (or its one message) for keepExtra: the
+// first choice's extra_fields merged as WorkBuddy's client merges them, its
+// tool call ids, text and reasoning. Nothing is kept for a reply that
+// carried no extra_fields.
+function extraTap(scope) {
+  if (!scope) return null
+  let extra
+  let reasoning = ""
+  let text = ""
+  const ids = []
+  const read = (d) => {
+    if (!d || typeof d !== "object") return
+    if (d.extra_fields && typeof d.extra_fields === "object") extra = mergeExtraFields(extra, d.extra_fields)
+    const r = typeof d.reasoning_content === "string" && d.reasoning_content ? d.reasoning_content : typeof d.reasoning === "string" ? d.reasoning : ""
+    if (r) reasoning += r
+    if (typeof d.content === "string") text += d.content
+    for (const tc of Array.isArray(d.tool_calls) ? d.tool_calls : []) {
+      if (typeof tc?.id === "string" && tc.id && !ids.includes(tc.id)) ids.push(tc.id)
+    }
+  }
+  let ended = false
+  return {
+    chunk(v) {
+      for (const c of Array.isArray(v?.choices) ? v.choices : []) {
+        if ((c?.index ?? 0) !== 0) continue
+        read(c?.delta)
+        read(c?.message)
+      }
+    },
+    end() {
+      if (ended) return
+      ended = true
+      if (extra) keepExtra(scope, extra, ids, text, reasoning)
+    },
+  }
+}
+
+// extraKept is res with what its reply carries kept (extraTap): a stream as
+// it passes (coalesced takes the tap), one JSON answer read here. A JSON
+// answer is parsed only when it holds an extra_fields with something in it.
+async function extraKept(res, scope) {
+  if (!scope || !res.body || /event-stream/i.test(res.headers.get("content-type") ?? "") || !/json/i.test(res.headers.get("content-type") ?? "")) return res
+  const text = await res.text()
+  if (/"extra_fields"\s*:\s*\{/.test(text)) {
+    try {
+      const tap = extraTap(scope)
+      tap.chunk(JSON.parse(text))
+      tap.end()
+    } catch {}
+  }
+  const headers = new Headers(res.headers)
+  headers.delete("content-length")
+  headers.delete("content-encoding")
+  return new Response(text, { status: res.status, statusText: res.statusText, headers })
+}
+
+// extraFieldsOn sets on each assistant message of chat that carries no
+// extra_fields the ones kept for it under scope, and the reasoning they were
+// signed with when it carries none. It returns how many it set.
+function extraFieldsOn(chat, scope) {
+  if (!scope || !extraTurns.size || !Array.isArray(chat?.messages)) return 0
+  let n = 0
+  for (const m of chat.messages) {
+    if (m?.role !== "assistant" || (m.extra_fields && typeof m.extra_fields === "object")) continue
+    const ids = (Array.isArray(m.tool_calls) ? m.tool_calls : []).map((tc) => tc?.id)
+    const said = typeof m.reasoning === "string" ? m.reasoning : typeof m.reasoning_content === "string" ? m.reasoning_content : ""
+    let turn
+    for (const x of extraAnchors(ids, textOfContent(m.content), said)) {
+      turn = extraIndex.get(scope + "\n" + x)
+      if (turn !== undefined && extraTurns.has(turn)) break
+    }
+    const t = turn === undefined ? null : extraTurns.get(turn)
+    if (!t) continue
+    m.extra_fields = structuredClone(t.extra)
+    if (!said.trim() && t.reasoning) {
+      m.reasoning = t.reasoning
+      delete m.reasoning_content
+    }
+    // used again: the newest
+    extraTurns.delete(turn)
+    extraTurns.set(turn, t)
+    n++
+  }
+  return n
+}
+
+// withoutExtraFields is a chat body without the extra_fields extraFieldsOn
+// set, for a chat WorkBuddy turned away over a signature (BAD_SIGNATURE).
+function withoutExtraFields(body) {
+  try {
+    const chat = JSON.parse(body)
+    let changed = false
+    for (const m of Array.isArray(chat?.messages) ? chat.messages : []) {
+      if (m?.role === "assistant" && m.extra_fields !== undefined) {
+        delete m.extra_fields
+        changed = true
+      }
+    }
+    return changed ? JSON.stringify(chat) : null
+  } catch {
+    return null
+  }
+}
+
 // WorkBuddy streams reasoning in 1-4 character deltas (measured: 40 chunks
 // for 63 characters). OpenCode 2 stores every delta as its own part, so one
 // answer becomes thousands of parts and the message JSON is rewritten once
@@ -2214,7 +2438,7 @@ const FLUSH_MS = 300
 // counts as carrying something only when it holds a value.
 const filled = (v) => v !== undefined && v !== null && v !== "" && !(Array.isArray(v) && !v.length) && !(typeof v === "object" && !Object.keys(v).length)
 
-function coalesced(res, flushMs = FLUSH_MS) {
+function coalesced(res, flushMs = FLUSH_MS, tap = null) {
   if (!res.body || !/event-stream/i.test(res.headers.get("content-type") ?? "")) return res
   const headers = new Headers(res.headers)
   headers.delete("content-length")
@@ -2295,6 +2519,9 @@ function coalesced(res, flushMs = FLUSH_MS) {
       queue.push(ev)
       return
     }
+    // what the chunk says, as WorkBuddy sent it (extraTap), before
+    // anything below takes it apart
+    tap?.chunk(v)
     // Only a single choice is coalesced; anything else goes through whole
     // rather than being rebuilt from choice 0.
     if (!Array.isArray(v?.choices) || v.choices.length !== 1) {
@@ -2377,6 +2604,8 @@ function coalesced(res, flushMs = FLUSH_MS) {
         flush()
         pump()
         ctl = null
+        // the reply is whole: what it carried is kept for the next turn
+        tap?.end()
       },
       cancel() {
         clearTimer()
@@ -4495,6 +4724,7 @@ async function liveModels(site, a) {
   if (env.code) throw new Error(`${site.name}'s config: ${env.msg} (${env.code})`)
   const cfg = env.data ?? {}
   const models = Array.isArray(cfg.models) ? cfg.models : []
+  const out = []
   // modelTiers is the product config's own access/scheduling badge for a
   // model ("Pro Only" on workbuddy.ai, "订阅优先" on workbuddy.cn). Keep it
   // with the model: it says nothing about price, so it must not be folded
@@ -4507,7 +4737,6 @@ async function liveModels(site, a) {
       if (!was || (tier.priority ?? 0) > (was.priority ?? 0)) tiers.set(id, tier)
     }
   }
-  const out = []
   const seen = new Set()
   const add = (id, d) => {
     seen.add(id)
@@ -4723,6 +4952,309 @@ function notFree(site, model, why) {
   })
 }
 
+// ---- speech -------------------------------------------------------------------
+
+// WorkBuddy's desktop app reads a reply aloud and takes dictation through
+// its own server (both builds' workbuddy-server, tts/service.ts and
+// asr/service.ts, read from 5.9.3 and WorkBuddy AI 5.6.2):
+//
+//   POST <endpoint>/agenttool/v1/tts  {"text": …}, answered as SSE: each
+//     "audio" event's data a piece of base64 raw PCM, 16-bit signed
+//     little-endian mono at 16 kHz (use-tts-playback.ts, PCM_SAMPLE_RATE),
+//     an "error" event's data the reason;
+//   POST <endpoint>/agenttool/v1/asr  multipart, the recording as "audio"
+//     (16 kHz mono WAV, recording.wav), answered {code, msg, text}, code 0
+//     or none for a transcript.
+//
+// Neither names a model, a voice or a format: WorkBuddy has one voice and
+// one recogniser. They are listed here as two models of their own, named
+// so magpie knows what each is for (catalog.ServesOf: "-tts" speaks,
+// "transcribe" transcribes), and magpie's /v1/audio/speech and
+// /v1/audio/transcriptions, which arrive at this plugin's fetch in OpenAI's
+// shape, are sent on in WorkBuddy's.
+const SPEAKER = "workbuddy-tts"
+const LISTENER = "workbuddy-transcribe"
+const SPOKEN_RATE = 16000
+// OPENAI_PCM_RATE is the rate OpenAI's response_format "pcm" is at, which
+// a client asking for pcm plays it at
+const OPENAI_PCM_RATE = 24000
+// SPOKEN_PART is the most UTF-8 bytes of text one TTS request carries: the
+// app's own (MAX_TEXT_BYTES), under the 1800 WorkBuddy's server allows
+const SPOKEN_PART = 1000
+const SPEECH_FORMATS = ["mp3", "opus", "aac", "flac", "wav", "pcm"]
+const HEARD_FORMATS = ["json", "text"]
+
+// speechModels are the two as a provider's models: the speaker gives audio
+// alone, and the recogniser is said to give nothing to talk with (its text
+// is a transcript, as an embedding's vector is no reply), so magpie keeps
+// both out of its chat lists (#3279) and serves them on the audio routes.
+function speechModels(site, provider) {
+  const as = (id, name, input, output) => ({
+    ...modelOf(site, provider, { id, name }),
+    capabilities: {
+      temperature: false,
+      reasoning: false,
+      attachment: false,
+      toolcall: false,
+      input: { text: false, image: false, audio: false, video: false, pdf: false, ...input },
+      output: { text: false, image: false, audio: false, video: false, pdf: false, ...output },
+      interleaved: false,
+    },
+  })
+  return {
+    [SPEAKER]: as(SPEAKER, `${site.name} TTS`, { text: true }, { audio: true }),
+    [LISTENER]: as(LISTENER, `${site.name} speech recognition`, { audio: true }, {}),
+  }
+}
+
+// speechConfig is the same two as config models, for the list before an
+// account's is read
+function speechConfig(site) {
+  const as = (name, input, output) => ({ name, limit: { context: 0, output: 0 }, tool_call: false, attachment: false, modalities: { input, output } })
+  return {
+    [SPEAKER]: as(`${site.name} TTS`, ["text"], ["audio"]),
+    [LISTENER]: as(`${site.name} speech recognition`, ["audio"], []),
+  }
+}
+
+// speechRoute is which audio route url is: "speech", "transcriptions",
+// "translations", or "" for any other request
+function speechRoute(url) {
+  let path
+  try {
+    path = new URL(String(url)).pathname
+  } catch {
+    return ""
+  }
+  return path.match(/\/audio\/(speech|transcriptions|translations)$/)?.[1] ?? ""
+}
+
+// speechHeaders are what the app's server signs these two with: the
+// account's token, uid, enterprise and domain, each only when it has one,
+// and nothing of the chat's client headers. It asks through Node's own
+// fetch (createWorkbuddyServerHttpFetch), so the User-Agent, Accept,
+// Accept-Language and Sec-Fetch-Mode are that fetch's. A key is sent as
+// WorkBuddy's CLI sends one (keyAccount), both headers.
+function speechHeaders(a, json) {
+  const h = new Headers()
+  if (json) h.set("Content-Type", "application/json")
+  h.set("Authorization", "Bearer " + a.access)
+  if (a.source === "key") h.set("X-API-Key", a.key)
+  if (a.uid) h.set("X-User-Id", a.uid)
+  for (const [k, v] of Object.entries(enterpriseHeaders(a))) h.set(k, v)
+  if (a.source !== "key" && typeof a.domain === "string" && a.domain) h.set("X-Domain", a.domain)
+  h.set("User-Agent", "node")
+  h.set("Accept", "*/*")
+  h.set("Accept-Language", "*")
+  h.set("Sec-Fetch-Mode", "cors")
+  return h
+}
+
+const utf8Bytes = (s) => Buffer.byteLength(s, "utf8")
+
+// spokenParts is text cut into pieces of at most SPOKEN_PART bytes, as the
+// app cuts a long reply: at the last sentence end that fits, else the last
+// comma or colon, else the last space, else where the bytes run out.
+function spokenParts(text) {
+  let rest = String(text ?? "").trim()
+  const parts = []
+  while (rest) {
+    if (utf8Bytes(rest) <= SPOKEN_PART) {
+      parts.push(rest)
+      break
+    }
+    let fit = 0
+    let bytes = 0
+    for (const ch of rest) {
+      const n = utf8Bytes(ch)
+      if (bytes + n > SPOKEN_PART) break
+      bytes += n
+      fit += ch.length
+    }
+    const head = rest.slice(0, fit)
+    const lastOf = (re) => {
+      let at = -1
+      for (const m of head.matchAll(re)) at = m.index + m[0].length
+      return at
+    }
+    let cut = lastOf(/[。！？!?\n]/g)
+    if (cut <= 0) cut = lastOf(/[，,；;：:]/g)
+    if (cut <= 0) cut = lastOf(/\s/g)
+    if (cut <= 0) cut = fit
+    const part = rest.slice(0, cut).trim()
+    if (part) parts.push(part)
+    rest = rest.slice(cut).trim()
+  }
+  return parts
+}
+
+// speechFailure is an answer in OpenAI's error shape, the account kept
+function speechFailure(status, message, type = "invalid_request_error") {
+  return new Response(JSON.stringify({ error: { message, type, code: status } }), {
+    status,
+    headers: { "content-type": "application/json", "X-Magpie-Sign-In": "kept" },
+  })
+}
+
+// speechAsk reads OpenAI's /audio/speech body: the text cut for WorkBuddy,
+// and the format to answer in. voice, speed and instructions have nowhere
+// to go: WorkBuddy speaks in its one voice.
+function speechAsk(body) {
+  let b
+  try {
+    b = JSON.parse(typeof body === "string" ? body : new TextDecoder().decode(body))
+  } catch {
+    return { error: "send {\"model\", \"input\"} as JSON, as OpenAI's /v1/audio/speech takes it" }
+  }
+  if (typeof b?.input !== "string" || !b.input.trim()) return { error: "input is the text to read aloud, and it is empty" }
+  const format = b.response_format ?? "mp3"
+  if (!SPEECH_FORMATS.includes(format)) return { error: `response_format is one of ${SPEECH_FORMATS.join(", ")}, not ${format}` }
+  return { parts: spokenParts(b.input), format }
+}
+
+// spokenPcm is the PCM a TTS answer's SSE carries, its audio events in
+// order, or {error} for an error event. The app reads it the same way:
+// "event: " names an event, "data: " lines add to it, a blank line ends it.
+function spokenPcm(sse) {
+  const pieces = []
+  let type = ""
+  let data = ""
+  for (const raw of String(sse).split("\n")) {
+    const line = raw.replace(/\r$/, "")
+    if (line.startsWith("event: ")) type = line.slice(7).trim()
+    else if (line.startsWith("data: ")) data += (data ? "\n" : "") + line.slice(6)
+    else if (line === "" && type) {
+      if (type === "error") return { error: data || "WorkBuddy couldn't read it aloud" }
+      if (type === "audio" && data) pieces.push(Buffer.from(data, "base64"))
+      type = ""
+      data = ""
+    }
+  }
+  if (type === "error") return { error: data || "WorkBuddy couldn't read it aloud" }
+  if (type === "audio" && data) pieces.push(Buffer.from(data, "base64"))
+  return { pcm: Buffer.concat(pieces) }
+}
+
+// resampled is 16-bit mono PCM at rate from, at rate to, by linear
+// interpolation
+function resampled(pcm, from, to) {
+  const n = pcm.length >> 1
+  if (!n || from === to) return pcm
+  const m = Math.max(1, Math.round((n * to) / from))
+  const out = Buffer.alloc(m * 2)
+  for (let i = 0; i < m; i++) {
+    const x = (i * from) / to
+    const j = Math.floor(x)
+    const a = pcm.readInt16LE(Math.min(j, n - 1) * 2)
+    const b = pcm.readInt16LE(Math.min(j + 1, n - 1) * 2)
+    out.writeInt16LE(Math.round(a + (b - a) * (x - j)), i * 2)
+  }
+  return out
+}
+
+// wavOf is 16-bit mono PCM at rate in a WAV file
+function wavOf(pcm, rate) {
+  const h = Buffer.alloc(44)
+  h.write("RIFF", 0)
+  h.writeUInt32LE(36 + pcm.length, 4)
+  h.write("WAVE", 8)
+  h.write("fmt ", 12)
+  h.writeUInt32LE(16, 16)
+  h.writeUInt16LE(1, 20)
+  h.writeUInt16LE(1, 22)
+  h.writeUInt32LE(rate, 24)
+  h.writeUInt32LE(rate * 2, 28)
+  h.writeUInt16LE(2, 32)
+  h.writeUInt16LE(16, 34)
+  h.write("data", 36)
+  h.writeUInt32LE(pcm.length, 40)
+  return Buffer.concat([h, pcm])
+}
+
+// speechAnswer is WorkBuddy's PCM as the format asked: pcm at OpenAI's
+// 24 kHz, as a client asking for pcm plays it; anything else as WAV, the
+// one container the plugin can write without an encoder (mp3, opus, aac
+// and flac are answered WAV, its Content-Type saying so).
+function speechAnswer(pcm, format) {
+  if (format === "pcm") return new Response(resampled(pcm, SPOKEN_RATE, OPENAI_PCM_RATE), { status: 200, headers: { "content-type": "audio/pcm" } })
+  return new Response(wavOf(pcm, SPOKEN_RATE), { status: 200, headers: { "content-type": "audio/wav" } })
+}
+
+// refusedSpeech is a refusal of WorkBuddy's own ({code, msg}, or a body of
+// text) with its status
+async function refusedSpeech(res, what) {
+  const raw = await res.text().catch(() => "")
+  let said = raw.trim().slice(0, 300)
+  try {
+    const j = JSON.parse(raw)
+    said = j?.msg || j?.message || j?.error?.message || said
+    if (j?.code) said = `${said} (code ${j.code})`
+  } catch {}
+  return speechFailure(res.status, `WorkBuddy refused the ${what} (HTTP ${res.status})${said ? ": " + said : ""}`, res.status >= 500 ? "api_error" : "invalid_request_error")
+}
+
+// hearAsk reads OpenAI's /audio/transcriptions form: its file goes on as
+// the app's "audio", under the file's own name and type; language and
+// prompt have nowhere to go. json and text are answered: WorkBuddy gives
+// no timings, so verbose_json, srt and vtt are not.
+async function hearAsk(body, ctype) {
+  let form
+  try {
+    form = body instanceof FormData ? body : await new Response(body, { headers: { "content-type": ctype } }).formData()
+  } catch {
+    return { error: "send the audio as multipart/form-data, as OpenAI's /v1/audio/transcriptions takes it: a file and a model" }
+  }
+  const file = form.get("file")
+  if (!(file instanceof Blob) || !file.size) return { error: "the form has no audio: send it as the file field" }
+  const format = String(form.get("response_format") ?? "json")
+  if (!HEARD_FORMATS.includes(format)) return { error: `WorkBuddy's speech recognition answers json or text, not ${format}` }
+  // the part's type as sent: a runtime's form reader can rename it (Bun
+  // reads audio/wav as audio/x-wav), and the app sends audio/wav
+  const type = partType(body, "file") || file.type
+  const out = new FormData()
+  out.append("audio", new Blob([await file.arrayBuffer()], { type }), typeof file.name === "string" && file.name ? file.name : "audio.wav")
+  return { form: out, format }
+}
+
+// partType is the Content-Type a multipart body gives its part name, "" for
+// none found
+function partType(body, name) {
+  let text
+  if (typeof body === "string") text = body
+  else if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) {
+    const bytes = body instanceof ArrayBuffer ? new Uint8Array(body) : new Uint8Array(body.buffer, body.byteOffset, body.byteLength)
+    // the part's headers are near the start of it; the audio after them isn't read
+    text = Buffer.from(bytes.subarray(0, 64 * 1024)).toString("latin1")
+  } else return ""
+  for (const chunk of text.split(/\r?\n\r?\n/)) {
+    // the part's own headers: what follows its boundary line
+    const head = chunk.slice(chunk.lastIndexOf("\n--") + 1)
+    if (!new RegExp(`content-disposition:[^\\r\\n]*\\bname="${name}"`, "i").test(head)) continue
+    return head.match(/content-type:\s*([^\r\n;]+)/i)?.[1]?.trim() ?? ""
+  }
+  return ""
+}
+
+// heardAnswer is WorkBuddy's {code, msg, text} as OpenAI answers the format
+async function heardAnswer(res, format) {
+  const raw = await res.text().catch(() => "")
+  let j
+  try {
+    j = JSON.parse(raw)
+  } catch {}
+  if (!j || typeof j !== "object") {
+    if (!res.ok) return speechFailure(res.status, `WorkBuddy refused the transcription (HTTP ${res.status})${raw.trim() ? ": " + raw.trim().slice(0, 300) : ""}`, res.status >= 500 ? "api_error" : "invalid_request_error")
+    return speechFailure(502, "WorkBuddy's speech recognition answered something that isn't JSON", "api_error")
+  }
+  if ((j.code && j.code !== 0) || !res.ok) {
+    const status = res.ok ? 502 : res.status
+    return speechFailure(status, `WorkBuddy couldn't transcribe it: ${j.msg || "recognition failed"}${j.code ? ` (code ${j.code})` : ""}`, status >= 500 ? "api_error" : "invalid_request_error")
+  }
+  const text = typeof j.text === "string" ? j.text : ""
+  if (format === "text") return new Response(text, { status: 200, headers: { "content-type": "text/plain; charset=utf-8" } })
+  return new Response(JSON.stringify({ text }), { status: 200, headers: { "content-type": "application/json" } })
+}
+
 function makePlugin(site) {
   // the models of this site that refused tool results then the user's
   // message, for this run: their next chats go with replyAfterTools at once
@@ -4781,6 +5313,64 @@ function makePlugin(site) {
     if (!free.length) throw new Error(`${site.name} lists no free model, and "Free models only" is on`)
     return free
   }
+  // withSpeech is a list with the speech models on it (speechModels); with
+  // "Free models only" on it has none, as WorkBuddy names no price for them
+  const withSpeech = (ms, provider) => (freeOnly() ? ms : { ...ms, ...speechModels(site, provider) })
+  // spoken answers magpie's audio routes (speechRoute) with WorkBuddy's own.
+  // A 401 WorkBuddy says is the token's (invalidToken) is answered as a
+  // chat's is, once, by a sign-in with another token; a bare 401 is
+  // WorkBuddy's refusal of the request and goes back with the account kept.
+  const spoken = async (route, a, stored, getAuth, req, init) => {
+    const what = route === "speech" ? "TTS" : "speech recognition"
+    if (route === "translations") return speechFailure(400, `${site.name}'s speech recognition transcribes; it doesn't translate`)
+    if (freeOnly()) return speechFailure(404, `${site.name} names no price for its ${what}, so with "Free models only" on it isn't sent. Turn the switch off in ${site.name}'s provider settings to use it`)
+    const ctype = new Headers(init?.headers ?? req?.headers).get("content-type") ?? ""
+    let body = init?.body
+    if (body === undefined && req) body = route === "speech" ? await req.clone().text() : await req.clone().arrayBuffer()
+    if (body == null) return speechFailure(400, "the request has no body")
+    const ours = new WeakSet()
+    const mark = (r) => (ours.add(r), r)
+    const ask = async (path, headers, b) => {
+      try {
+        return await fetch(endpointOf(site, a) + path, { method: "POST", headers, body: b, signal: init?.signal })
+      } catch (e) {
+        if (init?.signal?.aborted) throw e
+        return mark(speechFailure(502, `${site.name} didn't answer the ${what} request: ${e?.message ?? e}`, "api_error"))
+      }
+    }
+    const signed = async (send) => {
+      const res = await send()
+      if (res.status !== 401 || !invalidToken(res)) return res
+      await res.body?.cancel().catch(() => {})
+      if (a.source === "key") return mark(keyRefused(site, true))
+      const r = await reissued(site, client, getAuth, a, stored?.access)
+      if (!r.a) return mark(signedOut(site, a, r.why, gone(a, r, true)))
+      a = r.a
+      const again = await send()
+      if (again.status !== 401 || !invalidToken(again)) return again
+      await again.body?.cancel().catch(() => {})
+      return mark(signedOut(site, a, "it refused the token renewed for it too", a.source !== "desktop"))
+    }
+    if (route === "speech") {
+      const asked = speechAsk(body)
+      if (asked.error) return speechFailure(400, asked.error)
+      const pcm = []
+      for (const text of asked.parts) {
+        const res = await signed(() => ask("/agenttool/v1/tts", speechHeaders(a, true), JSON.stringify({ text })))
+        if (ours.has(res)) return res
+        if (!res.ok) return refusedSpeech(res, what)
+        const got = spokenPcm(await res.text())
+        if (got.error) return speechFailure(502, `${site.name} couldn't read it aloud: ${got.error}`, "api_error")
+        pcm.push(got.pcm)
+      }
+      return speechAnswer(Buffer.concat(pcm), asked.format)
+    }
+    const asked = await hearAsk(body, ctype)
+    if (asked.error) return speechFailure(400, asked.error)
+    const res = await signed(() => ask("/agenttool/v1/asr", speechHeaders(a, false), asked.form))
+    if (ours.has(res)) return res
+    return heardAnswer(res, asked.format)
+  }
   return {
     config: async (config) => {
       config.provider ??= {}
@@ -4789,7 +5379,7 @@ function makePlugin(site) {
       p.name ??= site.name
       p.npm ??= NPM
       p.api ??= api(site)
-      p.models = { ...configModels(site), ...(p.models ?? {}) }
+      p.models = { ...configModels(site), ...speechConfig(site), ...(p.models ?? {}) }
     },
     // the conversation's id, which the chats below carry to WorkBuddy:
     // magpie's (or OpenCode's) session for this request, when it names one
@@ -4818,7 +5408,7 @@ function makePlugin(site) {
             return provider.models
           }
           if (!ms.length && !freeOnly()) return provider.models
-          return Object.fromEntries(onlyFree(ms).map((m) => [m.id, modelOf(site, provider, m)]))
+          return withSpeech(Object.fromEntries(onlyFree(ms).map((m) => [m.id, modelOf(site, provider, m)])), provider)
         }
         if (auth?.type !== "oauth" || !(auth.access || auth.source)) return provider.models
         let ms
@@ -4833,7 +5423,7 @@ function makePlugin(site) {
           return provider.models
         }
         if (!ms.length && !freeOnly()) return provider.models
-        return Object.fromEntries(onlyFree(ms).map((m) => [m.id, modelOf(site, provider, m)]))
+        return withSpeech(Object.fromEntries(onlyFree(ms).map((m) => [m.id, modelOf(site, provider, m)])), provider)
       },
     },
     auth: {
@@ -4915,6 +5505,8 @@ function makePlugin(site) {
             if (stored?.type !== "oauth" && !keyed) throw new Error(`${site.name} isn't signed in`)
             let a = keyed ?? (await current(site, client, stored))
             const req = input instanceof Request ? input : null
+            const route = speechRoute(req ? req.url : input)
+            if (route) return spoken(route, a, stored, getAuth, req, init)
             const headers = new Headers(init?.headers ?? req?.headers)
             headers.delete("authorization")
             headers.delete("x-api-key")
@@ -4959,6 +5551,12 @@ function makePlugin(site) {
             // list to read (effortList) the chat goes as it came
             const completion = !native && isCompletion(req ? req.url : input, chat)
             if (completion && chat && !namesEffort(chat) && withDefaultEffort(chat, await effortList(a))) changed = true
+            // the signatures earlier replies of this conversation carried go
+            // back on their turns (extraFieldsOn), as WorkBuddy's client
+            // sends them; the reply's own are kept for the next (extraTap)
+            const extraConv = completion && chat ? extraConversation(chat, session) : ""
+            const signedWith = extraConv ? extraFieldsOn(chat, extraScope(site, a, chat.model, extraConv)) : 0
+            if (signedWith) changed = true
             chatHeaders(site, headers)
             let who = scopeOf(a)
             let ids = attendChat(headers, chat, session, who)
@@ -5069,7 +5667,18 @@ function makePlugin(site) {
               if (again) res = await send(again)
               else res = new Response(text, { status: res.status, statusText: res.statusText, headers: res.headers })
             }
-            if (res.status === 400 && !native) {              let text = await res.text()
+            if (res.status === 400 && !native) {
+              let text = await res.text()
+              // a signature kept here that WorkBuddy no longer takes (one
+              // it made for another conversation reads the same way on
+              // Messages, BAD_SIGNATURE) goes no more: the chat is sent
+              // again without what extraFieldsOn set
+              const unsigned = signedWith && BAD_SIGNATURE.test(text) ? withoutExtraFields(typeof body === "string" ? body : bodyString(body)) : null
+              if (unsigned) {
+                body = unsigned
+                res = await send(shaped(body))
+                if (res.status === 400) text = await res.text()
+              }
               // the vendor may know a shape of the agent's opening that FLAGGED
               // doesn't: the same words said with one more comma pass it, and
               // that is tried before the system prompt is moved out of its slot.
@@ -5108,8 +5717,10 @@ function makePlugin(site) {
             }
             if (ours.has(res)) return res
             // renewed here: a mark the account had comes off
-            if (res.status >= 400) return explained(res)
-            const told = native ? res : coalesced(unsaid(await renamed(res, names)))
+            if (res.status >= 400) return explained(res, native && !nativeOf(site, model) && [400, 404, 500].includes(res.status) ? messagesHint(site, model) : "")
+            // kept as the account it went as, after any renewal
+            const keptFor = extraConv ? extraScope(site, a, model, extraConv) : ""
+            const told = native ? res : coalesced(await extraKept(unsaid(await renamed(res, names)), keptFor), FLUSH_MS, extraTap(keptFor))
             // the ids are the ones the chat went with, after any renewal
             const conv = headers.get("X-Conversation-ID") ?? ""
             const t = step && conv ? { ...step, conv, turn: headers.get("X-Conversation-Request-ID") ?? "", message: headers.get("X-Conversation-Message-ID") ?? "" } : null
@@ -5316,10 +5927,66 @@ function kept(res, said = "kept") {
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers })
 }
 
+// messagesHint is what to do about a Messages request for a model site
+// doesn't serve on Messages (nativeOf): WorkBuddy's China build answers a
+// model that isn't Claude 400 or 500 there (measured 2026-10-24), WorkBuddy
+// AI has no such route at all (404). Such a request comes from a client set
+// to Anthropic's API for a model the plugin doesn't list (@Anotiaww on X,
+// "切 Messages：/v1/messages 仍报 400").
+function messagesHint(site, model) {
+  return `${site.name} serves ${model || "this model"} on chat completions only, not on Anthropic's Messages API (/v1/messages): send it as a chat completions request (in OpenCode, the provider's OpenAI-compatible API), where its reasoning signature goes back too`
+}
+
+// saidOf is the msg of WorkBuddy's own error envelope ({code, msg,
+// requestId, extError, displayMsg}) with what its extError says beyond
+// that msg: the model provider's message, the param it names, and its
+// code, in WorkBuddy's words as it said them. magpie reads msg alone
+// (provider.apiError), so a 400 11133 went to the agent as the bare
+// "Invalid request parameters", whatever else WorkBuddy said of it
+// (plugins#1697, aEgoist). 11133 has more than one cause (a tool schema,
+// plugins#122; an empty tool call id, magpie#2611; an image WorkBuddy's
+// own client strips on 11125/11133/11135, its GIF), so nothing is guessed
+// here: what WorkBuddy didn't say stays unsaid. null when extError adds
+// nothing to msg, as 11153's and 11102's say msg again: their body goes as
+// it came. extError's own code (400001 on every one seen) says nothing
+// alone, so it goes only beside a message or param. Each part is cut at
+// SAID_MAX runes; extError's Request and Response never go.
+const SAID_MAX = 300
+function saidOf(v) {
+  if (!v || typeof v !== "object" || Array.isArray(v) || v.error !== undefined || typeof v.msg !== "string" || !v.msg.trim()) return null
+  const x = v.extError
+  if (!x || typeof x !== "object") return null
+  const clip = (s) => {
+    const r = [...String(s).trim().replace(/\s+/g, " ")]
+    return r.length > SAID_MAX ? r.slice(0, SAID_MAX).join("") + "…" : r.join("")
+  }
+  const msg = v.msg.trim()
+  const said = typeof x.message === "string" ? clip(x.message) : ""
+  const more = said && !msg.toLowerCase().includes(said.toLowerCase()) ? said : ""
+  const named = []
+  if (typeof x.param === "string" && x.param.trim()) named.push(`param ${clip(x.param)}`)
+  const code = typeof x.code === "string" || typeof x.code === "number" ? clip(x.code) : ""
+  if (!more && !named.length) return null
+  if (code && code !== String(v.code)) named.push(`model provider's code ${code}`)
+  return msg + (more ? `: ${more}` : "") + (named.length ? ` (${named.join(", ")})` : "")
+}
+
+// requestIdOf is the id WorkBuddy gave a failed request in its body, in
+// whichever envelope it came: for the user to quote to WorkBuddy, as
+// magpie reads it (error.request_id, requestId).
+function requestIdOf(v, at) {
+  for (const id of [v?.requestId, v?.request_id, at?.requestId, at?.request_id, at?.data?.requestId, v?.data?.requestId]) {
+    if (typeof id === "string" && id.trim()) return id.trim()
+  }
+  return ""
+}
+
 // explained is res with REFUSED_HINT, RESTRICTED_HINT or EXHAUSTED_HINT added to that refusal's message.
 // Each refusal says the sign-in is kept: a 401 never comes here, it is
-// signedOut's.
-async function explained(res) {
+// signedOut's. elseHint (messagesHint) is added to any other failure, which
+// then goes as the client's own mistake (400), as it is: a 500 it was
+// answered isn't the account's.
+async function explained(res, elseHint = "") {
   const text = await res.text()
   const again = (b) => {
     const headers = new Headers(res.headers)
@@ -5342,33 +6009,41 @@ async function explained(res) {
   const isRefused = REFUSED.test(text)
   const isRestricted = !isRefused && (codes.includes(RESTRICTED_CODE) || RESTRICTED_TEXT.test(text))
   const isExhausted = !isRestricted && (codes.includes(14018) || EXHAUSTED_TEXT.test(text))
-  if (!isRefused && !isRestricted && !isExhausted) return again(text)
+  const said = saidOf(v)
+  // the envelope as it came, its msg saying what extError adds (saidOf)
+  if (!isRefused && !isRestricted && !isExhausted && !elseHint) return again(said ? JSON.stringify({ ...v, msg: said }) : text)
 
   let msg = text.trim()
   if (at && typeof at.message === "string") msg = at.message
   else if (typeof at?.data?.msg === "string") msg = at.data.msg
   else if (typeof v?.error === "string") msg = v.error
+  else if (said) msg = said
   else if (typeof v?.msg === "string" && v.msg) msg = v.msg // WorkBuddy's own {"code", "msg"}
   else if (typeof v?.data?.msg === "string") msg = v.data.msg
 
-  const hint = isRefused ? REFUSED_HINT : isRestricted ? RESTRICTED_HINT : EXHAUSTED_HINT
-  const type = isRefused || isRestricted ? "permission_error" : "insufficient_quota"
-  const errCode = isRefused ? null : isRestricted ? RESTRICTED_CODE : 14018
+  const other = !isRefused && !isRestricted && !isExhausted
+  const hint = isRefused ? REFUSED_HINT : isRestricted ? RESTRICTED_HINT : isExhausted ? EXHAUSTED_HINT : elseHint
+  const type = isRefused || isRestricted ? "permission_error" : isExhausted ? "insufficient_quota" : "invalid_request_error"
+  const errCode = isRefused || other ? null : isRestricted ? RESTRICTED_CODE : 14018
   // a refusal says where its fix is written down, so whoever holds the error
   // — the person, or the agent they paste it to — can go and read it. It goes
   // before the hint, never after: the hint is the message's end.
   const where = isRefused ? `${REFUSED_DOC} — ` : ""
-  msg = `${msg} — ${where}${hint}`
+  msg = `${msg || `HTTP ${res.status}`} — ${where}${hint}`
   const headers = new Headers(res.headers)
   headers.set("content-type", "application/json")
   headers.delete("content-length")
   headers.delete("content-encoding")
   headers.set("X-Magpie-Sign-In", "kept")
-  return new Response(JSON.stringify({ error: { message: msg, type, code: errCode } }), { status: res.status, statusText: res.statusText, headers })
+  const status = other && res.status >= 500 ? 400 : res.status
+  // the request id WorkBuddy gave it goes too, for the user to quote
+  const requestId = requestIdOf(v, at)
+  const error = { message: msg, type, code: errCode, ...(requestId ? { request_id: requestId } : {}) }
+  return new Response(JSON.stringify({ error }), { status, statusText: status === res.status ? res.statusText : "Bad Request", headers })
 }
 
 export const WorkBuddyAuthPlugin = makePlugin(SITES.workbuddy)
 export const WorkBuddyAIAuthPlugin = makePlugin(SITES["workbuddy-ai"])
 
 // for tests
-export const _internal = { callText, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_ESTIMATED_WINDOWS, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX }
+export const _internal = { SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_ESTIMATED_WINDOWS, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX }

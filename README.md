@@ -370,23 +370,24 @@ That distinction is asserted in the same test.
 ## Upstream plugins
 
 The WorkBuddy adapter uses a vendored copy of
-`@magpie-community/opencode-workbuddy-auth` `0.2.38` (MIT), kept at
+`@magpie-community/opencode-workbuddy-auth` `0.2.47` (MIT), kept at
 `vendor/workbuddy-auth/`. WorkBuddy-specific sign-in, refresh, model
 discovery, headers, and request fixes live in that one file; Lane imports it
 directly by path from `src/workbuddy.js` and `src/sanitize.js`.
 
 The Trae adapter uses a vendored copy of
-`@magpie-community/opencode-trae-auth` `0.2.44` (MIT), kept at
+`@magpie-community/opencode-trae-auth` `0.2.60` (MIT), kept at
 `vendor/trae-auth/`. Trae-specific sign-in, model discovery, usage and request
 handling live in that file; Lane imports it directly by path from
 `src/trae.js`.
 
 The Qoder adapter uses a vendored copy of
-`@magpie-community/opencode-qoder-auth` `0.2.73` (MIT), kept at
+`@magpie-community/opencode-qoder-auth` `0.2.81` (MIT), kept at
 `vendor/qoder-auth/`. Qoder-specific sign-in, model discovery, usage, the
 daily check-in and request handling live in that file; Lane imports it
 directly by path from `src/qoder.js`. Only the package's two Qoder factories
-are registered — its QwenWork and QwenWork-enterprise sites are not wired.
+are registered — its QwenWork, QwenWork-enterprise and Qoder Teams sites are
+not wired.
 
 The CodeArts adapter uses a vendored copy of
 `@magpie-community/opencode-codearts-auth` `0.3.22` (MIT, © yuweihao17 and

@@ -32,6 +32,11 @@ export const ALLOW_HOSTS = new Map([
   ["api3.qoder.sh", "chat and model catalogue (international)"],
   ["openapi.qoder.com.cn", "sign-in, token and usage (CN)"],
   ["gateway.qoder.com.cn", "chat and model catalogue (CN)"],
+  // Qoder Teams seats sign in here rather than on qoder.cn (it serves the same
+  // app on the same hosts). The bundle names it for the `qoder-team` site,
+  // which Lane does not register; listing it keeps the audit honest about what
+  // the file contains.
+  ["qoder.com.cn", "Qoder Teams sign-in page (present in the bundle, not wired)"],
   // The vendored file also carries QwenWork's two sites. Lane does not
   // register them (src/qoder.js exports only the two Qoder factories), so
   // these hosts are named by the bundle but never reached; listing them keeps
@@ -43,6 +48,10 @@ export const ALLOW_HOSTS = new Map([
   ["www.trae.cn", "authorization page"],
   ["api.trae.cn", "tokens, account, credits"],
   ["trae-api-cn.mchost.guru", "models and chat (CN)"],
+  // The commercial settlement record a CN turn is billed from, read after the
+  // answer (0.2.58+). Its host is Trae CN's own; TRAE_USAGE_API_HOST may
+  // override it at run time, which is why the guard matters.
+  ["api5-normal.mchost.guru", "commercial session usage: a turn's settled charge (CN)"],
   ["api.trae.com.cn", "legacy CN API host named by the official client"],
   // ---- Trae Global ----
   ["www.trae.ai", "authorization page"],

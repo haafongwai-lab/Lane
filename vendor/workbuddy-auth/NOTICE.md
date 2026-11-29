@@ -1,16 +1,16 @@
 # Vendored WorkBuddy auth plugin
 
 `index.mjs` and `README.md` in this directory come from
-`@magpie-community/opencode-workbuddy-auth@0.2.42`, as published on npm. Only
+`@magpie-community/opencode-workbuddy-auth@0.2.47`, as published on npm. Only
 `index.mjs` is changed by Lane; the change is recorded under "Local
 modifications" below. The published `index.mjs` SHA-256 was
-`8A5ADF05CB36935E4D7A70FC8E5A4506F9B23FEDEF98DEAA20B4951D46E57690` (see
+`C54170EBE008C128B272496A50A987E17851BAFF86EE755A5A322FA37A5821A1` (see
 `../originals/` for the archived tarball and its npm integrity). The copy Lane
 ships — the same file plus the local patch recorded below — has SHA-256
-`85A3FDEE20C33DE3ED9A6477518853FF426049B1A5FBE94838D654EF2AFBB832`.
+`DCFD684F73045988DAE11AE40BFF52702404C39A7CADE3E9D322C90BEF2D752E`.
 
 - Upstream source: <https://github.com/magpie-community/plugins/tree/main/packages/workbuddy>
-- Version: `0.2.42`
+- Version: `0.2.47`
 - License: MIT — see `LICENSE` (Copyright (c) 2026 magpie-community contributors)
 - Why: a fresh clone must build and run even if the package is unpublished,
   moved behind a closed license, or the registry is unreachable.
@@ -27,31 +27,34 @@ vendors only `index.mjs`, the entry it imports, exactly as with 0.2.27.
 - 2026-11-27 — carried the product config's `modelTiers` badge onto each live
   model as `tier` — WorkBuddy marks Pro-only and subscription-priority models
   there, and the published `modelOf` drops the field, so Lane's model list
-  could not tell those models apart. Re-applied on 0.2.42; the anchors
-  (`modelOf`'s tail and `liveModels`' `add`) are unchanged from 0.2.38.
+  could not tell those models apart. Re-applied on 0.2.47; the anchors
+  (`modelOf`'s tail and `liveModels`' `add`) are unchanged from 0.2.42.
 
 `test/vendor-plugin.test.js` enforces that a modified copy lists its changes
 here as bullets and no longer says `None.`.
 
-## What 0.2.39 – 0.2.42 add
+## What 0.2.43 — 0.2.47 add
 
-Four releases, none of which touch the two functions Lane patches:
+Five releases, none of which touches the two functions Lane patches.
 
-- **0.2.39–0.2.40 — renewing a long-lived sign-in before a request**
-  (`ahead`/`ageOf`/`lifeOf`/`AGED_MS`/`AHEAD_MS`). WorkBuddy's access token
-  lives 28 days and its refresh token 30; a sign-in that is near its end, or
-  whose access token is more than a day old, is renewed before a request, as
-  WorkBuddy's own app renews on start. Each refresh hands back a new refresh
-  token with a new window, so a sign-in in use never approaches its end
-  (plugins#1598). A failed ahead-renewal backs off (60 s, doubling, capped at
-  30 min) instead of retrying on every request.
-- **0.2.41 — coalesced stream deltas** (`coalesced`/`MERGE_CHARS`): a streamed
-  answer's deltas are merged into one event per 8 KiB (or per flush tick) for a
-  single-choice response, so a long reply costs fewer client events. Multi-choice
-  responses pass through whole, as before.
-- **0.2.42 — the free window's AI rule** (`aiWindowApplies`): the estimated free
-  window applies to a model only while WorkBuddy AI actually serves it, instead
-  of being claimed for every model in the list.
+- **0.2.43 — speech and transcription** (`SPEAKER`/`LISTENER`/`speechRoute`):
+  each site also lists two models that don't chat, `workbuddy-tts` (served at
+  `POST /agenttool/v1/tts`, answered as SSE base64 PCM) and
+  `workbuddy-transcribe` (`POST /agenttool/v1/asr`, multipart). Both ride the
+  account's own endpoint host. With "Free models only" on, neither is listed.
+- **0.2.44 — the Messages route and the reasoning signature.** A model asked on
+  Messages that WorkBuddy serves on chat only answers a 400
+  `invalid_request_error` saying to send it as a chat request. A streamed
+  chunk's `delta.extra_fields` (WorkBuddy's `reasoning_detail` signature and
+  `_meta`) is kept and sent back on the assistant message it came with, keyed
+  by tool-call ids or text within one conversation, account and model; kept in
+  memory (2048 turns, 64 MB), never across accounts.
+- **0.2.45 — 0.2.46** carry fixes the README does not name individually.
+- **0.2.47 — a fuller error envelope** (`requestIdOf`): a refused call keeps
+  the `extError` message, `param`, provider code (cut at 300 characters), and
+  the `code`/`requestId` of the envelope; the refused `Request`/`Response`
+  never go.
 
-None of these adds a host or an endpoint: the host set (3) and path set (13)
-Lane audits are unchanged from 0.2.38.
+The host set is unchanged (3). The path set gains two — `/agenttool/v1/tts`
+and `/agenttool/v1/asr` — on hosts already allowed; `src/plugin-source.js`
+counts `/agenttool/` as an API surface, so the paths audit records both.

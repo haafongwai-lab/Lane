@@ -2,6 +2,8 @@
 # Regenerate with: node scripts/egress-paths-audit.mjs --write
 # Review every addition: a path no upstream uses is the shape of a leak.
 
+/agenttool/v1/asr
+/agenttool/v1/tts
 /algo/api/v1/version
 /algo/api/v2/model/list
 /algo/api/v2/service/ask/finish
@@ -12,6 +14,7 @@
 /api/ide/v1/get_detail_param
 /api/v1/adapter/user/account-context
 /api/v1/adapter/user/wallets
+/api/v1/commercial/get_session_usage
 /api/v1/deviceToken/poll
 /api/v1/deviceToken/refresh
 /api/v1/jobToken/exchange

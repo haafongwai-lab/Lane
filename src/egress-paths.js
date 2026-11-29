@@ -27,6 +27,9 @@ export const KNOWN_PATHS = new Map([
   ["/trae/gtm/tob/api/v1/config/get_personal_quota", "enterprise console: personal quota"],
   ["/trae/gtm/tob/api/v1/config/get_user_model_usage", "enterprise console: per-model usage"],
   ["/trae/gtm/tob/api/v1/config/get_personal_core_data", "enterprise console: account core data"],
+  // The commercial record a turn is billed from, read after the answer
+  // (0.2.58+); its host is api5-normal.mchost.guru, or TRAE_USAGE_API_HOST.
+  ["/api/v1/commercial/get_session_usage", "settled per-turn charge and cache reads"],
   // ---- WorkBuddy ----
   ["/v2/billing/meter/checkin-activity-status", "check-in status"],
   ["/v2/billing/meter/daily-checkin", "check-in claim"],
@@ -46,6 +49,10 @@ export const KNOWN_PATHS = new Map([
   ["/v2/chat/completions", "chat completion on the domestic v2 surface"],
   ["/plugin/accounts", "account labels (bare host)"],
   ["/v3/config", "model catalogue"],
+  // WorkBuddy's own app-tool surface: read-aloud and voice input (0.2.43+).
+  // They carry text and audio, not a conversation, so they are not chat paths.
+  ["/agenttool/v1/tts", "speech synthesis (WorkBuddy's app API)"],
+  ["/agenttool/v1/asr", "speech transcription (WorkBuddy's app API)"],
   // ---- Qoder ----
   ["/algo/api/v2/service/pro/sse/agent_chat_generation", "chat completion (SSE)"],
   ["/algo/api/v2/model/list", "model catalogue"],
@@ -103,7 +110,8 @@ export const KNOWN_PREFIXES = [
   ["/cloudide/api/", "Trae cloud-IDE sign-in surface"],
   ["/v1/", "OpenAI-shaped loader surface"],
   ["/v2/", "WorkBuddy v2 surface"],
-  ["/v3/", "WorkBuddy v3 surface"]
+  ["/v3/", "WorkBuddy v3 surface"],
+  ["/agenttool/", "WorkBuddy app-tool surface"]
 ];
 
 // The paths that legitimately carry a conversation. Every other path should

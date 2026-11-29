@@ -33,24 +33,24 @@ test("an older backup is the one restored", async (t) => {
   const { root, env } = await scratch(t);
   const key = "trae-auth";
   const base = path.join(root, "plugins");
-  await seedCopy(path.join(base, key), "0.2.60");
-  await seedCopy(path.join(base, ".backup", key), "0.2.59");
+  await seedCopy(path.join(base, key), "0.2.62");
+  await seedCopy(path.join(base, ".backup", key), "0.2.61");
 
   const info = await rollbackPlugin(key, env);
   assert.equal(info.installed, true, "an external copy is live again");
-  assert.equal(info.version, "0.2.59", "the older backup was restored");
+  assert.equal(info.version, "0.2.61", "the older backup was restored");
 });
 
 test("a backup of the same version is dropped, not restored", async (t) => {
   const { root, env } = await scratch(t);
   const key = "trae-auth";
   const base = path.join(root, "plugins");
-  await seedCopy(path.join(base, key), "0.2.60");
-  await seedCopy(path.join(base, ".backup", key), "0.2.60");
+  await seedCopy(path.join(base, key), "0.2.63");
+  await seedCopy(path.join(base, ".backup", key), "0.2.63");
 
   const info = await rollbackPlugin(key, env);
   assert.equal(info.installed, false, "falls back to the built-in copy");
-  assert.equal(info.version, "0.2.57", "the shipped version, which is older than what was installed");
+  assert.equal(info.version, "0.2.60", "the shipped version, which is older than what was installed");
 
   // The unhelpful backup is gone, so a later rollback is still a real one.
   const leftover = await fs.readdir(path.join(base, ".backup")).catch(() => []);
