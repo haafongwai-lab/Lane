@@ -98,7 +98,7 @@ test("the two accounts' interleaved rows cannot fake a run", () => {
   assert.equal([...flags].some((id) => id.startsWith("b")), false, "B's run is broken, not inherited from A");
 });
 
-test("the recent cache cell carries a red warning flag and an explanatory tooltip", () => {
+test("the recent cache cell carries a red warning flag and no hover tip", () => {
   const from = APP.indexOf("export function renderUsageRecent()");
   assert.ok(from >= 0, "the renderer exists");
   const body = APP.slice(from);
@@ -107,11 +107,17 @@ test("the recent cache cell carries a red warning flag and an explanatory toolti
   // when a gateway too old to send one is on the other end.
   assert.match(body, /stalledRowIds\(rows\)/, "the renderer asks for the stalled rows");
   assert.match(body, /class="cache-stall-flag"/, "the flag is rendered on the cache cell");
-  assert.match(body, /缓存前缀停滞：连续多条请求/, "the tooltip explains what the flag means");
   assert.match(body, /cacheStalled \? .*cache-stall-flag.*⚠ 停滞/, "the flag is an explicit warning, not the old ⏸ glyph");
+  // The cache cell is a figure, not a control: it draws no tooltip, so the
+  // percentage and the rows around it are never covered by an explanation.
+  const cell = body.slice(body.indexOf('<span class="recent-cache"'), body.indexOf('</span>', body.indexOf('<span class="recent-cache"')));
+  assert.doesNotMatch(cell, /data-tip/, "the cache cell carries no hover tip");
+  assert.doesNotMatch(body, /cacheTip/, "no tip text is built for the stall flag");
+  assert.doesNotMatch(body, /stallRunOf/, "the run length is no longer read just to explain a tip");
   const flagStyle = CSS.slice(CSS.indexOf(".cache-stall-flag {"));
   assert.match(flagStyle, /color:\s*var\(--red\)/, "the warning is drawn in red");
   assert.match(flagStyle, /background:\s*var\(--red-bg\)/, "the warning rides a red chip so it reads as an alert");
+  assert.doesNotMatch(flagStyle.slice(0, flagStyle.indexOf("}")), /cursor:\s*help/, "the flag does not advertise a tooltip");
 });
 
 test("the renderer prefers the gateway's judgement and falls back to its own rows", () => {
@@ -140,12 +146,13 @@ test("the renderer prefers the gateway's judgement and falls back to its own row
   assert.deepEqual([...build({})([])], ["local"]);
 });
 
-test("the tooltip tells the user how to recover the hit rate", () => {
+test("the flag marks the row and explains nothing on hover", () => {
   const from = APP.indexOf("export function renderUsageRecent()");
   const body = APP.slice(from);
-  assert.match(body, /开一个新对话/, "a new conversation resets the prefix");
-  assert.match(body, /压缩上下文/, "context compaction is the other recovery path");
-  assert.match(body, /cacheCreationTokens/, "the tip reads cache writes to refine the diagnosis");
-  assert.match(body, /上游仍在写入新缓存/, "a writing prefix is distinguished from a dead one");
-  assert.match(body, /前缀不会自行前移/, "a dead prefix says so plainly");
+  // The diagnosis used to be a six-line hover paragraph on the cache cell:
+  // it covered the very percentages it described. The flag is a marker now,
+  // and the recovery guidance lives in the README where it belongs.
+  assert.doesNotMatch(body, /开一个新对话/, "no recovery paragraph is built into the row");
+  assert.doesNotMatch(body, /压缩上下文/, "the compaction advice is not a tooltip");
+  assert.match(body, /aria-label="缓存前缀停滞"/, "the flag still names itself for assistive tech");
 });

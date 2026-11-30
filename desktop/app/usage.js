@@ -652,13 +652,6 @@ export function stalledRowIds(rows = []) {
   return cacheStallFlags(rows);
 }
 
-/** The gateway's run for one row, when it reported one. */
-function stallRunOf(id) {
-  const reported = reportedStalls();
-  if (!reported) return null;
-  return reported.find((run) => run.id === id) || null;
-}
-
 export function renderUsageRecent() {
   // Never truncate the snapshot in place: the route card and the activity
   // page read the same array, and a shorter list would silently shrink them.
@@ -696,33 +689,12 @@ export function renderUsageRecent() {
     const cacheKnown = item.cachedTokens != null && item.cacheUnknown !== true;
     const cache = cacheKnown && item.inputTokens ? item.cachedTokens / item.inputTokens : 0;
     // A stalled prefix is not a bad hit rate: the cached count is a real
-    // upstream figure that simply stopped growing while the prompt did. Say
-    // so on the affected rows with a plain red warning marker rather than
-    // leaving the sliding percentage to read like a regression in Lane's
-    // accounting. The old ⏸ glyph was ambiguous — it read as "paused" and
-    // never said what actually needed attention.
+    // upstream figure that simply stopped growing while the prompt did, so the
+    // row says that with a plain red warning marker rather than leaving the
+    // sliding percentage to read like a regression in Lane's accounting. The
+    // marker carries no hover text — the cell is a figure, not a control, and
+    // a paragraph over the rows covered the very numbers it explained.
     const cacheStalled = stalled.has(item.id);
-    // A stalled run still differs by whether the upstream is writing new
-    // cache. If it is, the prefix is being rebuilt from the change point and
-    // may recover on its own; if writes are zero too, nothing is extending
-    // the prefix at all and the user has to reset the conversation.
-    const cacheWriting = Number(item.cacheCreationTokens) > 0;
-    // How far the run reaches, when the gateway said. The page's own window is
-    // twelve rows, so a longer run is one the user would otherwise read as
-    // "a few requests" — the number is the part that says it is not.
-    const run = stallRunOf(item.id);
-    const cacheTip = cacheStalled
-      ? [
-        "缓存前缀停滞：连续多条请求的缓存命中 token 未增长，而输入 token 持续变长，因此命中率被摊薄。",
-        run?.length ? `这段对话已连续 ${run.length} 条请求停在同一个缓存前缀上。` : "",
-        cacheWriting
-          ? "上游仍在写入新缓存（有 cache_creation token），前缀可能正在变化点之后重建，命中率有机会自行回升。"
-          : "上游没有写入新缓存，前缀不会自行前移。",
-        "缓存由客户端标记、上游按前缀判定复用；这个百分比是真实上报，不是 Lane 算错。",
-        `上游上报缓存命中 ${compact(item.cachedTokens)} token，本次输入 ${compact(item.inputTokens)} token。`,
-        "想恢复命中率：开一个新对话，或用客户端的「压缩上下文 / 总结历史」重置前缀；把稳定背景放前面、每轮变化的内容放后面。"
-      ].filter(Boolean).join("\n")
-      : "";
     const state = requestState(item);
     // A billed credit is the upstream's own number and the only one shown as
     // credits. An upstream that bills by cycle (Qoder, Trae) returns no
@@ -753,7 +725,7 @@ export function renderUsageRecent() {
       <span class="recent-model">${esc(item.model)}</span>
       <span class="recent-state ${state.tone}">${esc(state.text)}</span>
       <span class="recent-ctx">${item.contextWindow ? compact(item.contextWindow) : "—"}</span>
-      <span class="recent-cache"${cacheTip ? ` data-tip="${esc(cacheTip)}"` : ""}>${cacheKnown && item.inputTokens ? percent(cache) : "—"}${cacheStalled ? ' <i class="cache-stall-flag" aria-label="缓存前缀停滞">⚠ 停滞</i>' : ""}</span>
+      <span class="recent-cache">${cacheKnown && item.inputTokens ? percent(cache) : "—"}${cacheStalled ? ' <i class="cache-stall-flag" aria-label="缓存前缀停滞">⚠ 停滞</i>' : ""}</span>
       <span class="recent-cost"${costTip ? ` data-tip="${esc(costTip)}"` : ""}>${cost}${item.anomaly ? ' <i class="cost-flag" data-tip="同样大小、同样缓存命中率的请求通常远低于此">⚠ 异常</i>' : ""}</span>
     </div>`;
   }).join("");
