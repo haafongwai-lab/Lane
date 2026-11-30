@@ -2,11 +2,11 @@
 
 Lane is a small, Windows-local desktop gateway for multiple upstreams and four agents:
 
-- Upstreams: WorkBuddy — the domestic build (copilot.tencent.com) and the
+- Upstreams: WorkBuddy 鈥?the domestic build (copilot.tencent.com) and the
   international build (www.workbuddy.ai), signed in side by side; Trae CN
   (trae.cn) and Trae Global (trae.ai) as a second upstream via the community
   Trae auth plugin; Qoder (qoder.com) and Qoder CN (qoder.cn) as a third
-  upstream via the community Qoder auth plugin; Huawei Cloud CodeArts (码道) as
+  upstream via the community Qoder auth plugin; Huawei Cloud CodeArts (鐮侀亾) as
   a fourth, with its mainland and international stations, via the community
   CodeArts auth plugin
 - Agents: Claude Desktop, Codex, ZCode and VS Code Chat (local)
@@ -25,10 +25,10 @@ sign-in methods are present in the plugin but not exposed by Lane yet, and
 QwenWork is not wired at all.
 
 CodeArts support covers Huawei Cloud's mainland station and its international
-one (ap-southeast-1). The plugin's other provider, OfficeAce (华为云 AgentArts),
+one (ap-southeast-1). The plugin's other provider, OfficeAce (鍗庝负浜?AgentArts),
 is not wired: its models, credits and check-in are out of scope, exactly as
 QwenWork is for the Qoder bundle. The package is also not published on npm, so
-the plugin updater reports it as 源码内置 and never claims a version check it
+the plugin updater reports it as 婧愮爜鍐呯疆 and never claims a version check it
 cannot make.
 
 ## What is implemented
@@ -48,21 +48,21 @@ cannot make.
 - Qoder / Qoder CN sign-in, model discovery, token refresh, chat and the
   daily check-in through the vendored Qoder community plugin
 - CodeArts (mainland and international) sign-in, model discovery, credential
-  refresh, chat and the daily 每日领取 through the vendored CodeArts community
+  refresh, chat and the daily 姣忔棩棰嗗彇 through the vendored CodeArts community
   plugin
 - Reversible Claude Desktop, Codex, ZCode and VS Code Chat wiring
 
 The desktop app keeps the scope intentionally small. It does not implement a
 plugin marketplace, WSL, cloud sync, project sessions, or a general app
-auto-updater. The **插件** page does provide an explicit, diff-reviewed
+auto-updater. The **鎻掍欢** page does provide an explicit, diff-reviewed
 updater for the vendored upstream plugins; its automatic mode is opt-in and
 described under Upstream plugins.
 
 ## ZCode
 
 ZCode keeps its providers in `~/.zcode/v2/provider_config.json`. Lane adds one
-custom rule named `lane` there — speaking Anthropic Messages at the gateway,
-with the account's model list — and puts it first in `providerOrder`. A rule
+custom rule named `lane` there 鈥?speaking Anthropic Messages at the gateway,
+with the account's model list 鈥?and puts it first in `providerOrder`. A rule
 without a template is complete on its own in ZCode's schema, so nothing else
 in the file changes: the user's API keys, other providers and settings are
 written back as they were. Disconnect removes the rule and its order entry.
@@ -82,7 +82,7 @@ No restart is needed: ZCode 3.14 to 4.0.0 re-reads `provider_config.json`
 every second while it runs and its model picker follows. A client older than
 3.14 picks the change up on its next start.
 
-Lane keeps the choices the user makes in ZCode across a reconnect — a renamed
+Lane keeps the choices the user makes in ZCode across a reconnect 鈥?a renamed
 provider, one switched off, extra provider settings, a hand-edited reply limit
 or default reasoning level. A provider pointed at a Lane on another machine (a
 NAS) keeps its address and key; only one on this machine's loopback follows the
@@ -92,8 +92,8 @@ config stay under the home folder as ZCode keeps them.
 
 ## VS Code
 
-VS Code's own Chat panel — the built-in Copilot Chat, with no GitHub sign-in
-or Copilot plan needed — accepts other providers through its Custom Endpoint
+VS Code's own Chat panel 鈥?the built-in Copilot Chat, with no GitHub sign-in
+or Copilot plan needed 鈥?accepts other providers through its Custom Endpoint
 catalog. Lane writes one group named `lane` into `chatLanguageModels.json`
 beside VS Code's `settings.json` (the default profile's User folder), and sets
 `chat.defaultModel` to its first model. Each model points at the gateway's
@@ -109,7 +109,7 @@ non-default User folder.
 Both WorkBuddy builds are supported. An account belongs to the build it was
 signed in through: `lane login --site workbuddy-ai` joins the international
 one, plain `lane login` the domestic one. The two have separate endpoints and
-separate model catalogues, and an account always talks to its own build —
+separate model catalogues, and an account always talks to its own build 鈥?
 switching the route to an international account moves requests with it.
 Accounts written before this existed count as domestic.
 
@@ -146,7 +146,7 @@ By default the check-in runs at 09:00 local time for every account that is
 switched on, and only from the process that owns the gateway. An account
 already checked in today is skipped without a request; a failure is retried
 thirty minutes later. The time and the on/off switch live in the desktop app's
-**账号** view, and in `%LOCALAPPDATA%\lane\checkin.json`.
+**璐﹀彿** view, and in `%LOCALAPPDATA%\lane\checkin.json`.
 
 ## Desktop app
 
@@ -162,7 +162,7 @@ connects/disconnects both agents, lists models, and keeps recent request
 timing and token usage locally. Closing the window keeps Lane in the system
 tray; choose **Exit** in the tray to stop the gateway.
 
-The **用量信息** view breaks usage down for today, the last 7 days or the
+The **鐢ㄩ噺淇℃伅** view breaks usage down for today, the last 7 days or the
 last 15 days: a daily chart of credits and tokens, the account's own cycle
 credits beside it, a per-model breakdown, and the most recent requests. The
 gateway's own accounting bills a request with what WorkBuddy itself charged
@@ -172,18 +172,20 @@ price. It is kept separate from WorkBuddy's whole-account meter, which
 cannot be split per request.
 
 When a conversation's cache prefix stops growing while its prompt keeps
-getting longer, the request rows are marked **⚠ 停滞** and the sidebar's
-**积分花费** item carries a red count. A new stall also slides a small red
-**停滞报警** card into the bottom-right corner of the screen, even while
+getting longer, the request rows are marked **鈿?鍋滄粸** and the sidebar's
+**绉垎鑺辫垂** item carries a red count. A new stall also slides a small red
+**鍋滄粸鎶ヨ** card into the bottom-right corner of the screen, even while
 Lane sits in the tray; clicking it opens the usage view. The alarm is
 announced once per conversation and clears once that conversation's newest
-request grows the cached prefix again. Cache breakpoints belong to the
-client and the upstream, so Lane reports the pattern rather than rewriting
-the hit rate.
+request grows the cached prefix again 鈥?or once it has sat quiet for 30
+minutes, so a chat you simply walked away from stops counting. The row
+marker itself is history and stays for as long as the request is in the
+journal. Cache breakpoints belong to the client and the upstream, so Lane
+reports the pattern rather than rewriting the hit rate.
 
-The **脱敏** view is the live view of request redaction. Every replacement and
+The **鑴辨晱** view is the live view of request redaction. Every replacement and
 restore is listed with its upstream source, request path, rule and a masked
-preview. **显示原文** asks the process that owns the vault for one value; that
+preview. **鏄剧ず鍘熸枃** asks the process that owns the vault for one value; that
 answer is returned in-process and never travels over the control socket. The
 rule switches, the allowlist and custom terms live on this page too. The feed
 is a bounded in-memory ring (200 rows) and is never written to disk. A second
@@ -294,8 +296,8 @@ Runtime data is kept under `%LOCALAPPDATA%\lane` by default. An explicit
 magpie's.
 
 The request journal is `activity.jsonl`, one JSON object per line. A request
-appears several times over its life — on start, on each progress note, on
-its usage report and on finish — and the last line for an id is its state,
+appears several times over its life 鈥?on start, on each progress note, on
+its usage report and on finish 鈥?and the last line for an id is its state,
 so loading keeps the last one seen. A write therefore appends the row as it
 stands rather than rewriting the file: the cost of recording a request is
 one row, whatever the history holds, and a crash that tears the final line
@@ -344,7 +346,7 @@ A failed request records why, not just that it failed. The journal keeps an
 
 | Kind | Status | What happened |
 | --- | --- | --- |
-| `client-closed` | — | The client hung up; no fault, and nothing to report |
+| `client-closed` | 鈥?| The client hung up; no fault, and nothing to report |
 | `upstream-timeout` | 504 | The upstream accepted the request and never answered |
 | `upstream-error` | 502 | The upstream refused it, with its own message |
 | `upstream-unreadable` | 502 | A 200 whose body was not something Lane could read |
@@ -362,7 +364,7 @@ indistinguishable from ordinary failures.
 Codex replaces its built-in system prompt with a model catalogue's
 `base_instructions`; it does not append to it. Lane used to put
 `"You are a helpful coding agent."` there, which removed every behavioural
-rule Codex relies on — the visible symptom was an agent that ran tool after
+rule Codex relies on 鈥?the visible symptom was an agent that ran tool after
 tool without saying what it was doing, because the "send a preamble before
 tool calls" rule lived in the text that had been replaced. Codex 0.162.1
 was measured against a loopback recorder: with the placeholder, the first
@@ -373,15 +375,15 @@ prompt cannot be copied in: it contains lines this upstream refuses as
 11128 "unapproved channel" (see `src/sanitize.js` and the vendored
 plugin's `FLAGGED` table). The catalogue entry stays, because dropping it
 would lose the per-model effort list, context window and
-reasoning-summary flags — unknown models fall back to Codex's defaults.
+reasoning-summary flags 鈥?unknown models fall back to Codex's defaults.
 The text names no vendor, and Lane's own preparation leaves it
 byte-for-byte unchanged; both are asserted in `test/agents.test.js`.
 
 One wording in there is load-bearing and was fixed after measuring the
 first version. Telling the model "do not stay silent for more than about a
 minute" gave it a reason to *end the turn* on a status note: three turns in
-one session stopped after a 37–55 character update with no further tool
-call, which reads as the agent quitting mid-task. The rule is now explicit —
+one session stopped after a 37鈥?5 character update with no further tool
+call, which reads as the agent quitting mid-task. The rule is now explicit 鈥?
 an update is a status note, never the end of the turn; end only when the
 work is finished, a real blocker needs a decision, or the user asks to stop.
 That distinction is asserted in the same test.
@@ -402,34 +404,34 @@ That distinction is asserted in the same test.
 ## Upstream plugins
 
 The WorkBuddy adapter uses a vendored copy of
-`@magpie-community/opencode-workbuddy-auth` `0.2.47` (MIT), kept at
+`@magpie-community/opencode-workbuddy-auth` `0.2.49` (MIT), kept at
 `vendor/workbuddy-auth/`. WorkBuddy-specific sign-in, refresh, model
 discovery, headers, and request fixes live in that one file; Lane imports it
 directly by path from `src/workbuddy.js` and `src/sanitize.js`.
 
 The Trae adapter uses a vendored copy of
-`@magpie-community/opencode-trae-auth` `0.2.60` (MIT), kept at
+`@magpie-community/opencode-trae-auth` `0.2.61` (MIT), kept at
 `vendor/trae-auth/`. Trae-specific sign-in, model discovery, usage and request
 handling live in that file; Lane imports it directly by path from
 `src/trae.js`.
 
 The Qoder adapter uses a vendored copy of
-`@magpie-community/opencode-qoder-auth` `0.2.81` (MIT), kept at
+`@magpie-community/opencode-qoder-auth` `0.2.84` (MIT), kept at
 `vendor/qoder-auth/`. Qoder-specific sign-in, model discovery, usage, the
 daily check-in and request handling live in that file; Lane imports it
 directly by path from `src/qoder.js`. Only the package's two Qoder factories
-are registered — its QwenWork, QwenWork-enterprise and Qoder Teams sites are
+are registered 鈥?its QwenWork, QwenWork-enterprise and Qoder Teams sites are
 not wired.
 
 The CodeArts adapter uses a vendored copy of
-`@magpie-community/opencode-codearts-auth` `0.3.22` (MIT, © yuweihao17 and
-Sakura-Natsu — the package carries its own authors' MIT text rather than the
+`@magpie-community/opencode-codearts-auth` `0.3.22` (MIT, 漏 yuweihao17 and
+Sakura-Natsu 鈥?the package carries its own authors' MIT text rather than the
 magpie-community notice), kept at
 `vendor/codearts-auth/`. CodeArts-specific sign-in (Huawei Cloud OAuth with
-PKCE + DPoP), model discovery, credit usage, the daily 每日领取 and
+PKCE + DPoP), model discovery, credit usage, the daily 姣忔棩棰嗗彇 and
 SDK-HMAC-SHA256 request signing live in that file; Lane imports it directly by
 path from `src/codearts.js`. Only the package's CodeArts factory is
-registered — its second provider, OfficeAce (华为云 AgentArts), is not wired.
+registered 鈥?its second provider, OfficeAce (鍗庝负浜?AgentArts), is not wired.
 
 All four copies are byte-identical to their upstream sources, so a fresh clone
 builds and runs without the npm registry. The three published ones have their
@@ -441,7 +443,7 @@ licenses are at `vendor/*/LICENSE`, and any local changes are recorded in
 
 ### Plugin updates
 
-The desktop app's **插件** page lists every plugin with its installed version,
+The desktop app's **鎻掍欢** page lists every plugin with its installed version,
 license and SHA-256. Checking for updates reads the npm registry only when
 asked; an update is downloaded from `registry.npmjs.org`, verified against the
 release's SHA-512 integrity, and unpacked into
@@ -450,13 +452,13 @@ and the vendored one is newer, so a leftover external directory that the
 vendored baseline has since passed cannot keep running older code; an
 unreadable or failed update falls back instead of leaving Lane without a
 plugin. A package the registry does not carry (CodeArts) is reported as
-**源码内置** rather than checked, so the page never claims a comparison it
+**婧愮爜鍐呯疆** rather than checked, so the page never claims a comparison it
 could not make.
 
 Before anything is replaced, the page shows the hosts and paths the new
 version names that the installed copy did not. Installing keeps the previous
-external copy as a rollback target. **自动更新** is off by default; when on, it
-only installs a release whose host and path sets are unchanged — a release
+external copy as a rollback target. **鑷姩鏇存柊** is off by default; when on, it
+only installs a release whose host and path sets are unchanged 鈥?a release
 that adds an endpoint is staged and left for review.
 
 ## Disclaimer
