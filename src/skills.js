@@ -3,6 +3,7 @@ import path from "node:path";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { dataDir } from "./config.js";
+import { zcodeDir } from "./agents/zcode.js";
 
 /**
  * The skills library: folders with a SKILL.md kept in Lane's data directory
@@ -130,8 +131,10 @@ export function installTargets(agent, env = process.env) {
     return [path.join(base, "skills")];
   }
   if (agent === "zcode") {
-    const home2 = env.ZCODE_HOME ? path.resolve(env.ZCODE_HOME) : path.join(home, ".zcode");
-    return [path.join(home2, "skills")];
+    // ZCode reads skills from its .zcode folder under the home it reads (HOME
+    // before USERPROFILE on Windows), not from the v2 folder a user may have
+    // moved in ZCode's settings.
+    return [path.join(zcodeDir(env), "skills")];
   }
   if (agent === "claude-desktop") {
     const local = env.APPDATA || path.join(home, "AppData", "Roaming");

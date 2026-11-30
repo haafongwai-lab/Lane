@@ -175,11 +175,15 @@ function claudeConfigs(env) {
 // would reject (command as an array) — and servers deployed there never
 // appeared in the client.
 function zcodeCliConfigPath(env = process.env) {
+  // The CLI config stays under the .zcode folder even when the user moved
+  // ZCode's data storage path, which only moves .zcode/v2.
   return path.join(zcodePaths(env).home, "cli", "config.json");
 }
 
 function zcodeLegacyConfigPath(env = process.env) {
-  return path.join(zcodePaths(env).dir, "config.json");
+  // v2/config.json: the provider file ZCode before 3.14 reads, and the one the
+  // old MCP entries were written into.
+  return zcodePaths(env).legacy;
 }
 
 function zcodeConfigs(env) {
