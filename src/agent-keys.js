@@ -1,8 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { randomBytes } from "node:crypto";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { dataDir } from "./config.js";
-import { restrictToOwner, writeTextAtomic } from "./agents/store.js";
+import { archiveCorrupt, restrictToOwner, writeTextAtomic } from "./agents/store.js";
 import { crossProcessLock } from "./accounts.js";
 
 /**
@@ -38,17 +38,61 @@ function fileOf(env) {
   return path.join(dataDir(env), FILE);
 }
 
+/**
+ * The key file exists but does not yield a usable map.
+ *
+ * This deliberately stays an error instead of reading as "no keys": an install
+ * that has never minted a key and an install whose key file is truncated both
+ * used to look like `{}`, and `{}` opens every data-plane route. A caller that
+ * guards the data plane must refuse the request; only the minting path repairs
+ * the file (`ensureAgentKey` archives it and starts over).
+ */
+export class AgentKeysUnreadable extends Error {
+  constructor(cause) {
+    super(`agent-keys.json cannot be read: ${cause?.message || String(cause)}`);
+    this.name = "AgentKeysUnreadable";
+    this.code = "AGENT_KEYS_UNREADABLE";
+    this.cause = cause;
+  }
+}
+
 export async function readAgentKeys(env = process.env) {
+  let raw;
   try {
-    const parsed = JSON.parse(await fs.readFile(fileOf(env), "utf8"));
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-    const out = {};
-    for (const [agent, key] of Object.entries(parsed)) {
-      if (typeof key === "string" && KEY_SHAPE.test(key)) out[agent] = key;
-    }
-    return out;
+    raw = await fs.readFile(fileOf(env), "utf8");
+  } catch (error) {
+    // No file at all is the documented fresh-install state; every other
+    // failure (EACCES, EISDIR, I/O) means the keys may exist but are not
+    // visible, which must not be mistaken for "this install has no keys".
+    if (error?.code === "ENOENT") return Object.create(null);
+    throw new AgentKeysUnreadable(error);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    throw new AgentKeysUnreadable(error);
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new AgentKeysUnreadable(new Error("not a JSON object"));
+  }
+  // A null prototype keeps an entry named `__proto__` an ordinary entry: on a
+  // plain object that assignment is swallowed by the prototype setter, the key
+  // disappears from the map, and the gate below reads zero keys and opens.
+  const out = Object.create(null);
+  for (const [agent, key] of Object.entries(parsed)) {
+    if (typeof key === "string" && KEY_SHAPE.test(key)) out[agent] = key;
+  }
+  return out;
+}
+
+/** Whether a key file exists at all — readable or not. */
+export async function agentKeysExist(env = process.env) {
+  try {
+    await fs.stat(fileOf(env));
+    return true;
   } catch {
-    return {};
+    return false;
   }
 }
 
@@ -60,6 +104,24 @@ export async function readAgentKeys(env = process.env) {
 // longer on file. crossProcessLock covers a second Lane (CLI vs gateway).
 const creating = new Map();
 
+/**
+ * The stored map, or an empty one after archiving a file that cannot be read.
+ * Only the minting path calls this: it is the one place where starting over is
+ * the repair, because the caller is about to write the file anyway.
+ */
+async function keysOrRepair(env, target) {
+  try {
+    return await readAgentKeys(env);
+  } catch (error) {
+    if (!(error instanceof AgentKeysUnreadable)) throw error;
+    // Keep the bytes for the user before the fresh map replaces them: the other
+    // agents' keys are not recoverable here, but they are re-minted the next
+    // time each of those agents is connected.
+    await archiveCorrupt(target);
+    return Object.create(null);
+  }
+}
+
 /** The agent's key, creating and persisting one the first time it is asked. */
 export async function ensureAgentKey(agent, env = process.env) {
   const name = String(agent || "").trim();
@@ -68,7 +130,9 @@ export async function ensureAgentKey(agent, env = process.env) {
   const previous = creating.get(target) || Promise.resolve();
   const run = async () => {
     // Fast path: an existing key is returned without taking the lock at all.
-    const existing = (await readAgentKeys(env))[name];
+    // A file that cannot be read is not an existing key; the locked branch
+    // below archives and replaces it.
+    const existing = await readAgentKeys(env).then((keys) => keys[name], () => undefined);
     if (existing) return existing;
     const key = randomBytes(32).toString("hex");
     await fs.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
@@ -76,7 +140,7 @@ export async function ensureAgentKey(agent, env = process.env) {
       // Re-read under the lock: another process (or a connector that won the
       // in-process queue) may have minted a key for this agent in the meantime.
       // An existing key is returned unchanged, never overwritten.
-      const stored = await readAgentKeys(env);
+      const stored = await keysOrRepair(env, target);
       if (stored[name]) return stored[name];
       stored[name] = key;
       await writeTextAtomic(target, `${JSON.stringify(stored, null, 2)}\n`);
@@ -102,11 +166,24 @@ export async function ensureAgentKey(agent, env = process.env) {
  * none once any key exists. A per-route rule would have been trivially
  * bypassed — a local process that saw the gate refuse one path would simply
  * ask for another agent's route instead.
+ *
+ * `keys` must be the real map. An empty map means "this install has minted
+ * nothing yet" and stays open so a fresh install can bootstrap; an unreadable
+ * key file must never be passed here as `{}` — `readAgentKeys` throws for it.
  */
 export function dataPlaneAllowed(presented, keys = {}) {
-  const known = Object.values(keys);
+  const known = Object.values(keys || {});
   if (!known.length) return true;
   const value = String(presented || "").trim();
   if (!value) return false;
-  return known.includes(value);
+  return known.some((key) => sameSecret(value, key));
+}
+
+// Constant-time comparison, like the control token: the keys are secret and a
+// loopback caller can measure how many leading bytes it guessed right.
+function sameSecret(left, right) {
+  const a = Buffer.from(String(left), "utf8");
+  const b = Buffer.from(String(right), "utf8");
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
 }

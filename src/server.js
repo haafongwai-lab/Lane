@@ -39,8 +39,8 @@ import {
   tokenMatches
 } from "./control-token.js";
 import { GATEWAY_TOKEN as CLAUDE_GATEWAY_TOKEN } from "./agents/claude-desktop.js";
-import { readAgentKeys, dataPlaneAllowed as dataPlaneAllowedCredential } from "./agent-keys.js";
-import { readSettings, dataPlaneLegacyAllowed } from "./settings.js";
+import { agentKeysExist, readAgentKeys, dataPlaneAllowed as dataPlaneAllowedCredential } from "./agent-keys.js";
+import { dataPlaneLegacyAllowed, readSettings, startLegacyWindow } from "./settings.js";
 
 const require = createRequire(import.meta.url);
 
@@ -105,7 +105,12 @@ function requestFromElsewhere(req) {
   } catch {
     return true; // "null" (sandboxed frames) or a malformed value is not local
   }
-  return host && !localHosts(req).includes(host);
+  // An origin with no host at all (`file://`, `data:…`, `about:blank`) is not
+  // this gateway: an empty host used to fall through the test below as if it
+  // were local. Browsers do not send these today — a null origin is the string
+  // "null" and is rejected above — so this only closes the door on values a
+  // future client or proxy might send.
+  return !host || !localHosts(req).includes(host);
 }
 
 export function createApp({ provider = new FallbackProvider(), control = null, env = process.env } = {}) {
@@ -647,7 +652,14 @@ async function dataPlaneAllowed(req, url, env) {
     const token = await readControlToken(env).catch(() => null);
     return Boolean(token) && tokenMatches(String(req.headers[CONTROL_TOKEN_HEADER] || ""), token);
   }
-  const keys = await readAgentKeys(env).catch(() => ({}));
+  let keys;
+  try {
+    keys = await readAgentKeys(env);
+  } catch {
+    // A key file that exists but cannot be parsed is not an install without
+    // keys: reading it as `{}` used to open every data-plane route. Refuse.
+    return false;
+  }
   const agent = dataPlaneAgent(req, url, keys);
   if (keys[agent]) {
     return dataPlaneAllowedCredential(gatewayCredential(req), { [agent]: keys[agent] });
@@ -665,7 +677,19 @@ async function dataPlaneAllowed(req, url, env) {
   // config. A Codex connected before the bearer field existed still has no
   // key on file, so it keeps working until it is connected again.
   const settings = await readSettings(env);
-  return dataPlaneLegacyAllowed(settings);
+  if (dataPlaneLegacyAllowed(settings)) return true;
+  // A stored deadline is authoritative: once it has passed, an unkeyed route
+  // stays closed even on an install whose key file is gone.
+  if (settings.dataPlaneLegacyUntil === null) {
+    // No key has been minted on this install at all: nothing here is protected
+    // yet, and refusing would strand every client before its first re-connect.
+    if (!(await agentKeysExist(env))) return true;
+    // Keys exist but no deadline was ever written — a settings file that
+    // predates the bounded window. Grant one window now and persist it: the old
+    // reader invented `now + 7d` on every call, so this window never lapsed.
+    return dataPlaneLegacyAllowed({ dataPlaneLegacyUntil: await startLegacyWindow(env) });
+  }
+  return false;
 }
 
 function isClaudeDesktop(req, keys) {

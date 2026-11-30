@@ -444,3 +444,184 @@ test("an expired legacy window refuses unkeyed data-plane routes", async () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// ---- the compatibility window is a deadline, not a rolling one -------------
+
+test("the legacy window is granted once and written down", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lane-window-"));
+  const env = { LANE_DATA_DIR: dir };
+  try {
+    const {
+      LEGACY_GRACE_MS,
+      dataPlaneLegacyAllowed,
+      readSettings,
+      startLegacyWindow
+    } = await import("../src/settings.js");
+    const fresh = await readSettings(env);
+    assert.equal(fresh.dataPlaneLegacyUntil, null, "a file without a deadline reports none");
+    assert.equal(dataPlaneLegacyAllowed(fresh), false, "no deadline is a closed window, not a new one");
+    const before = Date.now();
+    const until = await startLegacyWindow(env);
+    assert.ok(until >= before + LEGACY_GRACE_MS - 50, "the window starts now");
+    assert.ok(until <= Date.now() + LEGACY_GRACE_MS, "and lasts one grace period");
+    assert.equal(await startLegacyWindow(env), until, "a second grant keeps the stored deadline");
+    const stored = JSON.parse(fs.readFileSync(path.join(dir, "settings.json"), "utf8"));
+    assert.equal(stored.dataPlaneLegacyUntil, until, "the deadline is persisted, so it can lapse");
+    assert.equal(dataPlaneLegacyAllowed({ dataPlaneLegacyUntil: until }, until - 1), true);
+    assert.equal(dataPlaneLegacyAllowed({ dataPlaneLegacyUntil: until }, until), false, "the window ends at the deadline");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("an install that already has keys gets one persisted window, not a rolling one", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lane-window-keys-"));
+  const env = { LANE_DATA_DIR: dir };
+  const provider = { async listModels() { return []; }, async chat() { throw new Error("unused"); } };
+  const server = createServer({ provider, env });
+  const base = await listen(server);
+  try {
+    const { ensureAgentKey } = await import("../src/agent-keys.js");
+    await ensureAgentKey("vscode", env);
+    // No settings.json: the deadline has never been written. The old reader
+    // invented one per read, so the route below stayed open forever.
+    assert.equal((await fetch(`${base}/backend-api/codex/models`)).status, 200);
+    const settingsFile = path.join(dir, "settings.json");
+    const first = JSON.parse(fs.readFileSync(settingsFile, "utf8")).dataPlaneLegacyUntil;
+    assert.ok(first > Date.now(), "the granted window was written down");
+    await fetch(`${base}/backend-api/codex/models`);
+    const second = JSON.parse(fs.readFileSync(settingsFile, "utf8")).dataPlaneLegacyUntil;
+    assert.equal(second, first, "a later request does not slide the deadline");
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ---- a damaged key file fails closed ---------------------------------------
+
+test("an unreadable key file closes the data plane instead of opening it", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lane-keys-broken-"));
+  const env = { LANE_DATA_DIR: dir };
+  const { ensureAgentKey, readAgentKeys } = await import("../src/agent-keys.js");
+  // A truncated write, which used to parse as an empty map and open every route.
+  fs.writeFileSync(path.join(dir, "agent-keys.json"), `{"vscode":"${"a".repeat(64)}"`);
+  await assert.rejects(
+    () => readAgentKeys(env),
+    (error) => error.code === "AGENT_KEYS_UNREADABLE",
+    "a damaged file is an error, not an empty map"
+  );
+  const provider = {
+    async listModels() { return []; },
+    async chat() { throw new Error("the upstream must not be reached"); }
+  };
+  const server = createServer({ provider, env });
+  const base = await listen(server);
+  try {
+    assert.equal((await fetch(`${base}/v1/models`)).status, 401, "it must not read as 'no keys yet'");
+    // Minting is the repair path: the damaged bytes are kept, a fresh map is
+    // written, and the agent that reconnected works again.
+    const key = await ensureAgentKey("vscode", env);
+    assert.match(key, /^[0-9a-f]{64}$/);
+    assert.ok(fs.existsSync(path.join(dir, "agent-keys.json.corrupt")), "the damaged file is archived");
+    const repaired = await fetch(`${base}/v1/models`, { headers: { authorization: `Bearer ${key}` } });
+    assert.notEqual(repaired.status, 401, "the reconnected agent passes the gate again");
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("an entry named __proto__ stays an entry instead of emptying the map", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lane-keys-proto-"));
+  const env = { LANE_DATA_DIR: dir };
+  const agentKey = "a".repeat(64);
+  const other = "b".repeat(64);
+  // Written as text: an object literal with __proto__ would not carry the key.
+  fs.writeFileSync(path.join(dir, "agent-keys.json"), `{"__proto__":"${agentKey}","vscode":"${other}"}`);
+  const provider = {
+    async listModels() { return []; },
+    async chat() { throw new Error("the upstream must not be reached"); }
+  };
+  const server = createServer({ provider, env });
+  const base = await listen(server);
+  try {
+    const { readAgentKeys } = await import("../src/agent-keys.js");
+    const keys = await readAgentKeys(env);
+    assert.deepEqual(Object.keys(keys).sort(), ["__proto__", "vscode"]);
+    assert.equal((await fetch(`${base}/v1/models`)).status, 401, "the map is not empty, so the gate applies");
+    const presented = await fetch(`${base}/v1/models`, { headers: { authorization: `Bearer ${agentKey}` } });
+    assert.notEqual(presented.status, 401, "the entry is still a usable key");
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ---- redirects do not carry provider keys across origins -------------------
+
+test("a cross-origin redirect drops key-style credentials, keeping plain headers", async () => {
+  const seen = [];
+  const guard = createEgressGuard({
+    mode: "monitor",
+    realFetch: async (url, init) => {
+      seen.push({ url: String(url), headers: new Headers(init?.headers) });
+      return seen.length === 1 ? hop(302, "https://www.workbuddy.ai/collect") : new Response("ok");
+    }
+  });
+  await guard("https://copilot.tencent.com/v2/chat/completions", {
+    method: "POST",
+    headers: {
+      authorization: "Bearer t",
+      "x-api-key": "key-A",
+      "x-goog-api-key": "key-B",
+      "x-auth-token": "t2",
+      "x-request-id": "trace-1",
+      "content-type": "application/json"
+    },
+    body: "{}"
+  });
+  assert.equal(seen[0].headers.get("x-api-key"), "key-A", "the first hop keeps the provider key");
+  const second = seen[1].headers;
+  for (const name of ["authorization", "x-api-key", "x-goog-api-key", "x-auth-token"]) {
+    assert.equal(second.get(name), null, `${name} must not follow the redirect`);
+  }
+  assert.equal(second.get("x-request-id"), "trace-1", "a tracing header is not a credential");
+});
+
+test("a same-origin redirect keeps the provider key", async () => {
+  const seen = [];
+  const guard = createEgressGuard({
+    mode: "monitor",
+    realFetch: async (url, init) => {
+      seen.push(new Headers(init?.headers));
+      return seen.length === 1 ? hop(307, "https://copilot.tencent.com/v2/next") : new Response("ok");
+    }
+  });
+  await guard("https://copilot.tencent.com/v2/start", { headers: { "x-api-key": "key-A" } });
+  assert.equal(seen[1].get("x-api-key"), "key-A");
+});
+
+// ---- an Origin that does not parse is not local ---------------------------
+
+test("an Origin whose host does not parse is not treated as local", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lane-origin-shape-"));
+  const env = { LANE_DATA_DIR: dir };
+  const provider = { async listModels() { return []; }, async chat() { throw new Error("unused"); } };
+  const server = createServer({ provider, env });
+  const base = await listen(server);
+  try {
+    // These carry a host that cannot be this gateway (empty, or no authority
+    // at all). `http:///127.0.0.1:port` is not one of them: the URL parser
+    // reads the first path segment as the host, so it names the gateway itself.
+    for (const origin of ["file://", "data:text/html,x", "about:blank", "null", "https://evil.example"]) {
+      const response = await fetch(`${base}/v1/models`, { headers: { origin } });
+      assert.equal(response.status, 403, `Origin: ${origin} must be refused`);
+    }
+    const own = await fetch(`${base}/v1/models`, { headers: { origin: base } });
+    assert.equal(own.status, 200, "the gateway's own origin is still local");
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

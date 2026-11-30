@@ -18,12 +18,28 @@ const file = (env) => path.join(dataDir(env), "settings.json");
 // for a bounded grace period. Once it lapses they are refused until the user
 // re-connects (which mints a key) or explicitly renews the window. A stored
 // timestamp is authoritative: a value in the past closes the gap immediately.
-const LEGACY_GRACE_MS = 7 * 24 * 60 * 60 * 1000;
+export const LEGACY_GRACE_MS = 7 * 24 * 60 * 60 * 1000;
 
-/** Whether an unkeyed data-plane route is still within its grace window. */
+/** A stored deadline, or null when the file has never carried one. */
+function toDeadline(value) {
+  if (typeof value !== "number" && typeof value !== "string") return null;
+  if (value === "") return null;
+  const ms = Number(value);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/**
+ * Whether an unkeyed data-plane route is still within its grace window.
+ *
+ * A missing deadline means "no window", never "start one now": the reader used
+ * to fabricate `now + 7d` on every call, so the window the comment above calls
+ * bounded never lapsed for an install that had not re-connected.
+ * `startLegacyWindow` is the one place that grants a window, and it persists
+ * the deadline before honoring it.
+ */
 export function dataPlaneLegacyAllowed(settings, now = Date.now()) {
-  const until = Number(settings?.dataPlaneLegacyUntil);
-  return Number.isFinite(until) ? now < until : true;
+  const until = toDeadline(settings?.dataPlaneLegacyUntil);
+  return until === null ? false : now < until;
 }
 
 export function normalizePort(value) {
@@ -84,10 +100,10 @@ export async function readSettings(env = process.env) {
   // visible in the log instead of breaking a chat on first run. "enforce" is
   // an explicit choice once the recorded list has been reviewed.
   const egressMode = normalizeEgressMode(stored.egressMode || DEFAULT_EGRESS_MODE);
-  const storedLegacy = Number(stored.dataPlaneLegacyUntil);
-  const dataPlaneLegacyUntil = Number.isFinite(storedLegacy) && stored.dataPlaneLegacyUntil !== undefined
-    ? storedLegacy
-    : Date.now() + LEGACY_GRACE_MS;
+  // Read back exactly what the file says: a missing deadline is null, and the
+  // caller decides whether to grant one. Inventing it here made every read of
+  // an old settings file open a brand-new seven-day window, forever.
+  const dataPlaneLegacyUntil = toDeadline(stored.dataPlaneLegacyUntil);
   return {
     port: fromEnv || saved,
     dataPlaneLegacyUntil,
@@ -167,6 +183,29 @@ export async function writeSetting(patch, env = process.env) {
     await fs.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
     await writeJSON(target, next);
     return next;
+  });
+}
+
+/**
+ * Grants the compatibility window to an install that has no deadline on file,
+ * and returns the deadline it now has.
+ *
+ * This runs once per install: the deadline is written to settings.json before
+ * it is honored, so the window that was meant to expire can actually expire.
+ * `mergeSettings` keeps every other stored choice and archives a file it could
+ * not parse, so a damaged settings.json does not cost the user their port or
+ * switches. Writes are serialised like every other settings write.
+ */
+export async function startLegacyWindow(env = process.env, now = Date.now()) {
+  return serial(env, async () => {
+    const next = await mergeSettings({}, env);
+    const stored = toDeadline(next.dataPlaneLegacyUntil);
+    if (stored !== null) return stored;
+    next.dataPlaneLegacyUntil = now + LEGACY_GRACE_MS;
+    const target = file(env);
+    await fs.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
+    await writeJSON(target, next);
+    return next.dataPlaneLegacyUntil;
   });
 }
 

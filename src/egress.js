@@ -95,6 +95,27 @@ function enforceReason(verdict, url) {
 }
 
 /**
+ * Whether a request header carries a credential.
+ *
+ * Browsers and undici drop `authorization` and `cookie` on a cross-origin hop;
+ * this hand-rolled redirect follower must not be weaker. The vendored plugins
+ * do not only use the bearer form: WorkBuddy authenticates with `X-API-Key`
+ * (`vendor/workbuddy-auth`), the Google-shaped endpoints with `x-goog-api-key`,
+ * and several providers with a `*-token` header. Those are just as spendable
+ * as a bearer token, and both hosts involved can be allowlisted, so an open
+ * redirect on one vendor host would hand the other vendor's key to a
+ * destination the allowlist never reviewed. Strip by shape, not by an
+ * exhaustive list of the names in today's plugins.
+ */
+function isCredentialHeader(name) {
+  const header = String(name || "").toLowerCase();
+  if (!header) return false;
+  if (header === "authorization" || header === "proxy-authorization") return true;
+  if (header === "cookie" || header === "cookie2") return true;
+  return /(?:^|-)(?:api-key|key|token|secret|password|signature|auth)$/.test(header);
+}
+
+/**
  * Wraps a `fetch` so every call and every redirect hop is checked and recorded.
  *
  * `record` receives `{ host, verdict, mode, blocked, url }` plus the request
@@ -171,12 +192,12 @@ export function createEgressGuard({
       // Browsers and undici strip credential headers on a cross-origin hop;
       // this hand-rolled follower must not be weaker than the fetch it
       // replaced — an open redirect on an allowlisted host would otherwise
-      // walk a bearer token to any other host in the family.
+      // walk a bearer token, or a provider's `X-API-Key`, to any other host.
       if (next.origin !== new URL(url).origin) {
         const clean = new Headers(headers || undefined);
-        clean.delete("authorization");
-        clean.delete("proxy-authorization");
-        clean.delete("cookie");
+        for (const name of [...clean.keys()]) {
+          if (isCredentialHeader(name)) clean.delete(name);
+        }
         headers = clean;
       }
       if (response.status === 303 || ((response.status === 301 || response.status === 302) && method === "POST")) {
