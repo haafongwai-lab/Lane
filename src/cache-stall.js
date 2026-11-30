@@ -23,6 +23,15 @@
 // prefix runs for the whole remainder of a conversation.
 export const STALL_MIN_RUN = 5;
 
+// How long an alarm stays live after its conversation's newest request.
+//
+// An alarm is a live condition the user can act on now, and the recovery test
+// alone could never clear one: a conversation the user simply walked away from
+// keeps its newest request inside the run forever, so the sidebar stayed red
+// for a stall nobody was still having. The per-row ⚠ 停滞 marker is history and
+// stays unbounded — this bound is only about what still earns an alarm.
+export const STALL_ALARM_MAX_AGE_MS = 30 * 60 * 1000;
+
 /**
  * A stable identity for one stalled conversation.
  *
@@ -143,12 +152,24 @@ export function stallFlags(rows = [], options) {
  * pending. A row that can testify but stands outside a run — because its
  * cached count grew — is the recovery that does clear it.
  *
+ * A conversation that simply stopped is the other way an alarm ends. Its
+ * newest request stays inside the run forever, so without an age bound the
+ * badge counted stalls the user had long since abandoned: a red number that
+ * never went away and could not be clicked away either. Past `maxAgeMs` a
+ * quiet conversation is history — the row marker still explains it, the alarm
+ * does not. A request that is still running is never aged out: it is the one
+ * case where the conversation is demonstrably still live.
+ *
  * The newest request's cache-write count decides the advice: a prefix the
  * upstream is still writing may rebuild itself, one with no writes will not.
  * A request in flight has no figure of its own, so the last known write is
  * kept rather than claimed to be zero.
  */
-export function stallAlarms(rows = [], { minRun = STALL_MIN_RUN } = {}) {
+export function stallAlarms(rows = [], {
+  minRun = STALL_MIN_RUN,
+  now = Date.now(),
+  maxAgeMs = STALL_ALARM_MAX_AGE_MS
+} = {}) {
   const runs = stallRuns(rows, { minRun });
   if (!runs.size) return [];
   const alarms = [];
@@ -164,6 +185,11 @@ export function stallAlarms(rows = [], { minRun = STALL_MIN_RUN } = {}) {
     }
     const run = latest?.id ? runs.get(latest.id) : null;
     if (!run) continue;
+    const running = head.status === "running" || latest.status === "running";
+    // A row with no usable timestamp cannot be aged: keeping it is the
+    // conservative choice, since a wrong drop hides a stall that is real.
+    const startedAt = Number(head.startedAt) || 0;
+    if (!running && startedAt > 0 && now - startedAt > maxAgeMs) continue;
     alarms.push({
       key: stallAlarmKey(head),
       conversation: head.conversation || "",
@@ -175,8 +201,8 @@ export function stallAlarms(rows = [], { minRun = STALL_MIN_RUN } = {}) {
       // A finished newest request can report a cache write; one still in
       // flight cannot. Keep the last known write rather than claiming none.
       writing: Number(head.cacheCreationTokens) > 0 || Number(latest.cacheCreationTokens) > 0,
-      running: head.status === "running" || latest.status === "running",
-      startedAt: Number(head.startedAt) || 0
+      running,
+      startedAt
     });
   }
   // Longest first: the worst run is what an alarm should lead with.

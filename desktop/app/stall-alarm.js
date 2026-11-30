@@ -72,5 +72,4 @@ export function renderStallAlarm() {
   if (!badge) return;
   badge.hidden = alarms.length === 0;
   badge.textContent = alarms.length ? String(alarms.length) : "";
-  badge.dataset.tip = alarms.length ? `${alarms.length} 个缓存停滞对话，查看「积分花费」` : "";
 }

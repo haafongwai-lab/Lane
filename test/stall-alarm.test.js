@@ -7,7 +7,7 @@ import { stallAlarms } from "../src/cache-stall.js";
 import { rendererSource } from "./renderer-source.js";
 
 /**
- * The cache-stall alarm is the escalation of the per-row ⚠ marker: a
+ * The cache-stall alarm is the escalation of the per-row 鈿?marker: a
  * conversation that is still stalled raises a visible alarm, one that
  * recovered goes quiet. The judgement must only count a run that reaches the
  * conversation's newest request, or every historical stall would alarm forever.
@@ -19,7 +19,10 @@ const APP = rendererSource();
 const HTML = fs.readFileSync(path.join(ROOT, "desktop", "index.html"), "utf8");
 const CSS = fs.readFileSync(path.join(ROOT, "desktop", "styles.css"), "utf8");
 
-// Newest first, as the journal keeps them.
+// Newest first, as the journal keeps them. `NOW` is the clock the alarm is
+// judged against, so a fixture is "live" unless a test says otherwise.
+const NOW = 1_800_000_000_000;
+
 function run(count, {
   cached = 106944,
   startInput = 120000,
@@ -28,7 +31,8 @@ function run(count, {
   accountId = "a",
   model = "m",
   cacheCreationTokens = 0,
-  status = "complete"
+  status = "complete",
+  startedAt = NOW
 } = {}) {
   return Array.from({ length: count }, (_, i) => ({
     id: `${conversation}-${i}`,
@@ -40,9 +44,13 @@ function run(count, {
     cacheCreationTokens,
     cacheUnknown: false,
     status,
-    startedAt: 1_000_000 - i
+    startedAt: startedAt - i
   }));
 }
+
+// Every judgement in this file is made against NOW rather than the wall clock,
+// so a fixture's age is part of the fixture.
+const alarmsAt = (rows, options = {}) => stallAlarms(rows, { now: NOW, ...options });
 
 test("one alarm per conversation, the longest run first", () => {
   const long = run(7, { conversation: "long", model: "model-long" });
@@ -52,7 +60,7 @@ test("one alarm per conversation, the longest run first", () => {
     rows.push(long[i]);
     if (short[i]) rows.push(short[i]);
   }
-  const alarms = stallAlarms(rows);
+  const alarms = alarmsAt(rows);
   assert.equal(alarms.length, 2, "one entry per stalled conversation");
   assert.deepEqual(alarms.map((alarm) => alarm.model), ["model-long", "model-short"]);
   assert.equal(alarms[0].length, 7);
@@ -68,28 +76,28 @@ test("a recovered conversation is history, not an alarm", () => {
   recovered.unshift({
     id: "recovered-new", conversation: "recovered", accountId: "a", model: "recovered-model",
     cachedTokens: 120000, inputTokens: 130000, cacheCreationTokens: 0, cacheUnknown: false,
-    status: "complete", startedAt: 1_000_100
+    status: "complete", startedAt: NOW + 100
   });
-  const alarms = stallAlarms([...live, ...recovered]);
+  const alarms = alarmsAt([...live, ...recovered]);
   assert.deepEqual(alarms.map((alarm) => alarm.model), ["live-model"]);
 });
 
 test("a run below the threshold does not alarm", () => {
-  assert.deepEqual(stallAlarms(run(4)), []);
-  assert.equal(stallAlarms(run(5)).length, 1);
+  assert.deepEqual(alarmsAt(run(4)), []);
+  assert.equal(alarmsAt(run(5)).length, 1);
 });
 
 test("the newest request's cache writes and running state describe the alarm", () => {
   const writing = run(5, { conversation: "writing", cacheCreationTokens: 1200 });
-  assert.equal(stallAlarms(writing)[0].writing, true);
-  assert.equal(stallAlarms(writing)[0].running, false);
+  assert.equal(alarmsAt(writing)[0].writing, true);
+  assert.equal(alarmsAt(writing)[0].running, false);
 
   const quiet = run(5, { conversation: "quiet" });
-  assert.equal(stallAlarms(quiet)[0].writing, false);
+  assert.equal(alarmsAt(quiet)[0].writing, false);
 
   const pending = run(5, { conversation: "pending" });
   pending[0].status = "running";
-  assert.equal(stallAlarms(pending)[0].running, true);
+  assert.equal(alarmsAt(pending)[0].running, true);
 });
 
 test("a request in flight does not clear an established alarm", () => {
@@ -97,24 +105,58 @@ test("a request in flight does not clear an established alarm", () => {
   rows.unshift({
     id: "pending", conversation: "c", accountId: "a", model: "m",
     cachedTokens: 0, inputTokens: 0, cacheCreationTokens: 0, cacheUnknown: false,
-    status: "running", startedAt: 1_000_100
+    status: "running", startedAt: NOW + 100
   });
-  const pending = stallAlarms(rows);
+  const pending = alarmsAt(rows);
   assert.equal(pending.length, 1, "no usage yet is not evidence of recovery");
   assert.equal(pending[0].running, true);
   assert.equal(pending[0].length, 5, "the pending request is not counted as stalled");
 
   // Once it completes with a grown cache, it is the recovery.
   rows[0] = { ...rows[0], status: "complete", cachedTokens: 120000, inputTokens: 130000 };
-  assert.deepEqual(stallAlarms(rows), []);
+  assert.deepEqual(alarmsAt(rows), []);
 });
 
 test("rows without a conversation still alarm by account and model", () => {
   const rows = run(5, { conversation: "" });
-  const alarms = stallAlarms(rows);
+  const alarms = alarmsAt(rows);
   assert.equal(alarms.length, 1);
   assert.equal(alarms[0].accountId, "a");
   assert.equal(alarms[0].model, "m");
+});
+
+test("a conversation that simply stopped stops alarming", () => {
+  // The bug this bound fixes: the recovery test alone could never clear this.
+  // The conversation's newest request stays inside the run forever, so an
+  // abandoned chat kept the sidebar's red count up with no way to clear it.
+  const minute = 60_000;
+  const stale = run(5, { conversation: "abandoned", startedAt: NOW - 3 * 60 * minute });
+  assert.deepEqual(alarmsAt(stale), [], "an abandoned stall is history");
+
+  // Still inside the window: the user could plausibly be looking at it.
+  const fresh = run(5, { conversation: "fresh", startedAt: NOW - 5 * minute });
+  assert.equal(alarmsAt(fresh).length, 1);
+
+  // The boundary is the newest request's age, not the oldest row's.
+  assert.equal(alarmsAt(fresh, { maxAgeMs: 10 * minute }).length, 1);
+  assert.deepEqual(alarmsAt(fresh, { maxAgeMs: minute }), []);
+});
+
+test("a request still in flight is never aged out", () => {
+  // A long-running generation has an old start stamp but is the one case where
+  // the conversation is demonstrably live, so the alarm must survive it.
+  const rows = run(5, { conversation: "busy", startedAt: NOW - 6 * 60 * 60_000 });
+  rows[0] = { ...rows[0], status: "running" };
+  const alarms = alarmsAt(rows);
+  assert.equal(alarms.length, 1);
+  assert.equal(alarms[0].running, true);
+});
+
+test("a row with no usable timestamp is kept, not aged away", () => {
+  // A wrong drop hides a stall that is real; a row that cannot be dated is
+  // therefore judged on its evidence alone.
+  const rows = run(5, { conversation: "undated" }).map((row) => ({ ...row, startedAt: 0 }));
+  assert.equal(alarmsAt(rows).length, 1);
 });
 
 // ---- renderer --------------------------------------------------------------
@@ -173,13 +215,13 @@ test("the only in-app cue is the red count badge", () => {
   render();
   assert.equal(badge.hidden, false);
   assert.equal(badge.textContent, "2");
-  assert.match(badge.dataset.tip, /积分花费/);
+  assert.equal(badge.dataset.tip, undefined, "the count carries no hover tip");
 
   state.snapshot.stallAlarms = [];
   render();
   assert.equal(badge.hidden, true);
   assert.equal(badge.textContent, "");
-  assert.equal(badge.dataset.tip, "");
+  assert.equal(badge.dataset.tip, undefined);
 });
 
 test("the chrome carries no in-app banner, panel or toast for a stall", () => {
@@ -192,3 +234,4 @@ test("the chrome carries no in-app banner, panel or toast for a stall", () => {
   assert.match(badgeStyle, /background:\s*var\(--red\)/, "the count is red");
   assert.match(badgeStyle, /border-radius:\s*999px/, "the count is a pill");
 });
+
