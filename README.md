@@ -66,7 +66,29 @@ with the account's model list — and puts it first in `providerOrder`. A rule
 without a template is complete on its own in ZCode's schema, so nothing else
 in the file changes: the user's API keys, other providers and settings are
 written back as they were. Disconnect removes the rule and its order entry.
-ZCode must be restarted to read the new provider.
+The rule alone is not enough to make a model usable: ZCode's own defaults for
+a model it has no rule for are a 32000-token reply cap and thinking as a plain
+on/off switch. Lane therefore also writes `modelConfigRules.providerModelRules`,
+one entry per model, carrying the context window, whether it takes an image,
+the reply limit (capped at 128000, since some vendors report their context
+window in that slot) and the model's reasoning levels.
+
+ZCode before 3.14 reads `v2/config.json` instead, and reads
+`provider_config.json` only once to import from it. Lane writes both files, so
+an older client sees the same models; each file's own providers and MCP
+servers are preserved and only `provider.lane` is touched.
+
+No restart is needed: ZCode 3.14 to 4.0.0 re-reads `provider_config.json`
+every second while it runs and its model picker follows. A client older than
+3.14 picks the change up on its next start.
+
+Lane keeps the choices the user makes in ZCode across a reconnect — a renamed
+provider, one switched off, extra provider settings, a hand-edited reply limit
+or default reasoning level. A provider pointed at a Lane on another machine (a
+NAS) keeps its address and key; only one on this machine's loopback follows the
+gateway when its port changes. If the user moved ZCode's data storage path in
+ZCode's settings, Lane writes the provider there, while skills and the CLI
+config stay under the home folder as ZCode keeps them.
 
 ## VS Code
 
