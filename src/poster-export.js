@@ -1,3 +1,5 @@
+import { safeFileStem } from "./file-name.js";
+
 /**
  * Cover / poster design → PNG.
  *
@@ -223,6 +225,5 @@ function escapeHtml(value) {
 /** The file name a saved poster gets, derived from its title. */
 export function posterFileName(spec) {
   const s = normalizePosterSpec(spec);
-  const base = s.title.replace(/[\\/:*?"<>|\s]+/g, "-").replace(/-+/g, "-").slice(0, 40) || "lane-cover";
-  return `${base}.png`;
+  return `${safeFileStem(s.title, { fallback: "lane-cover", max: 40, spaces: "dash" })}.png`;
 }

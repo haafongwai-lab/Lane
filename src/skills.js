@@ -1,9 +1,12 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
+import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { dataDir } from "./config.js";
 import { zcodeDir } from "./agents/zcode.js";
+import { crossProcessLock } from "./accounts.js";
 
 /**
  * The skills library: folders with a SKILL.md kept in Lane's data directory
@@ -29,7 +32,8 @@ const SKILL_MARK = "SKILL.md";
 export const BUILTIN_SKILLS = ["find-skills"];
 
 export function isBuiltinSkill(name) {
-  return BUILTIN_SKILLS.includes(String(name ?? ""));
+  const wanted = String(name ?? "").toLowerCase();
+  return BUILTIN_SKILLS.some((item) => item.toLowerCase() === wanted);
 }
 
 /**
@@ -103,6 +107,14 @@ function contained(root, dir) {
   return rel !== "" && rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
 }
 
+// True when `child` is `parent` itself or lives inside it. Used the other way
+// round for the data directory: a source that is an ancestor of (or equal to)
+// the data directory would copy the tokens and the journal with it.
+function within(parent, child) {
+  const rel = path.relative(path.resolve(parent), path.resolve(child));
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+}
+
 // True when `a` equals `b`, sits inside `b`, or is an ancestor of `b`.
 function overlaps(a, b) {
   const inside = path.relative(b, a);
@@ -117,6 +129,58 @@ function libraryRoot(env) {
 
 function skillDir(env, name) {
   return path.join(libraryRoot(env), name);
+}
+
+// A path Windows resolves over SMB. `\\?\C:\...` is a long local path and is
+// not one; `\\?\UNC\...`, `\\server\...` and device paths are.
+function isNetworkPath(value) {
+  const text = String(value ?? "");
+  if (!text) return false;
+  if (/^[\\/]{2}\?[\\/][a-z]:/i.test(text)) return false;
+  if (/^[\\/]{2}\?[\\/]UNC[\\/]/i.test(text)) return true;
+  return /^[\\/]{2}/.test(text);
+}
+
+// A mapped drive looks exactly like a local one in the path string. Windows
+// knows the difference; ask it once per drive, and fail open on an
+// unavailable PowerShell rather than making a local import impossible.
+const driveTypes = new Map();
+function isRemoteVolume(root) {
+  if (process.platform !== "win32") return Promise.resolve(false);
+  const letter = String(root || "").slice(0, 2);
+  if (!/^[a-z]:$/i.test(letter)) return Promise.resolve(false);
+  const key = letter.toUpperCase();
+  if (!driveTypes.has(key)) {
+    driveTypes.set(key, new Promise((resolve) => {
+      try {
+        execFile(
+          "powershell.exe",
+          ["-NoProfile", "-NonInteractive", "-Command", `[System.IO.DriveInfo]::new('${key}').DriveType.ToString()`],
+          { windowsHide: true, timeout: 1500 },
+          (error, stdout) => resolve(!error && /^Network$/i.test(String(stdout || "").trim()))
+        );
+      } catch {
+        resolve(false);
+      }
+    }));
+  }
+  return driveTypes.get(key);
+}
+
+// Every skill mutation is a read-modify-write of the library and, for install
+// and remove, of links in the clients' folders. Two of them at once used to
+// interleave the existence check with the copy/remove: an install that landed
+// while a remove was deleting the library left a junction pointing at nothing,
+// and a second import raised a raw EEXIST. One queue per data directory, plus
+// the same cross-process lock the other stores use.
+const libraryQueues = new Map();
+function withLibraryLock(env, work) {
+  const key = path.join(dataDir(env), "skills-library");
+  const previous = libraryQueues.get(key) || Promise.resolve();
+  const run = () => crossProcessLock(key, work, { message: "技能目录被另一个 Lane 占用，请稍后重试" });
+  const next = previous.then(run, run);
+  libraryQueues.set(key, next.catch(() => {}));
+  return next;
 }
 
 function windowsHome(env) {
@@ -241,39 +305,97 @@ export async function importFrom(sourceDir, env = process.env) {
   const source = path.resolve(sourceDir);
   // A skill import is a local folder picker operation. Never let the HTTP
   // control plane turn it into an SMB request or a copy of Lane's own data
-  // directory (which contains tokens and the journal).
-  if (/^[\\/]{2}/.test(String(sourceDir)) || /^[\\/]{2}/.test(source)) {
+  // directory (which contains tokens and the journal). This first check is
+  // the literal string: on Windows a UNC path authenticates over SMB as soon
+  // as anything stats it.
+  if (isNetworkPath(sourceDir) || isNetworkPath(source)) {
     throw Object.assign(new Error("技能来源必须是本地文件夹，不能是网络路径"), { status: 400 });
   }
   const name = checkSkillName(path.basename(source));
-  if (!(await isSkillFolder(source))) {
-    throw Object.assign(new Error("所选文件夹里没有 SKILL.md，不是技能"), { status: 400 });
-  }
-  const target = skillDir(env, name);
-  // Copying a folder that is already the library copy (or sits inside it)
-  // would recurse into itself; that is a no-op, not an import. Ancestors are
-  // rejected too, so pointing at the data directory cannot copy tokens in.
-  const root = path.resolve(libraryRoot(env));
-  if (overlaps(source, root)) {
-    throw Object.assign(new Error(`技能「${name}」已在库中或位于 Lane 数据目录内`), { status: 400 });
-  }
-  if (await exists(target)) {
-    throw Object.assign(new Error(`技能「${name}」已在库中`), { status: 400 });
-  }
-  // Resolve symlinks too: a shortcut to the data directory is still the data
-  // directory when fs.cp starts walking it.
-  try {
-    const [realSource, realRoot] = await Promise.all([fs.realpath(source), fs.realpath(root)]);
-    if (overlaps(realSource, realRoot)) {
+  return withLibraryLock(env, async () => {
+    const target = skillDir(env, name);
+    const root = path.resolve(libraryRoot(env));
+    const dataRoot = path.resolve(dataDir(env));
+
+    // lstat, not stat: a link's own path can be read without following it to
+    // an SMB share. Windows cannot copy links without the symlink privilege,
+    // so refusing them up front replaces a raw EPERM half-import with an
+    // explanation.
+    const info = await fs.lstat(source).catch(() => null);
+    if (!info) {
+      throw Object.assign(new Error("技能来源不存在或无法读取"), { status: 400 });
+    }
+    if (info.isSymbolicLink()) {
+      throw Object.assign(new Error("技能来源不能是链接/快捷方式，请选择实际文件夹"), { status: 400 });
+    }
+    if (!info.isDirectory()) {
+      throw Object.assign(new Error("技能来源必须是文件夹"), { status: 400 });
+    }
+    if (!(await isSkillFolder(source))) {
+      throw Object.assign(new Error("所选文件夹里没有 SKILL.md，不是技能"), { status: 400 });
+    }
+
+    // The data directory and the library root must exist before realpath.
+    // The old check swallowed a failed realpath(root) on a fresh install and
+    // silently skipped the "a shortcut to the data directory is still the
+    // data directory" guard.
+    await fs.mkdir(dataRoot, { recursive: true, mode: 0o700 });
+    await fs.mkdir(root, { recursive: true });
+    const [realSource, realRoot, realData] = await Promise.all([
+      fs.realpath(source).catch(() => ""),
+      fs.realpath(root).catch(() => ""),
+      fs.realpath(dataRoot).catch(() => "")
+    ]);
+    if (!realSource || !realRoot || !realData) {
+      throw Object.assign(new Error("无法解析技能来源或 Lane 数据目录"), { status: 400 });
+    }
+    // A link in an ancestor directory can resolve to a share even though the
+    // literal path looked local; reject the resolved form too.
+    if (isNetworkPath(realSource)) {
+      throw Object.assign(new Error("技能来源必须是本地文件夹，不能是网络路径"), { status: 400 });
+    }
+    // Copying a folder that is already the library copy (or sits inside it)
+    // would recurse into itself. A source that is the data directory, or sits
+    // above it, would copy the tokens and the journal with it; a folder merely
+    // placed inside the data directory is its own subtree, so it stays
+    // importable.
+    if (within(source, dataRoot) || within(realSource, realData)) {
       throw Object.assign(new Error(`技能「${name}」位于 Lane 数据目录内`), { status: 400 });
     }
-  } catch (error) {
-    if (error?.status) throw error;
-    // The source disappeared or cannot be resolved; let isSkillFolder's
-    // earlier check own the user-facing error if it is about content.
-  }
-  await fs.cp(source, target, { recursive: true, dereference: false });
-  return { name, imported: true };
+    if (overlaps(source, root) || overlaps(realSource, realRoot)) {
+      throw Object.assign(new Error(`技能「${name}」已在库中或位于 Lane 数据目录内`), { status: 400 });
+    }
+    if (await exists(target)) {
+      throw Object.assign(new Error(`技能「${name}」已在库中`), { status: 400 });
+    }
+    // A mapped network drive looks like a local drive letter; ask Windows
+    // (once per drive, best effort) before copying a whole tree over SMB.
+    const sourceVolume = path.parse(realSource).root;
+    const dataVolume = path.parse(realData).root;
+    if (sourceVolume.toLowerCase() !== dataVolume.toLowerCase() && await isRemoteVolume(sourceVolume)) {
+      throw Object.assign(new Error("技能来源不能是网络驱动器，请先复制到本地磁盘"), { status: 400 });
+    }
+
+    // Copy into a staging directory and rename: a failed copy must not leave
+    // a half-imported folder the list cannot see but a retry cannot replace
+    // ("已在库中" forever).
+    const staging = path.join(dataRoot, `.skill-import-${randomUUID()}`);
+    try {
+      await fs.cp(source, staging, { recursive: true, dereference: false });
+      await fs.rename(staging, target);
+    } catch (error) {
+      await fs.rm(staging, { recursive: true, force: true }).catch(() => {});
+      if (error?.status) throw error;
+      if (error?.code === "EPERM" && /symlink/i.test(String(error?.message || ""))) {
+        throw Object.assign(new Error("技能目录里含有链接/快捷方式，Windows 无法复制；请移除链接后重试"), { status: 400 });
+      }
+      if (await exists(target)) {
+        throw Object.assign(new Error(`技能「${name}」已在库中`), { status: 400 });
+      }
+      throw error;
+    }
+    return { name, imported: true };
+  });
 }
 
 /**
@@ -285,119 +407,132 @@ export async function importFrom(sourceDir, env = process.env) {
  */
 export async function removeFromLibrary(name, env = process.env) {
   checkSkillName(name);
-  const source = path.join(libraryRoot(env), name);
-  let removed = 0;
-  for (const agent of AGENTS) {
-    for (const target of installTargets(agent, env)) {
-      const p = path.join(target, name);
-      // A validated name is one segment, but the containment check is what
-      // actually proves the link sits inside the client's skills folder.
-      if (!contained(target, p)) continue;
-      try {
-        const st = await fs.lstat(p);
-        // Only a link Lane made is removed: `~/.agents/skills` is shared, and
-        // another tool's junction there is not Lane's to delete.
-        if (!st.isSymbolicLink() || !(await pointsAt(p, source))) continue;
-        await fs.unlink(p);
-        removed++;
-      } catch {}
+  // Refuse here as well as in the control plane: the name comparison is
+  // case-insensitive because Windows resolves the folder that way, and a
+  // removed built-in is re-created from the package on the next list —
+  // silently discarding the user's edits and any files they added.
+  if (isBuiltinSkill(name)) {
+    throw Object.assign(new Error("内置技能不能删除"), { status: 400 });
+  }
+  return withLibraryLock(env, async () => {
+    const source = path.join(libraryRoot(env), name);
+    let removed = 0;
+    for (const agent of AGENTS) {
+      for (const target of installTargets(agent, env)) {
+        const p = path.join(target, name);
+        // A validated name is one segment, but the containment check is what
+        // actually proves the link sits inside the client's skills folder.
+        if (!contained(target, p)) continue;
+        try {
+          const st = await fs.lstat(p);
+          // Only a link Lane made is removed: `~/.agents/skills` is shared, and
+          // another tool's junction there is not Lane's to delete.
+          if (!st.isSymbolicLink() || !(await pointsAt(p, source))) continue;
+          await fs.unlink(p);
+          removed++;
+        } catch {}
+      }
     }
-  }
-  const root = libraryRoot(env);
-  const dir = skillDir(env, name);
-  // The guard that turns ".." from a data-directory deletion into a refusal:
-  // only a direct child of the library is ever removed.
-  if (contained(root, dir) && await exists(dir)) {
-    await fs.rm(dir, { recursive: true, force: true });
-    return { removed, library: true };
-  }
-  return { removed };
+    const root = libraryRoot(env);
+    const dir = skillDir(env, name);
+    // The guard that turns ".." from a data-directory deletion into a refusal:
+    // only a direct child of the library is ever removed.
+    if (contained(root, dir) && await exists(dir)) {
+      await fs.rm(dir, { recursive: true, force: true });
+      return { removed, library: true };
+    }
+    return { removed };
+  });
 }
 
 /** Installs (junctions) one library skill into one client. */
 export async function installTo(name, agent, env = process.env) {
   checkSkillName(name);
-  const root = libraryRoot(env);
-  const source = path.resolve(skillDir(env, name));
-  // The junction's target is the library copy; if the name somehow resolved
-  // outside it, nothing downstream is safe to create.
-  if (!contained(root, source)) {
-    throw Object.assign(new Error("库中没有这个技能"), { status: 404 });
-  }
-  if (!(await isSkillFolder(source))) {
-    throw Object.assign(new Error("库中没有这个技能"), { status: 404 });
-  }
-  if (!AGENTS.includes(agent)) throw Object.assign(new Error("未知客户端"), { status: 400 });
-  const results = [];
-  for (const target of installTargets(agent, env)) {
-    const link = path.join(target, name);
-    if (!contained(target, link)) continue;
-    // lstat, not access: a dangling junction still owns the name, while
-    // access() follows the link and would call it absent — then symlink()
-    // failed with EEXIST on a link Lane itself had made.
-    let occupied = null;
-    try { occupied = await fs.lstat(link); } catch {}
-    if (occupied) {
-      // A junction already pointing at this library copy is Lane's own
-      // install (the user clicked twice, or the renderer was stale): report
-      // it as installed instead of "occupied by someone else's folder".
-      if (occupied.isSymbolicLink() && (await pointsAt(link, source))) {
-        results.push({ target, linked: true, existed: true, ours: true });
+  return withLibraryLock(env, async () => {
+    const root = libraryRoot(env);
+    const source = path.resolve(skillDir(env, name));
+    // The junction's target is the library copy; if the name somehow resolved
+    // outside it, nothing downstream is safe to create.
+    if (!contained(root, source)) {
+      throw Object.assign(new Error("库中没有这个技能"), { status: 404 });
+    }
+    if (!(await isSkillFolder(source))) {
+      throw Object.assign(new Error("库中没有这个技能"), { status: 404 });
+    }
+    if (!AGENTS.includes(agent)) throw Object.assign(new Error("未知客户端"), { status: 400 });
+    const results = [];
+    for (const target of installTargets(agent, env)) {
+      const link = path.join(target, name);
+      if (!contained(target, link)) continue;
+      // lstat, not access: a dangling junction still owns the name, while
+      // access() follows the link and would call it absent — then symlink()
+      // failed with EEXIST on a link Lane itself had made.
+      let occupied = null;
+      try { occupied = await fs.lstat(link); } catch {}
+      if (occupied) {
+        // A junction already pointing at this library copy is Lane's own
+        // install (the user clicked twice, or the renderer was stale): report
+        // it as installed instead of "occupied by someone else's folder".
+        if (occupied.isSymbolicLink() && (await pointsAt(link, source))) {
+          results.push({ target, linked: true, existed: true, ours: true });
+          continue;
+        }
+        results.push({ target, linked: false, existed: true });
         continue;
       }
-      results.push({ target, linked: false, existed: true });
-      continue;
-    }
-    await ensureDir(target);
-    // ntfs junctions require an absolute target, which path.resolve gives.
-    // The lstat above cannot make the create race-free: a parallel install of
-    // the same skill saw the same empty slot, and the loser's symlink threw
-    // raw EEXIST even though the install had in fact succeeded. Re-checking
-    // under the error turns that into the same "ours" answer a second click
-    // gets on the lstat path.
-    try {
-      await fs.symlink(source, link, "junction");
-    } catch (error) {
-      if (error?.code !== "EEXIST") throw error;
-      if (await pointsAt(link, source)) {
-        results.push({ target, linked: true, existed: true, ours: true });
+      await ensureDir(target);
+      // ntfs junctions require an absolute target, which path.resolve gives.
+      // The lstat above cannot make the create race-free: a parallel install of
+      // the same skill saw the same empty slot, and the loser's symlink threw
+      // raw EEXIST even though the install had in fact succeeded. Re-checking
+      // under the error turns that into the same "ours" answer a second click
+      // gets on the lstat path.
+      try {
+        await fs.symlink(source, link, "junction");
+      } catch (error) {
+        if (error?.code !== "EEXIST") throw error;
+        if (await pointsAt(link, source)) {
+          results.push({ target, linked: true, existed: true, ours: true });
+          continue;
+        }
+        results.push({ target, linked: false, existed: true });
         continue;
       }
-      results.push({ target, linked: false, existed: true });
-      continue;
+      results.push({ target, linked: true });
     }
-    results.push({ target, linked: true });
-  }
-  // The renderer needs to know whether anything was actually installed:
-  // "已安装到 Claude" beside a pip that never lights up reads as a broken
-  // button when every target already holds a folder of the user's own.
-  return {
-    name,
-    agent,
-    results,
-    linked: results.some((r) => r.linked),
-    occupied: results.filter((r) => r.existed && !r.ours).map((r) => r.target)
-  };
+    // The renderer needs to know whether anything was actually installed:
+    // "已安装到 Claude" beside a pip that never lights up reads as a broken
+    // button when every target already holds a folder of the user's own.
+    return {
+      name,
+      agent,
+      results,
+      linked: results.some((r) => r.linked),
+      occupied: results.filter((r) => r.existed && !r.ours).map((r) => r.target)
+    };
+  });
 }
 
 /** Removes the installed links of one skill from one client. */
 export async function uninstallFrom(name, agent, env = process.env) {
   checkSkillName(name);
-  const source = path.join(libraryRoot(env), name);
-  let removed = 0;
-  for (const target of installTargets(agent, env)) {
-    const link = path.join(target, name);
-    if (!contained(target, link)) continue;
-    try {
-      const st = await fs.lstat(link);
-      // Only Lane's own junction goes: `~/.agents/skills` is a shared folder,
-      // and unlinking another tool's link would break that tool's install.
-      if (!st.isSymbolicLink() || !(await pointsAt(link, source))) continue;
-      await fs.unlink(link);
-      removed++;
-    } catch {}
-  }
-  return { name, agent, removed };
+  return withLibraryLock(env, async () => {
+    const source = path.join(libraryRoot(env), name);
+    let removed = 0;
+    for (const target of installTargets(agent, env)) {
+      const link = path.join(target, name);
+      if (!contained(target, link)) continue;
+      try {
+        const st = await fs.lstat(link);
+        // Only Lane's own junction goes: `~/.agents/skills` is a shared folder,
+        // and unlinking another tool's link would break that tool's install.
+        if (!st.isSymbolicLink() || !(await pointsAt(link, source))) continue;
+        await fs.unlink(link);
+        removed++;
+      } catch {}
+    }
+    return { name, agent, removed };
+  });
 }
 
 async function ensureDir(p) {

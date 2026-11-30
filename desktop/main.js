@@ -20,6 +20,7 @@ import { createLocalTools, WRITE_TOOL_DEFS, WRITE_TOOL_LABELS, executeWriteTool 
 import { DOC_FORMATS, toHtml, toDocx, toXlsx, readBlocks } from "../src/doc-export.js";
 import { toPptx } from "../src/ppt-export.js";
 import { POSTER_SIZES, normalizePosterSpec, posterFileName, posterHtml } from "../src/poster-export.js";
+import { safeFileStem } from "../src/file-name.js";
 import {
   CONTROL_TOKEN_HEADER,
   HANDSHAKE_PATH,
@@ -1322,10 +1323,11 @@ async function exportDocument({ format, markdown, title } = {}) {
   if (!spec) throw new Error(`未知的导出格式：${format}`);
   const body = String(markdown || "");
   if (!body.trim()) throw new Error("没有可导出的内容");
-  // The class must include the backslash: without it a model-supplied title
-  // like "..\..\evil" pre-fills a traversal-shaped save path. The poster
-  // sanitizer already carried it.
-  const safeTitle = String(title || "Lane 文档").replace(/[\\/:*?"<>|]/g, "-").slice(0, 60) || "Lane 文档";
+  // The model supplies this title; it must not steer the save path. The shared
+  // sanitizer replaces separators, strips control characters and the Windows
+  // device names (CON.docx is the console, not a file), and trims the trailing
+  // dots/spaces Windows would otherwise silently remove.
+  const safeTitle = safeFileStem(title, { fallback: "Lane 文档", max: 60 });
   const result = await dialog.showSaveDialog(window, {
     title: `导出为 ${spec.label}`,
     defaultPath: `${safeTitle}.${spec.ext}`,

@@ -2,6 +2,7 @@ import zlib from "node:zlib";
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import katex from "../vendor/katex/katex.mjs";
+import { stripXmlInvalid } from "./xml-text.js";
 
 /**
  * Document export for the chat panel: a Markdown answer becomes a Markdown
@@ -112,15 +113,10 @@ export function zip(entries) {
 
 // ---- Markdown → blocks ----------------------------------------------------
 
-// XML 1.0 forbids most C0 control characters outright: a bare NUL (or any of
-// \u0001-\u0008, \u000B, \u000C, \u000E-\u001F) makes Word report the whole
-// document corrupt. A chat answer can carry them (a pasted binary blob, a
-// mangled tool result), so they are dropped before escaping. Tab, newline and
-// carriage return stay — they are legal and meaningful in Word text.
-const XML_INVALID = /[\u0000-\u0008\u000B\u000C\u000E-\u001F￾￿]/g;
-
-const escapeXml = (value) => String(value ?? "")
-  .replace(XML_INVALID, "")
+// The XML-invalid characters are stripped by the shared helper (xml-text.js):
+// a bare NUL makes Word report the whole document corrupt, and the PowerPoint
+// writer needs the very same rule.
+const escapeXml = (value) => stripXmlInvalid(value)
   .replace(/&/g, "&amp;")
   .replace(/</g, "&lt;")
   .replace(/>/g, "&gt;")

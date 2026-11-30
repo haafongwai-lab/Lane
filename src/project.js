@@ -46,7 +46,12 @@ function projectFromHeaders(headers = {}) {
   if (!raw) return null;
   try {
     const meta = JSON.parse(raw);
-    const roots = Object.keys(meta?.workspaces || {});
+    const workspaces = meta?.workspaces;
+    // A string or an array is not the path -> state map this header is
+    // defined as. Object.keys() on one yields indices ("0"), which used to
+    // invent a project named "0" for the whole request.
+    if (!workspaces || typeof workspaces !== "object" || Array.isArray(workspaces)) return null;
+    const roots = Object.keys(workspaces);
     if (roots.length) return projectFromRoot(roots[0]);
   } catch {}
   return null;

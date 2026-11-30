@@ -104,3 +104,12 @@ test("a saved poster is named after its title, without path characters", () => {
   assert.equal(posterFileName({ title: 'a/b\\c:d*e?f"g<h>i|j' }), "a-b-c-d-e-f-g-h-i-j.png");
   assert.equal(posterFileName({ title: "" }), "Lane.png", "an empty title falls back to the default");
 });
+
+test("a saved poster name is also a legal Windows file name", () => {
+  // CON.png is the console device, not a file; the save dialog cannot create it.
+  assert.equal(posterFileName({ title: "CON" }), "_CON.png");
+  assert.equal(posterFileName({ title: "aux" }), "_aux.png");
+  assert.equal(posterFileName({ title: "a\u0000b" }), "ab.png", "control characters are stripped");
+  assert.equal(posterFileName({ title: "x. " }), "x.png", "trailing dots/spaces are trimmed");
+  assert.equal(posterFileName({ title: "..." }), "lane-cover.png", "an all-dots title falls back");
+});

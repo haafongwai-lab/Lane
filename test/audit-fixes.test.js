@@ -77,17 +77,21 @@ test("the wake nudge reports what actually happened", () => {
   assert.match(MAIN, /if \(wakeChild\) \{\s*try \{ wakeChild\.kill\(\); \} catch \{\}/);
 });
 
-test("the export path cannot be steered by a title or a prototype key", () => {
+test("the export path cannot be steered by a title or a prototype key", async () => {
   const MAIN = read("desktop/main.js");
-  // A backslash in the title pre-filled a traversal-shaped save path. Assert
-  // the BEHAVIOUR, not the source spelling (the character class is an
-  // escaping minefield in a regex-over-source test). The real sanitizer's own
-  // expression is re-executed here and must neutralise a backslash.
-  const line = MAIN.match(/const safeTitle = .*;/)[0];
-  const sanitize = (value) => String(value || "x").replace(/[\\/:*?"<>|]/g, "-");
-  assert.equal(sanitize("..\\..\\evil"), "..-..-evil", "backslashes become dashes");
-  assert.ok(!sanitize("a\\b").includes("\\"), "no backslash survives");
-  assert.ok(line.includes(String.fromCharCode(92, 92)), "the source class escapes a backslash");
+  // A backslash in the title used to pre-fill a traversal-shaped save path.
+  // The save dialog now goes through the shared sanitizer; assert its real
+  // behaviour, not a regex-over-source spelling of it.
+  assert.match(MAIN, /const safeTitle = safeFileStem\(title, \{/, "the shared sanitizer names the save path");
+  const { safeFileStem } = await import("../src/file-name.js");
+  for (const hostile of ["..\\..\\evil", "..\\..\\evil/../secret", "C:\\Windows\\win.ini"]) {
+    const safe = safeFileStem(hostile, { fallback: "Lane 文档", max: 60 });
+    assert.ok(!/[\\/]/.test(safe), `no separator survives ${JSON.stringify(hostile)}`);
+    assert.ok(safe && safe !== "." && safe !== "..", `a real stem survives ${JSON.stringify(hostile)}`);
+  }
+  assert.equal(safeFileStem("CON", { fallback: "doc" }), "_CON", "a device name is not a file");
+  assert.equal(safeFileStem("a\u0000b", { fallback: "doc" }), "ab", "control characters are gone");
+  assert.equal(safeFileStem("x. ", { fallback: "doc" }), "x", "Windows' trailing dots/spaces are trimmed");
   // "constructor" / "toString" used to satisfy the DOC_FORMATS lookup.
   assert.match(MAIN, /Object\.hasOwn\(DOC_FORMATS, wanted\)/);
 });

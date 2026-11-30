@@ -65,3 +65,12 @@ test("a huge conversation is only searched at its head", () => {
   };
   assert.equal(projectOf(body, {}), null);
 });
+
+test("a malformed workspaces value cannot invent a project", () => {
+  // Object.keys("C:\\repo") is ["0", …]: the whole request used to be filed
+  // under a project named "0".
+  for (const value of ["C:\\repo\\lane", ["C:\\a", "C:\\b"], 42, true, null]) {
+    const headers = { "x-codex-turn-metadata": JSON.stringify({ workspaces: value }) };
+    assert.equal(projectOf({ input: "hi" }, headers), null, `workspaces=${JSON.stringify(value)}`);
+  }
+});

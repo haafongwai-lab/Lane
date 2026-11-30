@@ -672,21 +672,57 @@ export function createControlCenter({
       const site = ["workbuddy-ai", "trae-cn", "trae-global", "qoder", "qoder-cn", "codearts", "codearts-intl"].includes(options.site)
         ? options.site
         : "workbuddy";
-      // One sign-in per build. A pending domestic sign-in used to swallow an
-      // overseas request and hand back its own URL, so choosing WorkBuddy AI
-      // opened the domestic page and no overseas account was ever written.
+      // One sign-in per site, and the slot is taken before the first await:
+      // the old check-then-set let two clicks start two browser flows, and the
+      // first flow's finally then cleared the slot while the second was still
+      // pending. A second caller waits for the flow already in progress and
+      // gets the same URL instead of starting another.
       const pending = signInPending.get(site);
-      if (pending) return { pending: true, url: pending.url, site };
-      const instance = await getProvider();
-      const result = await instance.authorize(site);
-      signInPending.set(site, result);
-      signInError = "";
+      if (pending) {
+        const result = await pending.promise.catch(() => null);
+        if (!result) throw new Error(signInError || "sign-in failed");
+        return { pending: true, url: result.url || "", site, instructions: result.instructions || "" };
+      }
+      let resolveEntry;
+      const entry = { result: null };
+      entry.promise = new Promise((resolve) => { resolveEntry = resolve; });
+      const settle = (value) => {
+        entry.result = value;
+        resolveEntry(value);
+      };
+      signInPending.set(site, entry);
       // WorkBuddy's plugin polls for at most five minutes and Qoder's for
       // fifteen; the slot is held a little past the longest of them. A user
       // who never finishes the browser round trip would otherwise leave this
-      // site's sign-in slot occupied until Lane restarts.
-      const pendingTimeout = setTimeout(() => signInPending.delete(site), 16 * 60 * 1000);
+      // site's sign-in slot occupied until Lane restarts. The timer deletes
+      // only its own entry: an older flow must not clear a newer one.
+      const pendingTimeout = setTimeout(() => {
+        if (signInPending.get(site) === entry) signInPending.delete(site);
+      }, 16 * 60 * 1000);
       pendingTimeout.unref?.();
+      let instance;
+      let result;
+      try {
+        instance = await getProvider();
+        result = await instance.authorize(site);
+      } catch (error) {
+        settle(null);
+        clearTimeout(pendingTimeout);
+        if (signInPending.get(site) === entry) signInPending.delete(site);
+        signInError = error?.message || "sign-in failed";
+        throw error;
+      }
+      // A provider that answers without a callback cannot complete the flow;
+      // release the slot instead of holding it for the 16-minute timer.
+      if (!result || typeof result.callback !== "function") {
+        settle(null);
+        clearTimeout(pendingTimeout);
+        if (signInPending.get(site) === entry) signInPending.delete(site);
+        signInError = "sign-in returned no callback";
+        throw new Error("登录没有返回可用的回调");
+      }
+      settle(result);
+      signInError = "";
       // No event is sent for the start: the window that asked for the sign-in
       // already opens the URL from this call's return value, and an event
       // here would read as "signed in" before the browser is even open.
@@ -719,9 +755,9 @@ export function createControlCenter({
         })
         .finally(() => {
           clearTimeout(pendingTimeout);
-          signInPending.delete(site);
+          if (signInPending.get(site) === entry) signInPending.delete(site);
         });
-      return { pending: true, url: result.url, site, instructions: result.instructions || "" };
+      return { pending: true, url: result.url || "", site, instructions: result.instructions || "" };
     },
 
     async activate(id) {
