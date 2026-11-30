@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { dataDir } from "./config.js";
-import { writeJSON } from "./agents/store.js";
+import { archiveCorrupt, writeJSON } from "./agents/store.js";
 import { crossProcessLock } from "./accounts.js";
 
 /**
@@ -90,13 +90,23 @@ export function normalizePrefs(raw = {}) {
   };
 }
 
-export async function readConsolePrefs(env = process.env) {
+async function readConsolePrefsState(env) {
   try {
-    return normalizePrefs(JSON.parse(await fs.readFile(file(env), "utf8")));
+    const parsed = JSON.parse(await fs.readFile(file(env), "utf8"));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      // Valid JSON of the wrong shape is still a damaged preference file, and
+      // the next write would replace it. Let the caller keep a copy.
+      return { prefs: normalizePrefs({}), corrupt: true };
+    }
+    return { prefs: normalizePrefs(parsed), corrupt: false };
   } catch (error) {
     if (error?.code !== "ENOENT" && !(error instanceof SyntaxError)) throw error;
-    return { ...DEFAULTS };
+    return { prefs: { ...DEFAULTS }, corrupt: error instanceof SyntaxError };
   }
+}
+
+export async function readConsolePrefs(env = process.env) {
+  return (await readConsolePrefsState(env)).prefs;
 }
 
 // IPC patches arrive independently (one per switch the user flips). Each write
@@ -116,7 +126,10 @@ function serial(env, work) {
 
 export async function writeConsolePrefs(patch, env = process.env) {
   return serial(env, async () => {
-    const current = await readConsolePrefs(env);
+    const { prefs: current, corrupt } = await readConsolePrefsState(env);
+    // Keep the broken bytes beside the clean document this write is about to
+    // produce, as the chat store and accounts store already do.
+    if (corrupt) await archiveCorrupt(file(env));
     const next = normalizePrefs({ ...current, ...(patch && typeof patch === "object" ? patch : {}) });
     const target = file(env);
     await fs.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });

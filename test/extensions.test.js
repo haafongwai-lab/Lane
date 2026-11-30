@@ -49,6 +49,34 @@ test("normalizeServer rejects bad names and http without a url", () => {
   assert.deepEqual(ok.server.args, ["-y", "w"]);
 });
 
+test("a prototype-key server name is refused, not written into a JSON map", async (t) => {
+  const { env } = tempEnv(t);
+  for (const name of ["__proto__", "prototype", "constructor"]) {
+    assert.ok(normalizeServer({ name, transport: "stdio", command: "x" }).error, `${name} is not a server name`);
+    await assert.rejects(
+      () => deploy([{ name, transport: "stdio", command: "x", agents: ["claude-desktop", "zcode"] }], env),
+      /服务名不合法/
+    );
+  }
+  assert.equal(Object.prototype.command, undefined, "no global prototype gained a server");
+  assert.ok(!fs.existsSync(claudePaths(env).sets[0].modeConfig), "no Claude config was written");
+  assert.ok(!fs.existsSync(path.join(env.ZCODE_HOME, "cli", "config.json")), "no ZCode config was written");
+});
+
+test("env and header keys that resemble prototype keys survive as data", () => {
+  const raw = JSON.parse('{"name":"x","transport":"stdio","command":"c","env":{"__proto__":"v"}}');
+  const { server } = normalizeServer(raw);
+  assert.equal(server.env.__proto__, "v");
+  assert.equal(Object.getPrototypeOf(server.env), null, "the map has no inherited prototype to pollute");
+  assert.equal(Object.keys(server.env).length, 1);
+});
+
+test("deploy and registry mutations share one cross-process lock", () => {
+  const source = fs.readFileSync(path.join(process.cwd(), "src", "mcp-deploy.js"), "utf8");
+  assert.match(source, /crossProcessLock\(path\.join\(dataDir\(env\), "mcp\.json"\)/);
+  assert.match(source, /message: "MCP 配置被另一个 Lane 占用/);
+});
+
 test("deploy re-checks the name at the sink, before any client file is touched", async (t) => {
   const { env } = tempEnv(t);
   // This shape would close the TOML table and open an attacker-named one if
@@ -99,6 +127,50 @@ test("deploy writes stdio entries into every client in its own shape", async (t)
   // The wiring records what was written per client.
   const state = await readState(env);
   assert.deepEqual(state.mcp.codex, ["weather"]);
+});
+
+test("a commented Codex MCP table is replaced, not duplicated", async (t) => {
+  const { env } = tempEnv(t);
+  const file = path.join(env.CODEX_HOME, "config.toml");
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, [
+    '[mcp_servers."weather"] # the old entry',
+    'command = "old"',
+    "",
+    '[mcp_servers."other"]',
+    'command = "other"',
+    ""
+  ].join("\n"));
+  await writeState({ mcp: { codex: ["weather"] } }, env);
+
+  await deploy([{ name: "weather", transport: "stdio", command: "new", agents: ["codex"] }], env);
+  const toml = fs.readFileSync(file, "utf8");
+  assert.equal((toml.match(/\[mcp_servers\."weather"\]/g) || []).length, 1);
+  assert.doesNotMatch(toml, /command = "old"/);
+  assert.match(toml, /\[mcp_servers\."other"\]\ncommand = "other"/, "the user's table survives");
+});
+
+test("a header-shaped line in a Codex multiline string is not stripped", async (t) => {
+  const { env } = tempEnv(t);
+  const file = path.join(env.CODEX_HOME, "config.toml");
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, [
+    'notes = """',
+    '[mcp_servers."weather"]',
+    '"""',
+    '[mcp_servers."weather"]',
+    'command = "old"',
+    ""
+  ].join("\n"));
+  await writeState({ mcp: { codex: ["weather"] } }, env);
+
+  await deploy([{ name: "weather", transport: "stdio", command: "new", agents: ["codex"] }], env);
+  const toml = fs.readFileSync(file, "utf8");
+  assert.match(toml, /notes = """\n\[mcp_servers\."weather"\]\n"""/, "the prose is untouched");
+  assert.equal((toml.match(/^\[mcp_servers\."weather"\]/gm) || []).length, 2,
+    "the prose line plus the one real table");
+  assert.match(toml, /command = "new"/);
+  assert.doesNotMatch(toml, /command = "old"/);
 });
 
 test("an http server reaches ZCode and is reported unsupported for the others", async (t) => {

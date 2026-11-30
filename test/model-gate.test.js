@@ -83,3 +83,14 @@ test("a corrupt models.json keeps the last good selection and reports the damage
   assert.deepEqual([...(await allowedModels(env))], ["a"], "the last good selection survives");
   assert.deepEqual((await restrictModels([{ id: "a" }, { id: "b" }], env)).map((m) => m.id), ["a"]);
 });
+
+test("the first write over a corrupt models.json keeps the broken copy", async (t) => {
+  const env = await tempEnv(t);
+  await setModelEnabled("a", true, env);
+  const file = path.join(env.LANE_DATA_DIR, "models.json");
+  await fs.writeFile(file, "{ broken", "utf8");
+  await setModelEnabled("b", true, env);
+  assert.equal(await fs.readFile(`${file}.corrupt`, "utf8"), "{ broken");
+  assert.equal(await modelGateCorrupt(env), false, "the rewritten file is valid");
+  assert.deepEqual([...(await allowedModels(env))], ["a", "b"]);
+});

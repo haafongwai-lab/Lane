@@ -152,13 +152,50 @@ function indentOf(line) {
 }
 
 /**
+ * Which lines belong to a YAML block scalar's body, keyed by line index.
+ *
+ * `notes: |` (or `>`) introduces free text whose body is indented under the
+ * key and may contain anything — including lines that look exactly like the
+ * patch entries this module edits (`- id: llm-pi-ai`, `providers:`, …). The
+ * line-oriented locators below cannot tell that text from structure, so a
+ * connect used to insert config *inside* the user's prose and break the file.
+ * The block's own span is skipped by every locator.
+ *
+ * A block header is `key: |`, `key: >` or either with an explicit indentation
+ * digit and/or a comment. The body runs until a non-blank line indented no
+ * more than the header (a blank line inside the block does not end it).
+ */
+function blockScalarLines(lines) {
+  const skip = new Set();
+  const header = /^(\s*)(?:[^\s:#][^:]*|"[^"]*"|'[^']*'):[ \t]*[|>][+-]?[0-9]?[ \t]*(?:#.*)?$/;
+  for (let i = 0; i < lines.length; i += 1) {
+    const match = header.exec(lines[i]);
+    if (!match) continue;
+    const headerIndent = match[1].length;
+    let end = i + 1;
+    while (end < lines.length) {
+      const line = lines[end];
+      if (!line.trim()) { end += 1; continue; }
+      if (indentOf(line) <= headerIndent) break;
+      end += 1;
+    }
+    for (let at = i; at < end; at += 1) skip.add(at);
+    i = end - 1;
+  }
+  return skip;
+}
+
+/**
  * Finds a top-level entry of the patch array by its `id:` line, and the span
  * of its `config:` block. Both are measured from the file rather than
  * assumed: entries are `- id:` at column zero in this format, but the file a
  * user hands us may indent them under an anchor.
  */
 function locateEntry(lines, id) {
+  // Lines inside a block scalar are the user's prose, not patch structure.
+  const skip = blockScalarLines(lines);
   for (let i = 0; i < lines.length; i += 1) {
+    if (skip.has(i)) continue;
     const line = lines[i];
     if (!new RegExp(`^\\s*-\\s+id:\\s*["']?${id}["']?(\\s+#.*)?\\s*$`).test(line)) continue;
     const dashIndent = indentOf(line);
@@ -203,7 +240,9 @@ function locateEntry(lines, id) {
 /** The span of `providers:` inside an entry's config, and of one entry in it. */
 function locateProviders(lines, range) {
   if (!range || range.configStart < 0) return null;
+  const skip = blockScalarLines(lines);
   for (let i = range.configStart + 1; i < range.end; i += 1) {
+    if (skip.has(i)) continue;
     // Three spellings name the same key: the inline empty dict a disconnect
     // writes, and the bare key a user or an older file may leave with nothing
     // (or only comments) under it. All must be found — appending a second
@@ -636,8 +675,23 @@ async function putKey(home, key, state) {
   const envFile = path.join(home, ".env");
   const envText = await readText(envFile);
   const envLine = `${KEY_REF}=${key}`;
-  const envRe = new RegExp(`^${KEY_REF}=.*$`, "m");
-  const nextEnv = envRe.test(envText)
+  const envRe = new RegExp(`^${KEY_REF}=(.*)$`, "m");
+  const envHit = envRe.exec(envText);
+  // The `.env` branch used to replace the user's value without keeping it, so
+  // a disconnect deleted the line and the key was gone. Stash it the same way
+  // the credentials branch does: separately, and only when it was not already
+  // Lane's own value.
+  state.dsh = state.dsh || {};
+  if (envHit) {
+    const was = envHit[1].trim();
+    if (was && was !== key && !/^[0-9a-f]{64}$/i.test(was) && !state.dsh.previousEnvKey) {
+      state.dsh = { ...state.dsh, previousEnvKey: was };
+    }
+  } else if (envText.trim() && !state.dsh.envKeyAbsent) {
+    // There was no line at all: disconnect must remove it rather than guess.
+    state.dsh = { ...state.dsh, envKeyAbsent: true };
+  }
+  const nextEnv = envHit
     ? envText.replace(envRe, envLine)
     : `${envText.replace(/\s*$/, "")}\n${envLine}\n`;
   if (nextEnv.trim() !== envText.trim()) await writeTextAtomic(envFile, nextEnv);
@@ -671,7 +725,24 @@ async function putKey(home, key, state) {
 async function dropKey(home, state) {
   const envFile = path.join(home, ".env");
   const envText = await readText(envFile);
-  const keptEnv = envText.split(/\r?\n/).filter((line) => !new RegExp(`^${KEY_REF}=`).test(line)).join("\n");
+  const envRe = new RegExp(`^${KEY_REF}=(.*)$`, "m");
+  const envHit = envRe.exec(envText);
+  const restoreEnv = state.dsh?.previousEnvKey;
+  const written = String(state.dsh?.key || "");
+  let keptEnv = envText;
+  if (envHit) {
+    // Only Lane's own line is touched. The line counts as Lane's when it still
+    // holds the key this connect wrote (or an equivalent 64-hex key from an
+    // earlier session); anything else is an edit the user made afterwards and
+    // is left exactly as they left it.
+    const current = envHit[1].trim();
+    const untouched = current === written || !current || /^[0-9a-f]{64}$/i.test(current);
+    if (restoreEnv && untouched) {
+      keptEnv = envText.replace(envRe, `${KEY_REF}=${restoreEnv}`);
+    } else if (!restoreEnv && untouched) {
+      keptEnv = envText.split(/\r?\n/).filter((line) => !new RegExp(`^${KEY_REF}=`).test(line)).join("\n");
+    }
+  }
   if (keptEnv.trim() !== envText.trim()) await writeTextAtomic(envFile, keptEnv);
 
   const creds = path.join(home, ".credentials.yaml");
@@ -771,8 +842,12 @@ export async function connectDsh({ env = process.env, gateway = gatewayBase(), p
     hadFiles,
     previousDefaultModels,
     // Only the first connect keeps a user key; a reconnect that replaced a
-    // refused key keeps the stash from the earlier connect.
-    previousKey: state.dsh?.previousKey
+    // refused key keeps the stash from the earlier connect. The `.env` value
+    // needs its own stash: it is a different store from the YAML one, and
+    // dropping it used to delete a key the user had set themselves.
+    previousKey: state.dsh?.previousKey,
+    ...(state.dsh?.previousEnvKey ? { previousEnvKey: state.dsh.previousEnvKey } : {}),
+    ...(state.dsh?.envKeyAbsent ? { envKeyAbsent: true } : {})
   };
   await writeState(state, env);
 

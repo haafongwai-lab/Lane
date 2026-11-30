@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import fsSync from "node:fs";
 import path from "node:path";
-import { readState, writeState } from "./store.js";
+import { readState, writeState, writeTextAtomic } from "./store.js";
 import { gatewayBase } from "../config.js";
 import { ensureAgentKey } from "../agent-keys.js";
 import { userProfile } from "../winenv.js";
@@ -120,6 +120,29 @@ async function readDocument(file) {
 
 function rooted(value) {
   return typeof value === "string" && value !== "" && path.isAbsolute(value);
+}
+
+/**
+ * Put both provider files back the way they were before a failed connect.
+ *
+ * The in-memory copies carry the text read at the start, including the user's
+ * other providers. They are not written to wiring.json (that would be a second
+ * plaintext copy of every API key); they only live through this call. A file
+ * that did not exist is removed rather than left as a Lane shell. Returns
+ * false when at least one restore failed, which is the signal to keep the
+ * pending wiring record so a later disconnect can finish the cleanup.
+ */
+async function restoreZcodeFiles(paths, primary, legacy) {
+  let restored = true;
+  for (const [file, original] of [[paths.config, primary], [paths.legacy, legacy]]) {
+    try {
+      if (original.existed) await writeTextAtomic(file, original.text);
+      else await fs.rm(file, { force: true });
+    } catch {
+      restored = false;
+    }
+  }
+  return restored;
 }
 
 /**
@@ -400,6 +423,7 @@ export async function connectZcode({
 } = {}) {
   const paths = zcodePaths(env);
   const state = await readState(env);
+  const prior = state.zcode || null;
   const saved = state.zcode || {};
 
   const primary = await readDocument(paths.config);
@@ -498,8 +522,6 @@ export async function connectZcode({
     config.providerOrder = [PROVIDER_ID, ...config.providerOrder];
   }
 
-  await writeJsonAtomic(paths.config, document, primary.text);
-
   // -- config.json (ZCode before 3.14) ---------------------------------------
   // This file carries the user's own providers and their MCP servers, so it is
   // edited in place: only provider.lane is written.
@@ -512,10 +534,15 @@ export async function connectZcode({
     keptByModel,
     previous: previousLegacy
   });
-  await writeJsonAtomic(paths.legacy, legacy, legacyRead.text);
 
-  state.zcode = {
-    connected: true,
+  // Two-phase connect. The record goes down before either client file: a
+  // state write that fails after the files landed used to leave ZCode wired
+  // to Lane with no snapshot for disconnect, so 断开 could only say "nothing
+  // to do". The pending record carries the same before/existed fields the
+  // committed one does; the files are written below and only then promoted.
+  const pending = {
+    connected: false,
+    pendingConnect: true,
     gateway: address.base,
     configPath: paths.config,
     legacyPath: paths.legacy,
@@ -530,7 +557,44 @@ export async function connectZcode({
     // from the live file rather than restoring bytes, because ZCode rewrites
     // the file while running.
   };
+  state.zcode = { ...pending };
   await writeState(state, env);
+
+  const settleFailedConnect = async (error) => {
+    // A half-written pair is worse than no connect. Put both files back from
+    // the copies read above; if that cannot be done, leave the pending record
+    // in place so a disconnect can still remove Lane's rule from the live
+    // files. When the rollback worked, the previous record — a reconnect that
+    // failed must not erase a connection that is still in the files — is the
+    // truthful state again.
+    const restored = await restoreZcodeFiles(paths, primary, legacyRead);
+    if (restored) {
+      if (prior) state.zcode = prior;
+      else delete state.zcode;
+    } else {
+      state.zcode = { ...pending };
+    }
+    await writeState(state, env).catch(() => {});
+    throw error;
+  };
+
+  try {
+    await writeJsonAtomic(paths.config, document, primary.text);
+    await writeJsonAtomic(paths.legacy, legacy, legacyRead.text);
+  } catch (error) {
+    return settleFailedConnect(error);
+  }
+
+  // The client files are the commit point. The final state write promotes the
+  // pending record; if it fails, roll the files back and restore the previous
+  // record rather than claiming a connection Lane cannot account for.
+  try {
+    state.zcode = { ...pending, connected: true };
+    delete state.zcode.pendingConnect;
+    await writeState(state, env);
+  } catch (error) {
+    return settleFailedConnect(error);
+  }
 
   return {
     agent: "zcode",

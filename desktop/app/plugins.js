@@ -75,9 +75,14 @@ function previewPublished(preview) {
 function renderPluginDiff(diff) {
   const lines = [];
   const hosts = diff.hosts || { added: [], removed: [] };
+  const urls = diff.urls || { added: [], removed: [] };
   const paths = diff.paths || { added: [], removed: [] };
   if (hosts.added.length) lines.push(`<span class="bad">新增域名：${hosts.added.map(esc).join("、")}</span>`);
   if (hosts.removed.length) lines.push(`<span class="ok">移除域名：${hosts.removed.map(esc).join("、")}</span>`);
+  // A full URL whose host stayed put but whose path moved is invisible in the
+  // paths list above; this is the line that shows it.
+  if (urls.added.length) lines.push(`<span class="bad">新增地址：${urls.added.map(esc).join("、")}</span>`);
+  if (urls.removed.length) lines.push(`<span class="ok">移除地址：${urls.removed.map(esc).join("、")}</span>`);
   if (paths.added.length) lines.push(`<span class="bad">新增路径：${paths.added.map(esc).join("、")}</span>`);
   if (paths.removed.length) lines.push(`<span class="ok">移除路径：${paths.removed.map(esc).join("、")}</span>`);
 
@@ -190,6 +195,7 @@ $("#plugin-list").addEventListener("click", async (event) => {
     const preview = pluginState.previews.get(key);
     const d = preview?.diff || {};
     const newEndpoints = (d.hosts?.added?.length || 0) + (d.paths?.added?.length || 0);
+    const newUrls = d.urls?.added?.length || 0;
     const newExports = d.exports?.added?.length || 0;
     const pinsMoved = d.versions?.length || 0;
     // Say what is worth trusting in plain terms: new endpoints are reach, a
@@ -197,6 +203,7 @@ $("#plugin-list").addEventListener("click", async (event) => {
     // upstream client the plugin now imitates.
     const notable = [
       newEndpoints ? `${newEndpoints} 个新域名/路径` : "",
+      newUrls ? `${newUrls} 个新地址` : "",
       newExports ? `${newExports} 个新接入端` : "",
       pinsMoved ? `${pinsMoved} 项协议版本变化` : ""
     ].filter(Boolean);

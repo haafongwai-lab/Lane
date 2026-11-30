@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   exportsInSource,
+  urlsInSource,
   versionConstantsInSource,
   sizeOfSource,
   diffSets
@@ -49,6 +50,20 @@ test("the size delta makes an otherwise-silent upgrade visible", () => {
   const to = sizeOfSource(AFTER);
   assert.ok(from.lines > 0 && to.lines > from.lines, "the added export is one more line");
   assert.ok(to.bytes > from.bytes);
+});
+
+test("a moved path inside an absolute URL is visible in the diff", () => {
+  const before = 'const url = "https://api.trae.cn/v1/chat/completions";';
+  const after = 'const url = "https://api.trae.cn/v1/chat/messages";';
+  assert.deepEqual([...urlsInSource(before)], ["https://api.trae.cn/v1/chat/completions"]);
+  const d = diffSets(urlsInSource(before), urlsInSource(after));
+  assert.deepEqual(d.added, ["https://api.trae.cn/v1/chat/messages"]);
+  assert.deepEqual(d.removed, ["https://api.trae.cn/v1/chat/completions"]);
+});
+
+test("URL extraction ignores documentation and registry links", () => {
+  const urls = urlsInSource("https://github.com/x/y https://registry.npmjs.org/pkg https://www.workbuddy.cn/profile/keys https://api.trae.cn/v1/models");
+  assert.deepEqual([...urls], ["https://api.trae.cn/v1/models"]);
 });
 
 test("a numeric-only or unquoted pin is not mistaken for a version", () => {

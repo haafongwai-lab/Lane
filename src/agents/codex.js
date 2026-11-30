@@ -237,23 +237,36 @@ export async function connectCodex({ env = process.env, gateway = gatewayBase(),
     ? setTable(next, `model_providers.${PROVIDER}`, block)
     : `${next.replace(/\s*$/, "\n\n")}${block}`;
 
-  // The catalogue lands before the config that names it: config.toml is the
-  // commit step, and a failure above it leaves the machine untouched.
-  if (models) {
-    const body = catalogText(models);
-    await writeTextAtomic(catalogPathOf(configPath), body);
-    state[PROVIDER] = {
-      ...saved,
-      connected: true,
-      gateway,
-      configPath,
-      catalogHash: hash(body),
-      token
-    };
-  } else {
-    state[PROVIDER] = { ...saved, connected: true, gateway, configPath, token };
+  // The provider table and the catalogue are written before the state commit,
+  // so a state write that fails leaves a client whose config already points at
+  // Lane — and disconnect, finding no record, reported "nothing to do". The
+  // intent is recorded first instead: a record marked `connected: false`
+  // carries the snapshot a rollback needs, and the commit below promotes it.
+  state[PROVIDER] = {
+    ...saved,
+    connected: false,
+    gateway,
+    configPath,
+    token,
+    ...(models ? { catalogHash: hash(catalogText(models)) } : {}),
+    pendingConnect: true
+  };
+  await writeState(state, env);
+
+  try {
+    if (models) await writeTextAtomic(catalogPathOf(configPath), catalogText(models));
+    await writeTextAtomic(configPath, next);
+  } catch (error) {
+    // The config was not committed (or only the catalogue was): undo the
+    // catalogue if it landed, so the machine is back where it started.
+    if (models) await fs.rm(catalogPathOf(configPath), { force: true }).catch(() => {});
+    delete state[PROVIDER];
+    await writeState(state, env).catch(() => {});
+    throw error;
   }
-  await writeTextAtomic(configPath, next);
+
+  delete state[PROVIDER].pendingConnect;
+  state[PROVIDER].connected = true;
   await writeState(state, env);
   return { agent: "codex", connected: true, gateway, restartRequired: true };
 }

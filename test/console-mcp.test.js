@@ -52,6 +52,17 @@ test("prefs round-trip through console.json", async (t) => {
   assert.equal(readBack.maxDurationMs, DEFAULTS.maxDurationMs, "untouched keys keep their default");
 });
 
+test("a broken console.json is kept before the next patch replaces it", async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "lane-console-corrupt-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const env = { ...process.env, LANE_DATA_DIR: dir };
+  const file = path.join(dir, "console.json");
+  await fs.writeFile(file, "{ broken");
+  await writeConsolePrefs({ maxRounds: 4 }, env);
+  assert.equal(await fs.readFile(`${file}.corrupt`, "utf8"), "{ broken");
+  assert.equal((await readConsolePrefs(env)).maxRounds, 4);
+});
+
 test("simultaneous console pref patches keep every key", async (t) => {
   // The settings page fires one IPC call per switch; two patches that read
   // console.json before either wrote it used to drop one of the two keys.

@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { localAppData, userProfile, forgetResolvedFolders } from "../src/winenv.js";
@@ -48,6 +49,24 @@ test("claudePaths and codexConfigPath stay inside the given home", () => {
   assert.equal(
     codexConfigPath({ USERPROFILE: home }),
     path.join(path.resolve(home), ".codex", "config.toml")
+  );
+});
+
+test("a junctioned MSIX package folder is still discovered", async (t) => {
+  if (process.platform !== "win32") return t.skip("NTFS junction test");
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "lane-claude-junction-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const local = path.join(root, "local");
+  const packageTarget = path.join(root, "package");
+  await fs.mkdir(path.join(packageTarget, "LocalCache", "Local"), { recursive: true });
+  await fs.mkdir(path.join(local, "Packages"), { recursive: true });
+  const linked = path.join(local, "Packages", "Claude_2p9abc");
+  await fs.symlink(packageTarget, linked, "junction");
+
+  const sets = claudePaths({ LANE_CLAUDE_LOCALAPPDATA: local }).sets;
+  assert.ok(
+    sets.some((set) => set.local.startsWith(`${linked}${path.sep}`)),
+    "the junction target is a Claude installation"
   );
 });
 

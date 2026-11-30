@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { dataDir } from "./config.js";
-import { writeTextAtomic } from "./agents/store.js";
+import { archiveCorrupt, writeTextAtomic } from "./agents/store.js";
 import { crossProcessLock } from "./accounts.js";
 
 /**
@@ -149,8 +149,13 @@ export async function setModelEnabled(id, enabled, env = process.env, provider =
   const key = keyOf(name, provider);
   // Two quick switches are two read-modify-write operations; without the
   // shared queue the later write drops the earlier choice.
-  return crossProcessLock(path.join(dataDir(env), FILE), async () => {
-    const { ids: allowed } = await readModels(env);
+  const filePath = path.join(dataDir(env), FILE);
+  return crossProcessLock(filePath, async () => {
+    const { ids: allowed, corrupt } = await readModels(env);
+    // A corrupt file reads as the last good selection so the page still works.
+    // The first write after that is the point it would be replaced; keep the
+    // broken bytes beside it before they go.
+    if (corrupt) await archiveCorrupt(filePath);
     if (enabled) {
       allowed.add(key);
     } else {
@@ -169,10 +174,10 @@ export async function setModelEnabled(id, enabled, env = process.env, provider =
       }
     }
     await writeTextAtomic(
-      path.join(dataDir(env), FILE),
+      filePath,
       `${JSON.stringify({ version: 2, ids: normaliseIds([...allowed]) }, null, 2)}\n`
     );
-    lastGood.set(path.join(dataDir(env), FILE), new Set(normaliseIds([...allowed])));
+    lastGood.set(filePath, new Set(normaliseIds([...allowed])));
     return true;
   });
 }

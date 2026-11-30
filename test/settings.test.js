@@ -158,6 +158,32 @@ test("individual rules, allowlist and custom terms persist", async () => {
   }
 });
 
+test("a damaged settings file is kept before the next write replaces it", async () => {
+  const env = await envFor();
+  try {
+    const file = path.join(env.LANE_DATA_DIR, "settings.json");
+    const broken = "{ not json";
+    await fs.writeFile(file, broken);
+    await writeSetting({ hideDsh: false }, env);
+    assert.equal(await fs.readFile(`${file}.corrupt`, "utf8"), broken, "the bytes survive");
+    assert.equal((await readSettings(env)).hideDsh, false);
+  } finally {
+    await fs.rm(env.LANE_DATA_DIR, { recursive: true, force: true });
+  }
+});
+
+test("a settings file of the wrong JSON shape is kept too", async () => {
+  const env = await envFor();
+  try {
+    const file = path.join(env.LANE_DATA_DIR, "settings.json");
+    await fs.writeFile(file, "null");
+    await writeSetting({ hideDsh: false }, env);
+    assert.equal(await fs.readFile(`${file}.corrupt`, "utf8"), "null");
+  } finally {
+    await fs.rm(env.LANE_DATA_DIR, { recursive: true, force: true });
+  }
+});
+
 test("a null settings file falls back to defaults instead of crashing", async () => {
   const env = await envFor();
   try {

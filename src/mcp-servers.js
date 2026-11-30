@@ -30,9 +30,37 @@ export const AGENTS = ["claude-desktop", "codex", "zcode"];
 // another. deploy() re-checks against this at the sink, not just normalize.
 export const SERVER_NAME_PATTERN = /^[\w][\w.-]*$/;
 
+// These pass SERVER_NAME_PATTERN but are not ordinary keys when the name is
+// used as a property of a JSON object: assigning `bag["__proto__"] = entry`
+// changes the bag's prototype instead of adding a server, so the entry is
+// silently lost (and the object every later lookup walks is attacker-shaped).
+// Codex's TOML table would accept them; Claude and ZCode's JSON maps would not.
+const RESERVED_SERVER_NAMES = new Set(["__proto__", "prototype", "constructor"]);
+
+/** Whether a name is safe both as a TOML table segment and a JSON key. */
+export function isSafeServerName(name) {
+  const value = String(name || "");
+  return SERVER_NAME_PATTERN.test(value) && !RESERVED_SERVER_NAMES.has(value);
+}
+
+// A map whose keys are data, never the object's prototype. `Object.create(null)`
+// cannot be reached through `__proto__` even if a caller bypasses the name gate.
+function dataMap() {
+  return Object.create(null);
+}
+
+function setOwn(target, key, value) {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    configurable: true,
+    writable: true
+  });
+}
+
 export function normalizeServer(raw = {}, { egressMode = "monitor" } = {}) {
   const name = String(raw.name || "").trim();
-  if (!name || !SERVER_NAME_PATTERN.test(name)) return { error: "名称需为字母、数字、点、连字符或下划线" };
+  if (!name || !isSafeServerName(name)) return { error: "名称需为字母、数字、点、连字符或下划线，且不能是 __proto__、prototype 或 constructor" };
   const transport = raw.transport === "http" ? "http" : "stdio";
   const out = { name, transport, agents: [], off: Boolean(raw.off) };
 
@@ -42,9 +70,9 @@ export function normalizeServer(raw = {}, { egressMode = "monitor" } = {}) {
     out.command = command;
     if (Array.isArray(raw.args)) out.args = raw.args.map(String).filter(Boolean);
     if (raw.env && typeof raw.env === "object" && !Array.isArray(raw.env)) {
-      const env = {};
+      const env = dataMap();
       for (const [k, v] of Object.entries(raw.env)) {
-        if (String(k).trim() && v != null) env[String(k).trim()] = String(v);
+        if (String(k).trim() && v != null) setOwn(env, String(k).trim(), String(v));
       }
       if (Object.keys(env).length) out.env = env;
     }
@@ -74,9 +102,9 @@ export function normalizeServer(raw = {}, { egressMode = "monitor" } = {}) {
     }
     out.url = url;
     if (raw.headers && typeof raw.headers === "object" && !Array.isArray(raw.headers)) {
-      const headers = {};
+      const headers = dataMap();
       for (const [k, v] of Object.entries(raw.headers)) {
-        if (String(k).trim() && v != null) headers[String(k).trim()] = String(v);
+        if (String(k).trim() && v != null) setOwn(headers, String(k).trim(), String(v));
       }
       if (Object.keys(headers).length) out.headers = headers;
     }

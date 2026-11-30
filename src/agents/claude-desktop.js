@@ -55,6 +55,29 @@ function profile(gateway, agentKey) {
   };
 }
 
+/**
+ * The fields a connect overwrites in its own profile file.
+ *
+ * Saved before the write so a disconnect can put them back — but only while
+ * the field still holds what Lane wrote. A value the user edited in between
+ * is theirs and is left alone.
+ */
+const OWNED_FIELDS = [
+  "inferenceProvider",
+  "inferenceGatewayBaseUrl",
+  "inferenceGatewayApiKey",
+  "inferenceGatewayAuthScheme"
+];
+
+/** The owned fields of a profile as they stood before Lane's write. */
+function ownedSnapshot(prof) {
+  const before = {};
+  for (const key of OWNED_FIELDS) {
+    before[key] = Object.hasOwn(prof || {}, key) ? prof[key] : undefined;
+  }
+  return before;
+}
+
 const LOCALE_NAME = /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/;
 
 /** Read the JSON document at p as an object; null when absent or malformed. */
@@ -146,7 +169,10 @@ export async function connectClaudeDesktop({
         profileExists: await exists(profFile),
         made: await madePaths(set),
         carriedMCP: {},
-        carriedLocale: null
+        carriedLocale: null,
+        // The fields Lane is about to overwrite in its own profile file,
+        // saved on the first connect. Undefined means "nothing to restore".
+        owned: null
       });
     }
     pending.push({ set, mode, threeP, meta, app, app3p, metaFile, profFile });
@@ -175,9 +201,23 @@ export async function connectClaudeDesktop({
         if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) prof = parsed;
       } catch {}
     }
-    if (prof === null) prof = {};
+    // A profile file that exists but does not parse is the user's document,
+    // not ours: overwriting it with {} lost it permanently (disconnect skips a
+    // file it thought was already there). Skip the set with a warning.
+    if (prof === null) {
+      warnings.push(`${set.local}: configLibrary/${PROFILE_ID}.json is not a JSON object`);
+      continue;
+    }
+    // Remember what Lane is about to overwrite, so a disconnect can put it
+    // back. This profile is addressed by Lane's own id, but a user may have
+    // written their own gateway into it — the old code recorded nothing and
+    // their URL and key were gone for good.
+    if (record && !record.owned) record.owned = ownedSnapshot(prof);
+    prof.laneProfile = true;
 
     Object.assign(prof, profile(gateway, agentKey));
+    // What Lane wrote, so a disconnect can tell its own value from an edit.
+    if (record) record.written = { ...profile(gateway, agentKey) };
     const seedKey = `${set.local}|seeded`;
     const seeded = new Set(Array.isArray(previous.seeded?.[seedKey]) ? previous.seeded[seedKey] : []);
     for (const [key, value] of Object.entries(SEED_ONCE)) {
@@ -348,10 +388,37 @@ export async function disconnectClaudeDesktop({ env = process.env } = {}) {
       }
     }
 
-    // Keep the user's settings from Lane's profile for the next connect.
+    // Put back the fields Lane overwrote in its own profile file. Two values are
+    // known: the snapshot taken before Lane's write (`owned`) and the value
+    // Lane wrote into it (`written`). A field is restored only while it still
+    // holds Lane's value — one the user edited since is theirs to keep. A file
+    // Lane created goes away entirely.
     const prof = await doc(profFile);
-    if (prof && !emptyObject(prof)) profiles[set.local] = JSON.stringify(prof);
-    if (!item.profileExists) await fs.rm(profFile, { force: true });
+    if (prof && item.owned) {
+      let changed = false;
+      for (const key of OWNED_FIELDS) {
+        const before = item.owned[key];
+        const written = item.written?.[key];
+        // Only revert a field Lane did write, and only if it is unchanged since.
+        if (written !== undefined && prof[key] !== written) continue;
+        if (before === undefined) {
+          if (Object.hasOwn(prof, key)) { delete prof[key]; changed = true; }
+          continue;
+        }
+        if (prof[key] !== before) { prof[key] = before; changed = true; }
+      }
+      if (Object.hasOwn(prof, "laneProfile")) { delete prof.laneProfile; changed = true; }
+      if (changed && !emptyObject(prof)) await writeJsonAtomic(profFile, prof);
+      if (changed && emptyObject(prof) && !item.profileExists) await fs.rm(profFile, { force: true });
+      if (emptyObject(prof)) delete profiles[set.local];
+      else profiles[set.local] = JSON.stringify(prof);
+    } else if (prof && !emptyObject(prof)) {
+      // Keep the user's settings from Lane's profile for the next connect.
+      profiles[set.local] = JSON.stringify(prof);
+      if (!item.profileExists) await fs.rm(profFile, { force: true });
+    } else if (!item.profileExists) {
+      await fs.rm(profFile, { force: true });
+    }
 
     // Take back the language that was carried across, if it is still ours.
     if (item.carriedLocale) {

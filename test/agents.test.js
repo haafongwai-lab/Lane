@@ -419,11 +419,52 @@ test("Windows autostart writes a task runner in Lane's own data directory", asyn
   const shortcut = invocation.args.find((arg) => arg.includes("CreateShortcut"));
   assert.ok(shortcut.includes(result.shortcut));
   assert.ok(shortcut.includes(result.runner));
-  // The runner re-resolves the installed shortcut target at logon, so a
-  // build that moved Lane.exe is found without toggling autostart again.
-  assert.match(runner, /CreateShortcut\(\$laneShortcut\)\.TargetPath/);
-  assert.match(runner, /\$desktop = \$current/);
-  assert.match(runner, /foreach \(\$installRoot in .* -split ';'\)/, "stable install roots are searched too");
+  // The runner searches the stable install roots at logon, so a build that
+  // moved Lane.exe is found without toggling autostart again. It must not
+  // read its own shortcut: that now targets powershell.exe.
+  assert.doesNotMatch(runner, /CreateShortcut\(\$laneShortcut\)/);
+  assert.match(runner, /foreach \(\$installRoot in .* -split ';'\)/, "stable install roots are searched");
+});
+
+test("a desktop autostart entry still uses the runner, so a moved Lane.exe is found", async () => {
+  if (process.platform !== "win32") return;
+  const root = await temp();
+  try {
+    const env = {
+      LANE_DATA_DIR: path.join(root, "data"),
+      APPDATA: path.join(root, "appdata"),
+      LOCALAPPDATA: path.join(root, "local")
+    };
+    const desktop = path.join(root, "Lane.exe");
+    await fs.writeFile(desktop, "fixture");
+    const startup = path.join(env.APPDATA, "Microsoft", "Windows", "Start Menu", "Programs", "Startup");
+    await fs.mkdir(startup, { recursive: true });
+    const stale = path.join(startup, "Lane.lnk");
+    await fs.writeFile(stale, "stale direct shortcut");
+
+    let invocation;
+    const result = await installWindowsTask({
+      env,
+      port: 4123,
+      node: "",
+      desktopExe: desktop,
+      script: path.join(root, "src", "cli.js"),
+      runTask: async (command, args) => { invocation = { command, args }; return ""; }
+    });
+
+    assert.match(result.shortcut, /Startup\\Lane Gateway\.lnk$/);
+    assert.equal(await fs.access(stale).then(() => true, () => false), false,
+      "the old direct shortcut is gone");
+    const runner = await fs.readFile(result.runner, "utf8");
+    assert.ok(runner.includes(desktop), "the runner knows the desktop target");
+    const shortcut = invocation.args.find((arg) => arg.includes("CreateShortcut"));
+    assert.ok(shortcut.includes(result.shortcut));
+    assert.ok(shortcut.includes(result.runner));
+    assert.ok(shortcut.includes("powershell.exe"), "the shortcut runs the stable launcher");
+    assert.ok(!shortcut.includes(`$s.TargetPath='${desktop}'`), "it does not point at the movable exe");
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
 });
 
 test("Windows autostart reports failure when there is no Lane.exe and no node", async () => {

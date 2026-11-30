@@ -7,6 +7,13 @@
  * and unrelated tables byte-for-byte alone. A whole-file parse/rewrite
  * would silently reformat a config with thousands of [projects.*] tables
  * and could turn a hand-written quoted table into a different one.
+ *
+ * The locators are line-oriented, so they must know which lines are TOML
+ * structure and which are text inside a string. A `notes = """ … """` block
+ * can contain a line that looks exactly like `[model_providers.lane]`; without
+ * that distinction a connect would edit the user's prose or stop scanning a
+ * table at the first such line. `lineStructure` below carries the string state
+ * across lines and marks every line that starts outside a multiline string.
  */
 
 export function splitLines(text) {
@@ -19,10 +26,75 @@ export function finishLines(lines, crlf) {
   return body ? `${body}${eol}` : "";
 }
 
+/**
+ * Which lines begin outside a TOML string, plus the table headers among them.
+ *
+ * A line is structural when the previous line did not leave a multiline basic
+ * (`"""`) or literal (`'''`) string open. Single-line strings and comments are
+ * skipped inside a line so a `#` or a `[` in either cannot fool the scanner.
+ * The returned array is indexed with the lines array.
+ */
+export function lineStructure(lines) {
+  const structural = [];
+  let open = "";
+  for (const line of lines) {
+    structural.push(!open);
+    let at = 0;
+    while (at < line.length) {
+      if (open) {
+        const close = line.indexOf(open, at);
+        if (close < 0) break;
+        let backslashes = 0;
+        for (let before = close - 1; before >= 0 && line[before] === "\\"; before -= 1) backslashes += 1;
+        // In a basic multiline string an escaped delimiter is text, not the
+        // end of the string. A literal string has no escapes.
+        if (open === '"""' && backslashes % 2 === 1) {
+          at = close + 3;
+          continue;
+        }
+        open = "";
+        at = close + 3;
+        continue;
+      }
+      const character = line[at];
+      if (character === "#") break;
+      if (character === '"' || character === "'") {
+        const triple = character.repeat(3);
+        if (line.startsWith(triple, at)) {
+          open = triple;
+          at += 3;
+          continue;
+        }
+        // A single-line string ends at its matching quote; a backslash quotes
+        // the next character only in a basic string.
+        at += 1;
+        while (at < line.length) {
+          if (character === '"' && line[at] === "\\") {
+            at += 2;
+            continue;
+          }
+          if (line[at] === character) {
+            at += 1;
+            break;
+          }
+          at += 1;
+        }
+        continue;
+      }
+      at += 1;
+    }
+  }
+  return structural;
+}
+
+function isTableHeader(line) {
+  return /^\s*\[/.test(line);
+}
+
 // Codex keeps top-level keys before the first [section]; profiles also set
 // model_provider, so never scan past that first header.
-export function topLevelEnd(lines) {
-  const end = lines.findIndex((line) => /^\s*\[/.test(line));
+export function topLevelEnd(lines, structural = lineStructure(lines)) {
+  const end = lines.findIndex((line, at) => structural[at] && isTableHeader(line));
   return end < 0 ? lines.length : end;
 }
 
@@ -36,9 +108,11 @@ function escapeRegExp(value) {
 
 export function getTop(text, key) {
   const { lines } = splitLines(text);
+  const structural = lineStructure(lines);
+  const limit = topLevelEnd(lines, structural);
   const line = lines
-    .slice(0, topLevelEnd(lines))
-    .find((entry) => keyPattern(key).test(entry));
+    .slice(0, limit)
+    .find((entry, at) => structural[at] && keyPattern(key).test(entry));
   if (!line) return "";
   return line.replace(keyPattern(key), "").trim();
 }
@@ -49,8 +123,10 @@ export function unquote(value = "") {
 
 export function setTop(text, key, rawValue) {
   const { crlf, lines } = splitLines(text);
+  const structural = lineStructure(lines);
   const pattern = keyPattern(key);
-  const index = lines.slice(0, topLevelEnd(lines)).findIndex((line) => pattern.test(line));
+  const limit = topLevelEnd(lines, structural);
+  const index = lines.slice(0, limit).findIndex((line, at) => structural[at] && pattern.test(line));
   const replacement = `${key} = ${rawValue}`;
   if (index >= 0) lines[index] = replacement;
   else lines.unshift(replacement);
@@ -59,41 +135,48 @@ export function setTop(text, key, rawValue) {
 
 export function removeTop(text, keys) {
   const { crlf, lines } = splitLines(text);
+  const structural = lineStructure(lines);
   const patterns = keys.map(keyPattern);
-  const limit = topLevelEnd(lines);
+  const limit = topLevelEnd(lines, structural);
   return finishLines(
-    lines.filter((line, index) => index >= limit || !patterns.some((pattern) => pattern.test(line))),
+    lines.filter((line, index) => index >= limit
+      || !structural[index]
+      || !patterns.some((pattern) => pattern.test(line))),
     crlf
   );
 }
 
 // Codex accepts a quoted or bare table name. Matching only the bare form
-// used to leave the user's quoted table behind and add a second one.
+// used to leave the user's quoted table behind and add a second one. A
+// trailing comment is ordinary TOML after a header, not part of its body;
+// without accepting it here a `[model_providers.lane] # mine` header was
+// invisible and gained a duplicate beside it.
 export function tableMatches(line, name) {
   // Each dotted segment may be quoted on its own: Codex writes both
   // [model_providers.lane] and [model_providers."lane"].
   const segments = String(name).split(".").map(
     (segment) => `(?:"${escapeRegExp(segment)}"|${escapeRegExp(segment)})`
   );
-  return new RegExp(`^\\[${segments.join("\\.")}\\][ \\t]*$`).test(line);
+  return new RegExp(`^\\[${segments.join("\\.")}\\][ \\t]*(?:#.*)?$`).test(line);
 }
 
-export function tableStart(lines, name) {
-  return lines.findIndex((line) => tableMatches(line, name));
+export function tableStart(lines, name, structural = lineStructure(lines)) {
+  return lines.findIndex((line, at) => structural[at] && tableMatches(line, name));
 }
 
-function tableEnd(lines, start) {
+function tableEnd(lines, start, structural) {
   let end = start + 1;
-  while (end < lines.length && !/^\s*\[/.test(lines[end])) end++;
+  while (end < lines.length && !(structural[end] && isTableHeader(lines[end]))) end++;
   return end;
 }
 
 /** The table's header and body as text, with its own trailing newline, or "". */
 export function getTable(text, name) {
   const { lines } = splitLines(text);
-  const start = tableStart(lines, name);
+  const structural = lineStructure(lines);
+  const start = tableStart(lines, name, structural);
   if (start < 0) return "";
-  return `${lines.slice(start, tableEnd(lines, start)).join("\n")}\n`;
+  return `${lines.slice(start, tableEnd(lines, start, structural)).join("\n")}\n`;
 }
 
 function collapseBlanks(lines) {
@@ -117,12 +200,14 @@ function collapseBlanks(lines) {
  */
 export function spliceTable(text, name, block) {
   const { crlf, lines } = splitLines(text);
-  if (tableStart(lines, name) < 0) return text;
+  const structural = lineStructure(lines);
+  if (tableStart(lines, name, structural) < 0) return text;
   const out = [];
   let skipping = false;
   let inserted = false;
-  for (const line of lines) {
-    if (tableMatches(line, name)) {
+  for (let at = 0; at < lines.length; at += 1) {
+    const line = lines[at];
+    if (structural[at] && tableMatches(line, name)) {
       skipping = true;
       if (!inserted && block) {
         out.push(...splitLines(block.replace(/\r?\n$/, "")).lines);
@@ -131,7 +216,7 @@ export function spliceTable(text, name, block) {
       continue;
     }
     if (skipping) {
-      if (/^\s*\[/.test(line)) {
+      if (structural[at] && isTableHeader(line)) {
         skipping = false;
         out.push(line);
       }

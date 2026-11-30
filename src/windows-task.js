@@ -71,22 +71,16 @@ export async function installWindowsTask({
     );
   }
   // The Startup shortcut is only rewritten on an explicit install, so an
-  // electron-builder update that relocates Lane.exe can leave both it and
-  // the baked-in path stale. Re-resolve at logon: trust the shortcut target
-  // while it still exists, then search the stable install roots an update is
-  // likely to use. A fuller fix would also re-resolve at each desktop
-  // launch in desktop/main.js, which this module deliberately does not own.
+  // electron-builder update that relocates Lane.exe can leave the baked-in
+  // path stale. Re-resolve at logon by searching the stable install roots an
+  // update is likely to use. Do not read the runner's own shortcut target:
+  // that shortcut now points at powershell.exe, and launching it as if it
+  // were Lane.exe would start the runner recursively instead of the app.
   const installRoots = [
     "C:\\Program Files\\Lane",
     env.LOCALAPPDATA ? path.join(env.LOCALAPPDATA, "Programs", "Lane") : ""
   ].filter(Boolean);
   runnerLines.push(
-    "$laneShortcut = " + quotePowerShell(installedShortcut),
-    "if (-not (Test-Path -LiteralPath $desktop) -and (Test-Path -LiteralPath $laneShortcut)) {",
-    "  $shell = New-Object -ComObject WScript.Shell",
-    "  $current = $shell.CreateShortcut($laneShortcut).TargetPath",
-    "  if ($current -and (Test-Path -LiteralPath $current)) { $desktop = $current }",
-    "}",
     "if (-not (Test-Path -LiteralPath $desktop)) {",
     "  foreach ($installRoot in " + quotePowerShell(installRoots.join(";")) + " -split ';') {",
     "    $candidate = Join-Path $installRoot 'Lane.exe'",
@@ -120,46 +114,32 @@ export async function installWindowsTask({
   const runnerTemp = `${runner}.${process.pid}.tmp`;
   await fs.writeFile(runnerTemp, runnerLines.join("\r\n"));
   await fs.rename(runnerTemp, runner);
-  // Exactly one startup entry: a desktop build launches directly, a node
-  // checkout through the runner. Two shortcuts would start Lane twice per
-  // logon and race for the single-instance lock, so the unused one is
-  // removed — including one an older Lane left behind.
-  if (desktopStart) {
-    await fs.rm(shortcut, { force: true }).catch(() => {});
-    await runTask(
-      "powershell.exe",
-      [
-        "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-        "-Command",
-        "$s=(New-Object -ComObject WScript.Shell).CreateShortcut(" +
-          quotePowerShell(installedShortcut) + ");" +
-          "$s.TargetPath=" + quotePowerShell(desktopPath) + ";" +
-          "$s.Arguments='--hidden';" +
-          "$s.WorkingDirectory=" + quotePowerShell(path.dirname(desktopPath)) + ";" +
-          "$s.WindowStyle=7;$s.Save()"
-      ]
-    );
-  } else {
-    await fs.rm(installedShortcut, { force: true }).catch(() => {});
-    await runTask(
-      "powershell.exe",
-      [
-        "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-        "-Command",
-        "$s=(New-Object -ComObject WScript.Shell).CreateShortcut(" +
-          quotePowerShell(shortcut) + ");" +
-          "$s.TargetPath=" + quotePowerShell(
-            path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
-          ) + ";" +
-          "$s.Arguments=" + quotePowerShell(
-            `-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${runner}"`
-          ) + ";" +
-          "$s.WorkingDirectory=" + quotePowerShell(root) + ";" +
-          "$s.WindowStyle=7;$s.Save()"
-      ]
-    );
-  }
-  return { installed: true, shortcut: desktopStart ? installedShortcut : shortcut, runner, port };
+  // Exactly one startup entry, and it is always the runner. A direct .lnk to
+  // Lane.exe looked simpler, but it is the one thing that cannot re-resolve:
+  // an installer that moves Lane.exe leaves the .lnk pointing at a path that
+  // no longer exists, and the runner's logon search never gets a chance to
+  // run. Two shortcuts would start Lane twice per logon and race for the
+  // single-instance lock, so any older direct shortcut is removed.
+  await fs.rm(installedShortcut, { force: true }).catch(() => {});
+  await runTask(
+    "powershell.exe",
+    [
+      "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+      "-Command",
+      "$s=(New-Object -ComObject WScript.Shell).CreateShortcut(" +
+        quotePowerShell(shortcut) + ");" +
+        "$s.TargetPath=" + quotePowerShell(
+          path.join(env.SystemRoot || process.env.SystemRoot || "C:\\Windows",
+            "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+        ) + ";" +
+        "$s.Arguments=" + quotePowerShell(
+          `-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${runner}"`
+        ) + ";" +
+        "$s.WorkingDirectory=" + quotePowerShell(root) + ";" +
+        "$s.WindowStyle=7;$s.Save()"
+    ]
+  );
+  return { installed: true, shortcut, runner, port };
 }
 
 function desktopCandidatesFor(env, projectRoot, desktopExe) {

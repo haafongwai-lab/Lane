@@ -23,6 +23,36 @@ export function hostsInSource(text) {
   return hosts;
 }
 
+/**
+ * Absolute URLs a plugin names, as `scheme://host/path`.
+ *
+ * `pathsInSource` deliberately reads only quoted request paths: a bare URL is
+ * just as often a baseURL or a documentation link as an endpoint. That left a
+ * real gap in the update summary, though — a plugin that spells its endpoint
+ * as `https://api.example/v1/chat` could move the path without changing the
+ * host, and the "what changed" diff showed nothing. This keeps the full URL
+ * (path included) so that change is visible; it does not feed the endpoint
+ * allowlist, where a baseURL would be a false positive.
+ */
+export function urlsInSource(text) {
+  const urls = new Set();
+  for (const match of String(text).matchAll(URL_RE)) {
+    try {
+      const url = new URL(match[0]);
+      if (url.hostname === "github.com" || url.hostname.endsWith(".github.com")) continue;
+      if (url.hostname === "registry.npmjs.org" || url.hostname === "www.npmjs.com") continue;
+      const pathname = url.pathname.replace(/\/+$/, "") || "/";
+      // Only API-shaped URLs: documentation and key-management pages are
+      // linked from the source too, and an upgrade that edits a help link is
+      // not a change to what the plugin sends.
+      if (pathname.split("/").filter(Boolean).length < 2) continue;
+      if (!API_PREFIXES.some((prefix) => pathname.startsWith(prefix))) continue;
+      urls.add(`${url.protocol}//${url.hostname.toLowerCase()}${pathname}`);
+    } catch {}
+  }
+  return urls;
+}
+
 export function pathsInSource(text) {
   const paths = new Set();
   for (const match of String(text).matchAll(PATH_RE)) {

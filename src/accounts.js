@@ -58,14 +58,18 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const LOCK_STALE_MS = 120_000;
 const LOCK_WAIT_MS = 15_000;
 
-export async function crossProcessLock(key, work, { waitMs = LOCK_WAIT_MS } = {}) {
+export async function crossProcessLock(
+  key,
+  work,
+  { waitMs = LOCK_WAIT_MS, message = "accounts file is locked by another Lane; try again" } = {}
+) {
   const lock = `${key}.lock`;
   const start = Date.now();
   // The token says which claim is ours. The pid alone cannot: a lock can be
   // broken and re-taken while its old holder is still finishing up, and the
   // old holder's unconditional rm then deleted the new holder's seat.
   const token = `${process.pid} ${randomUUID()}`;
-  const wait = async (message = "accounts file is locked by another Lane; try again") => {
+  const wait = async () => {
     if (Date.now() - start > waitMs) throw new Error(message);
     await sleep(75);
   };

@@ -29,6 +29,107 @@ const MODELS = [
   { id: "hy3", name: "Hy3", context: 192000, efforts: ["low", "high"] }
 ];
 
+test("a connect that fails on the second file restores the first and records no wiring", async () => {
+  const { env, root } = await temp();
+  const config = zcodePaths(env).config;
+  await fs.mkdir(path.dirname(config), { recursive: true });
+  const original = JSON.stringify({ schemaVersion: 1, config: { providerOrder: ["deepseek"] } }, null, 2);
+  await fs.writeFile(config, original);
+
+  const realRename = fs.rename;
+  let failed = false;
+  fs.rename = async (from, to) => {
+    if (to === zcodePaths(env).legacy && !failed) {
+      failed = true;
+      throw Object.assign(new Error("legacy config is locked"), { code: "EBUSY" });
+    }
+    return realRename(from, to);
+  };
+  try {
+    await assert.rejects(
+      () => connectZcode({ env, gateway: "http://127.0.0.1:3426", providerModels: async () => MODELS }),
+      /locked/
+    );
+  } finally {
+    fs.rename = realRename;
+  }
+
+  assert.equal(await fs.readFile(config, "utf8"), original, "the first file is byte-for-byte restored");
+  assert.equal(
+    await fs.access(zcodePaths(env).legacy).then(() => true, () => false),
+    false,
+    "no half-written legacy file remains"
+  );
+  const wiring = JSON.parse(await fs.readFile(path.join(root, "data", "wiring.json"), "utf8"));
+  assert.equal(wiring.zcode, undefined, "nothing claims a connection the files do not have");
+});
+
+test("a failed reconnect does not erase the connection still in the files", async () => {
+  const { env, root } = await temp();
+  await connectZcode({ env, gateway: "http://127.0.0.1:3426", providerModels: async () => MODELS });
+
+  const realRename = fs.rename;
+  let failed = false;
+  fs.rename = async (from, to) => {
+    if (to === zcodePaths(env).legacy && !failed) {
+      failed = true;
+      throw Object.assign(new Error("legacy config is locked"), { code: "EBUSY" });
+    }
+    return realRename(from, to);
+  };
+  try {
+    await assert.rejects(
+      () => connectZcode({ env, gateway: "http://127.0.0.1:3427", providerModels: async () => MODELS }),
+      /locked/
+    );
+  } finally {
+    fs.rename = realRename;
+  }
+
+  const config = JSON.parse(await fs.readFile(zcodePaths(env).config, "utf8"));
+  const rule = config.config.providerConfigRules.providerRules.find((item) => item.providerId === "lane");
+  assert.equal(rule.config.api.baseUrl, "http://127.0.0.1:3426", "the first connect's files are back");
+  const wiring = JSON.parse(await fs.readFile(path.join(root, "data", "wiring.json"), "utf8"));
+  assert.equal(wiring.zcode.connected, true, "the first connect is still recorded");
+  assert.equal(wiring.zcode.gateway, "http://127.0.0.1:3426");
+});
+
+test("a failed final state write rolls the client files back", async () => {
+  const { env, root } = await temp();
+  const config = zcodePaths(env).config;
+  await fs.mkdir(path.dirname(config), { recursive: true });
+  const original = JSON.stringify({ schemaVersion: 1, config: { providerOrder: ["deepseek"] } }, null, 2);
+  await fs.writeFile(config, original);
+
+  const wiringFile = path.join(root, "data", "wiring.json");
+  const realRename = fs.rename;
+  let stateWrites = 0;
+  fs.rename = async (from, to) => {
+    if (to === wiringFile) {
+      stateWrites += 1;
+      if (stateWrites === 2) throw Object.assign(new Error("wiring is full"), { code: "ENOSPC" });
+    }
+    return realRename(from, to);
+  };
+  try {
+    await assert.rejects(
+      () => connectZcode({ env, gateway: "http://127.0.0.1:3426", providerModels: async () => MODELS }),
+      /full/
+    );
+  } finally {
+    fs.rename = realRename;
+  }
+
+  assert.equal(await fs.readFile(config, "utf8"), original, "the committed file is rolled back");
+  assert.equal(
+    await fs.access(zcodePaths(env).legacy).then(() => true, () => false),
+    false,
+    "the second file is gone too"
+  );
+  const wiring = JSON.parse(await fs.readFile(wiringFile, "utf8").catch(() => "{}"));
+  assert.equal(wiring.zcode, undefined);
+});
+
 test("connect writes a self-sufficient lane provider and puts it first in the order", async () => {
   const { env } = await temp();
   const result = await connectZcode({

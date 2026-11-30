@@ -8,6 +8,7 @@ import { dataDir } from "./config.js";
 import { readSettings } from "./settings.js";
 import {
   hostsInSource,
+  urlsInSource,
   pathsInSource,
   diffSets,
   exportsInSource,
@@ -487,6 +488,10 @@ export async function stageUpdate(key, env = process.env) {
     upToDate: false,
     diff: {
       hosts: diffSets(hostsInSource(before), hostsInSource(after)),
+      // The full URL, path included. A host that stays put while the path
+      // moves is a change a reviewer needs to see, and `paths` alone does not
+      // see an endpoint written as an absolute URL.
+      urls: diffSets(urlsInSource(before), urlsInSource(after)),
       paths: diffSets(pathsInSource(before), pathsInSource(after)),
       // What else the upgrade carries, read from the two copies of the source.
       // The vendor ships no changelog, so this is the honest shape of "what

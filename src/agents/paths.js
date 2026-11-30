@@ -1,5 +1,5 @@
 import path from "node:path";
-import { readdirSync } from "node:fs";
+import { readdirSync, statSync } from "node:fs";
 import { localAppData, userProfile } from "../winenv.js";
 
 // LANE_CLAUDE_LOCALAPPDATA deliberately outranks LOCALAPPDATA: tests and
@@ -33,10 +33,21 @@ export function claudePaths(env = process.env) {
   const packageRoot = path.join(local, "Packages");
   let packageDirs = [];
   try {
-    packageDirs = readdirSync(packageRoot, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory())
-      .filter((entry) => /^Claude_/i.test(entry.name))
-      .map((entry) => path.join(packageRoot, entry.name, "LocalCache", "Local"));
+    // stat, not Dirent.isDirectory(): a package folder can itself be an NTFS
+    // junction (a user who moved AppData, an image prepared by a tool). Node
+    // reports that Dirent as a symlink, so filtering on isDirectory() silently
+    // dropped the installation and Lane wrote nothing into it.
+    for (const name of readdirSync(packageRoot)) {
+      if (!/^Claude_/i.test(name)) continue;
+      const dir = path.join(packageRoot, name);
+      try {
+        if (!statSync(dir).isDirectory()) continue;
+      } catch {
+        // A dangling junction is not an installation.
+        continue;
+      }
+      packageDirs.push(path.join(dir, "LocalCache", "Local"));
+    }
   } catch {}
   return { ...real, sets: [real, ...packageDirs.map(paths)] };
 }

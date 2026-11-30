@@ -37,6 +37,26 @@ const SAVE_DEBOUNCE_MS = 250;
 // by whatever process inherited the pid. Longer than any real generation.
 const MAX_RUN_MS = 24 * 60 * 60 * 1000;
 
+/**
+ * One-way masks every string inside a row's new values.
+ *
+ * A top-level `error` was the only field that used to be scrubbed, so a value
+ * nested one level down reached the file in the clear: the failover note
+ * carries the upstream's own 429/402 body in `failover.reason`, and that body
+ * may quote the prompt. Nothing here is ever restored — the journal is a log,
+ * not a request.
+ */
+function scrubStrings(value) {
+  if (typeof value === "string") return redactForLog(value);
+  if (Array.isArray(value)) return value.map(scrubStrings);
+  if (value && typeof value === "object") {
+    const out = {};
+    for (const [key, item] of Object.entries(value)) out[key] = scrubStrings(item);
+    return out;
+  }
+  return value;
+}
+
 // The journal is a log, not a document. A row is rewritten several times
 // over its life (start, note, usage, finish), and the old store wrote the
 // whole array — pretty-printed — on every one of those changes: at thousands
@@ -711,10 +731,9 @@ export class RequestJournal {
     const request = this.requests.find((entry) => entry.id === id);
     if (!request) return Promise.resolve();
     // The journal is a file on disk. An upstream error can echo the prompt,
-    // so the error text is one-way masked before it is kept or printed.
-    const safe = typeof values.error === "string"
-      ? { ...values, error: redactForLog(values.error) }
-      : values;
+    // so every string in the ending values is one-way masked before it is
+    // kept or printed — including a nested one, which used to pass through.
+    const safe = scrubStrings(values);
     Object.assign(request, safe, {
       status: values.status || "complete",
       finishedAt: Date.now()
@@ -843,9 +862,7 @@ export class RequestJournal {
   note(id, values = {}) {
     const request = this.requests.find((entry) => entry.id === id);
     if (!request) return;
-    const safe = typeof values.error === "string"
-      ? { ...values, error: redactForLog(values.error) }
-      : values;
+    const safe = scrubStrings(values);
     Object.assign(request, safe);
     this.dirty(request);
   }

@@ -161,6 +161,24 @@ async function readJsonc(file) {
   return { text, value: parseJsonc(text, file), hadFile: Boolean(text.trim()) };
 }
 
+/**
+ * The editable object of a settings.json, refusing any other shape.
+ *
+ * A settings file that parses to an array, a number or a string is not a
+ * settings document, but treating it as "no object" and starting from {}
+ * rewrote it whole — a user's `[{...}]` became `{"chat.defaultModel": ...}`.
+ * A file that exists must be an object; only an absent (or empty) one starts
+ * as {}.
+ */
+function settingsObject(settings, file) {
+  if (!settings.hadFile) return {};
+  const value = settings.value;
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error(`${file} is not a JSON object; refusing to edit it`);
+  }
+  return value;
+}
+
 function isLaneGroup(group) {
   return Boolean(group) && typeof group === "object" &&
     (group.name === VSCODE_GROUP_NAME) &&
@@ -300,9 +318,7 @@ export async function connectVscode({
   const paths = vscodePaths(env);
   const state = await readState(env);
   const settings = await readJsonc(paths.settings);
-  const document = settings.value && typeof settings.value === "object" && !Array.isArray(settings.value)
-    ? settings.value
-    : {};
+  const document = settingsObject(settings, paths.settings);
   const groups = parseJsonc((await readJsonc(paths.models)).text || "[]", paths.models);
   // A models file that parses but is not an array is the user's own shape;
   // silently replacing it with an array would eat their configuration.
@@ -322,21 +338,35 @@ export async function connectVscode({
     : document["chat.defaultModel"];
   const next = list.filter((group) => !isLaneGroup(group));
   next.unshift(laneGroup(models.length ? models : [first], gateway, await ensureAgentKey("vscode", env)));
-  await writeJson(paths.models, next);
-  // The settings file is the user's, comments included; patch it in place
-  // when the shape allows, and only rewrite — dropping comments — otherwise.
-  if (!(await writeStringSetting(paths.settings, settings, "chat.defaultModel", modelId(first)))) {
-    document["chat.defaultModel"] = modelId(first);
-    await writeJson(paths.settings, document);
-  }
+  // Record the intent before editing the client: a state write that fails
+  // after the files landed left VS Code wired to Lane with nothing for a
+  // disconnect to undo. `connected: false` marks the intent; the commit below
+  // promotes it.
   state.vscode = {
-    connected: true,
+    connected: false,
     gateway: String(gateway),
     settingsPath: paths.settings,
     modelsPath: paths.models,
     modelIds: models.map((model) => model.id),
-    previousDefault
+    previousDefault,
+    pendingConnect: true
   };
+  await writeState(state, env);
+  try {
+    await writeJson(paths.models, next);
+    // The settings file is the user's, comments included; patch it in place
+    // when the shape allows, and only rewrite — dropping comments — otherwise.
+    if (!(await writeStringSetting(paths.settings, settings, "chat.defaultModel", modelId(first)))) {
+      document["chat.defaultModel"] = modelId(first);
+      await writeJson(paths.settings, document);
+    }
+  } catch (error) {
+    delete state.vscode;
+    await writeState(state, env).catch(() => {});
+    throw error;
+  }
+  delete state.vscode.pendingConnect;
+  state.vscode.connected = true;
   await writeState(state, env);
   return {
     agent: "vscode",
@@ -353,9 +383,7 @@ export async function syncVscodeCatalog({ env = process.env, models = [] } = {})
   if (!saved?.connected) return { changed: false };
   const paths = vscodePaths(env);
   const settings = await readJsonc(paths.settings);
-  const document = settings.value && typeof settings.value === "object" && !Array.isArray(settings.value)
-    ? settings.value
-    : {};
+  const document = settingsObject(settings, paths.settings);
   const groups = parseJsonc((await readJsonc(paths.models)).text || "[]", paths.models);
   if (groups != null && !Array.isArray(groups)) {
     throw new Error(`${paths.models} is not a JSON array; refusing to edit it`);
@@ -381,6 +409,7 @@ export async function disconnectVscode({ env = process.env } = {}) {
   const saved = state.vscode;
   if (!saved) return { agent: "vscode", connected: false, changed: false };
   const paths = vscodePaths(env);
+  let failure = null;
   try {
     const settings = await readJsonc(paths.settings);
     const document = settings.value && typeof settings.value === "object" && !Array.isArray(settings.value)
@@ -388,7 +417,16 @@ export async function disconnectVscode({ env = process.env } = {}) {
       : {};
     const restoreDefault = String(document["chat.defaultModel"] || "").startsWith(TOKEN_PREFIX);
     const groups = parseJsonc((await readJsonc(paths.models)).text || "[]", paths.models);
-    if (Array.isArray(groups)) await writeJson(paths.models, groups.filter((group) => !isLaneGroup(group)));
+    // A models file that no longer parses is a temporary condition (the editor
+    // was writing it, or the user is mid-edit). Treating it as finished used
+    // to drop the record anyway: the Lane group and `lane/<id>` default stayed
+    // behind with nothing left to restore them, and a second click could only
+    // report "nothing to do". Report the failure and keep the record.
+    if (groups != null && !Array.isArray(groups)) {
+      throw new Error(`${paths.models} is not a JSON array`);
+    }
+    const cleaned = Array.isArray(groups) ? groups.filter((group) => !isLaneGroup(group)) : null;
+    if (cleaned) await writeJson(paths.models, cleaned);
     if (restoreDefault) {
       if (saved.previousDefault === undefined) {
         delete document["chat.defaultModel"];
@@ -398,9 +436,17 @@ export async function disconnectVscode({ env = process.env } = {}) {
         await writeJson(paths.settings, document);
       }
     }
-  } catch {
-    // A file the user has since made invalid is theirs to fix; the state
-    // entry still goes away so Lane stops claiming the connection.
+  } catch (error) {
+    failure = error;
+  }
+  if (failure) {
+    // Keep the state: the next attempt can finish what this one could not.
+    return {
+      agent: "vscode",
+      connected: false,
+      changed: false,
+      error: `断开未能完成：${failure.message}。修好该文件后再试一次。`
+    };
   }
   delete state.vscode;
   await writeState(state, env);

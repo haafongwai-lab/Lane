@@ -892,7 +892,7 @@ export function createControlCenter({
     async mcpUpsert(server) {
       if (journal.shared) throw new Error("只读窗口不能管理 MCP");
       const saved = await mcpServers.upsertServer(server, env);
-      const report = await mcpDeploy.deploy(await mcpServers.readServers(env), env);
+      const report = await mcpDeploy.deployRegistry(env);
       return { server: saved, report };
     },
 
@@ -908,21 +908,21 @@ export function createControlCenter({
     async mcpRemove(name) {
       if (journal.shared) throw new Error("只读窗口不能管理 MCP");
       const had = await mcpServers.removeServer(name, env);
-      const report = await mcpDeploy.deploy(await mcpServers.readServers(env), env);
+      const report = await mcpDeploy.deployRegistry(env);
       return { removed: Boolean(had), report };
     },
 
     async mcpToggle(name, off) {
       if (journal.shared) throw new Error("只读窗口不能管理 MCP");
       const row = await mcpServers.setServerEnabled(name, off, env);
-      const report = await mcpDeploy.deploy(await mcpServers.readServers(env), env);
+      const report = await mcpDeploy.deployRegistry(env);
       return { server: row, report };
     },
 
     async mcpSetAgents(name, agents) {
       if (journal.shared) throw new Error("只读窗口不能管理 MCP");
       const row = await mcpServers.setServerAgents(name, agents, env);
-      const report = await mcpDeploy.deploy(await mcpServers.readServers(env), env);
+      const report = await mcpDeploy.deployRegistry(env);
       return { server: row, report };
     },
 

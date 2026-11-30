@@ -75,27 +75,224 @@ function sectionBlocks(blocks) {
   return blocks.filter((block) => block.type !== "heading");
 }
 
-/** Splits blocks into groups that each fit one slide's body band. */
+/** A section's body blocks, pre-split where one block alone exceeds a slide. */
+function pagePieces(blocks) {
+  return paginate(sectionBlocks(blocks));
+}
+
+/** Splits a section's blocks into pieces whose own size fits one slide. */
 function paginate(blocks, { bulletsPerSlide = 7 } = {}) {
-  const slides = [];
-  let current = [];
-  let weight = 0;
-  const push = () => { if (current.length) { slides.push(current); current = []; weight = 0; } };
+  // A list longer than one slide's worth is split into consecutive chunks:
+  // the body band fits `bulletsPerSlide` bullets, so a 40-item list is six
+  // slides rather than one block no slide can draw. `break` in the drawing
+  // loop cannot rescue the rest of a group — the loop has already moved on —
+  // so the split has to happen while the items are still addressable.
+  const chunkList = (block) => {
+    const out = [];
+    for (let at = 0; at < block.items.length; at += bulletsPerSlide) {
+      out.push({
+        ...block,
+        items: block.items.slice(at, at + bulletsPerSlide),
+        // Numbering continues across the chunks of one numbered list.
+        start: block.ordered ? at + 1 : undefined
+      });
+    }
+    return out;
+  };
+  // A table taller than the body band is split the same way: the header row
+  // rides on every slide, or the continuation is a wall of unlabelled cells.
+  const chunkTable = (block, perSlide = 6) => {
+    if (block.rows.length <= perSlide) return [block];
+    const out = [];
+    for (let at = 0; at < block.rows.length; at += perSlide) {
+      out.push({ ...block, rows: block.rows.slice(at, at + perSlide) });
+    }
+    return out;
+  };
+  const pieces = [];
   for (const block of blocks) {
-    // Cost is measured in "slide bands": a short paragraph is a fraction of
-    // one, so it shares a slide with the list under it instead of sitting
-    // alone (the 1/2 pagination this replaces).
-    const cost = block.type === "list"
-      ? Math.max(0.35, Math.min(1, block.items.length / bulletsPerSlide))
-      : block.type === "table"
-        ? Math.max(0.5, Math.min(1, (block.rows.length + 1) / (bulletsPerSlide + 1)))
-        : Math.max(0.2, Math.min(1, estimateLines(block.text || block.code || "", 16) / 12));
-    if (weight + cost > 1 && current.length) push();
-    current.push(block);
-    weight += cost;
+    if (block.type === "list" && block.items.length > bulletsPerSlide) {
+      pieces.push(...chunkList(block));
+    } else if (block.type === "table" && block.rows.length > 6) {
+      pieces.push(...chunkTable(block));
+    } else {
+      pieces.push(block);
+    }
   }
-  push();
-  return slides;
+  return pieces;
+}
+
+/**
+ * Draws one slide's worth of blocks and returns the ones that did not fit.
+ *
+ * The body band runs from `y = 1.3` to the footer. Blocks are stacked in
+ * order; the first one that overruns the band (and everything after it) goes
+ * back to the caller, which draws them on the next slide of the same section.
+ * A block is never silently dropped: a list that is still too tall for an
+ * empty slide is split at the last item that fits.
+ */
+function drawBody(pptx, section, blocks, title) {
+  const slide = pptx.addSlide();
+  slide.background = { color: "FFFFFF" };
+  slide.addText(section.title, {
+    x: MARGIN, y: 0.4, w: CONTENT_W, h: 0.62,
+    fontSize: 24, bold: true, color: THEME.ink, fit: "shrink"
+  });
+  slide.addShape(pptx.ShapeType.line, {
+    x: MARGIN, y: 1.08, w: CONTENT_W, h: 0, line: { color: THEME.accent, width: 1.5 }
+  });
+
+  const BOTTOM = SLIDE_H - 0.55;
+  const left = MARGIN;
+  const width = CONTENT_W;
+  let y = 1.3;
+  const leftOver = [];
+  let blocked = false;
+  // Whether anything reached this slide. A block that is split without
+  // advancing `y` (its upper half went to a box that starts where the block
+  // did) still counts as drawn, or the caller would discard its remainder.
+  let drew = false;
+
+  const listHeight = (xs, size) =>
+    Math.max(0.7, (xs.reduce((sum, item) => sum + estimateLines(item, size), 0) * size * 1.35) / 72);
+
+  for (let index = 0; index < blocks.length; index += 1) {
+    const block = blocks[index];
+    if (blocked) { leftOver.push(block); continue; }
+    const room = BOTTOM - y;
+
+    if (block.type === "paragraph" || block.type === "quote") {
+      const text = flattenMath(block.text || "");
+      const size = fitSize(text, { base: 18, min: 13, lines: 4 });
+      const height = Math.max(0.6, (estimateLines(text, size) * size) / 72 + 0.12);
+      if (height > room) { blocked = true; leftOver.push(block); continue; }
+      slide.addText(text, {
+        x: left, y, w: width, h: height,
+        fontSize: size, color: block.type === "quote" ? THEME.muted : THEME.ink,
+        italic: block.type === "quote", fit: "shrink", valign: "top",
+        ...(block.type === "quote" ? { fill: { color: THEME.code } } : {})
+      });
+      y += height + 0.25; drew = true;
+    } else if (block.type === "list") {
+      const size = fitSize(block.items.join(""), { base: 17, min: 12, lines: 9 });
+      const texts = block.items.map((item) => flattenMath(item));
+      const height = listHeight(texts, size);
+      if (height <= room) {
+        slide.addText(texts.map((text) => ({
+          text,
+          options: {
+            bullet: block.ordered ? { type: "number", ...(block.start > 1 ? { startAt: block.start } : {}) } : true,
+            breakLine: true,
+            paraSpaceAfter: 6
+          }
+        })), { x: left, y, w: width, h: height, fontSize: size, color: THEME.ink, fit: "shrink", valign: "top" });
+        y += height + 0.25; drew = true;
+        continue;
+      }
+      // Split: keep the longest prefix that fits this slide, hand the rest on.
+      let keep = 0;
+      for (let at = 0; at < texts.length; at += 1) {
+        if (listHeight(texts.slice(0, at + 1), size) <= room) keep = at + 1;
+        else break;
+      }
+      if (keep > 0) {
+        slide.addText(texts.slice(0, keep).map((text) => ({
+          text,
+          options: {
+            bullet: block.ordered ? { type: "number", ...(block.start > 1 ? { startAt: block.start } : {}) } : true,
+            breakLine: true,
+            paraSpaceAfter: 6
+          }
+        })), {
+          x: left, y, w: width, h: listHeight(texts.slice(0, keep), size),
+          fontSize: size, color: THEME.ink, fit: "shrink", valign: "top"
+        });
+        drew = true;
+        leftOver.push({
+          ...block,
+          items: block.items.slice(keep),
+          start: block.ordered ? (block.start || 1) + keep : undefined
+        });
+      } else {
+        // Not even one item fits (the slide is already full): whole block next.
+        leftOver.push(block);
+      }
+      blocked = true;
+    } else if (block.type === "table") {
+      const head = block.head;
+      const rowHeight = 0.42;
+      const rows = block.rows;
+      const fitRows = Math.floor((room / rowHeight) - 1);
+      if (fitRows < 1) {
+        if (rows.length) { blocked = true; leftOver.push(block); continue; }
+      }
+      const take = Math.min(rows.length, Math.max(0, fitRows));
+      if (take < rows.length) {
+        if (take > 0) {
+          const shown = rows.slice(0, take);
+          slide.addTable([
+            head.map((cell) => ({ text: flattenMath(cell), options: { bold: true, color: "FFFFFF", fill: { color: THEME.accent } } })),
+            ...shown.map((row) => row.map((cell) => ({ text: flattenMath(cell), options: { color: THEME.ink } })))
+          ], {
+            x: left, y, colW: Array.from({ length: Math.max(head.length, 1) }, () => width / Math.max(head.length, 1)),
+            fontSize: 13, border: { type: "solid", color: THEME.rule, pt: 1 }, valign: "middle", autoPage: false
+          });
+          drew = true;
+          leftOver.push({ ...block, rows: rows.slice(take) });
+        } else {
+          leftOver.push(block);
+        }
+        blocked = true;
+        continue;
+      }
+      slide.addTable([
+        head.map((cell) => ({ text: flattenMath(cell), options: { bold: true, color: "FFFFFF", fill: { color: THEME.accent } } })),
+        ...rows.map((row) => row.map((cell) => ({ text: flattenMath(cell), options: { color: THEME.ink } })))
+      ], {
+        x: left, y, colW: Array.from({ length: Math.max(head.length, 1) }, () => width / Math.max(head.length, 1)),
+        fontSize: 13, border: { type: "solid", color: THEME.rule, pt: 1 }, valign: "middle", autoPage: false
+      });
+      y += rowHeight * (rows.length + 1) + 0.3; drew = true;
+    } else if (block.type === "code") {
+      const lines = String(block.text || "").split("\n");
+      const size = 11;
+      const perLine = (size * 1.55) / 72;
+      const fit = Math.max(0, Math.floor((room - 0.3) / perLine));
+      if (fit < 1) { blocked = true; leftOver.push(block); continue; }
+      const take = Math.min(lines.length, fit);
+      slide.addText(lines.slice(0, take).join("\n"), {
+        x: left, y, w: width, h: Math.max(0.9, (take * size * 1.55) / 72 + 0.3),
+        fontSize: size, fontFace: "Consolas", color: THEME.ink,
+        fill: { color: THEME.code }, valign: "top", lineSpacingMultiple: 1.1
+      });
+      if (take < lines.length) {
+        drew = true;
+        leftOver.push({ ...block, text: lines.slice(take).join("\n") });
+        blocked = true;
+        continue;
+      }
+      y += Math.max(0.9, (take * size * 1.55) / 72 + 0.3) + 0.25; drew = true;
+    } else if (block.type === "math") {
+      // A deck is not a paper: an inline, readable spelling beats a
+      // half-rendered formula, and PowerPoint's equation editor would not
+      // accept the OMML an answer's TeX produces.
+      if (0.7 > room) { blocked = true; leftOver.push(block); continue; }
+      slide.addText(flattenMath(`$$${block.tex}$$`), {
+        x: left, y, w: width, h: 0.7,
+        fontSize: 14, fontFace: "Cambria Math", color: THEME.muted, italic: true
+      });
+      y += 0.9; drew = true;
+    }
+  }
+
+  slide.addText(title, {
+    x: MARGIN, y: SLIDE_H - 0.42, w: CONTENT_W, h: 0.25,
+    fontSize: 9, color: THEME.rule
+  });
+
+  // `drew` decides whether the caller keeps the remainder: a block split
+// without advancing `y` still put half of itself on this slide.
+  return { slide, left: leftOver, drew };
 }
 
 /**
@@ -168,108 +365,29 @@ export async function toPptx(markdown, blocks, { title = "Lane 演示" } = {}) {
   // ---- sections ----
   for (const section of sections) {
     if (section.level === 1) continue;
-    const groups = paginate(sectionBlocks(section.blocks));
-    if (!groups.length) groups.push([]);
-    groups.forEach((group, pageIndex) => {
-      const slide = pptx.addSlide();
-      slide.background = { color: "FFFFFF" };
-      // A section's heading band: number-free, with the accent rule under it.
-      slide.addText(section.title, {
-        x: MARGIN, y: 0.4, w: CONTENT_W, h: 0.62,
-        fontSize: 24, bold: true, color: THEME.ink, fit: "shrink"
-      });
-      slide.addShape(pptx.ShapeType.line, {
-        x: MARGIN, y: 1.08, w: CONTENT_W, h: 0, line: { color: THEME.accent, width: 1.5 }
-      });
-      if (groups.length > 1) {
-        slide.addText(`${pageIndex + 1}/${groups.length}`, {
+    // The section flows across as many slides as its blocks need. A block that
+    // does not fit the body band is carried to the next slide; the old code
+    // `break`-ed out of the loop, silently dropping everything after it.
+    const slides = [];
+    let queue = pagePieces(section.blocks);
+    do {
+      const drawn = drawBody(pptx, section, queue, title);
+      slides.push(drawn.slide);
+      // A block that was split returns a shorter remainder, so equal lengths
+      // no longer mean "no progress" — `drew` does. A page that could draw
+      // nothing would otherwise loop forever on the same block.
+      queue = drawn.drew ? drawn.left : queue.slice(1);
+    } while (queue.length);
+    // The page counter is only knowable once the flow settles; the slides are
+    // drawn already, so it rides on each of them afterwards.
+    if (slides.length > 1) {
+      slides.forEach((slide, at) => {
+        slide.addText(`${at + 1}/${slides.length}`, {
           x: SLIDE_W - MARGIN - 0.6, y: 0.48, w: 0.6, h: 0.3,
           fontSize: 10, color: THEME.muted, align: "right"
         });
-      }
-
-      // Body: paragraphs and lists as bullets, tables as real tables, code as
-      // a tinted block. Each element stacks down the body band in order.
-      let y = 1.3;
-      let bodyLeft = MARGIN;
-      let bodyWidth = CONTENT_W;
-      for (const block of group) {
-        if (block.type === "paragraph" || block.type === "quote") {
-          const text = flattenMath(block.text || "");
-          const size = fitSize(text, { base: 18, min: 13, lines: 4 });
-          const height = Math.max(0.6, (estimateLines(text, size) * size) / 72 + 0.12);
-          if (y + height > SLIDE_H - 0.55) break;
-          slide.addText(text, {
-            x: bodyLeft, y, w: bodyWidth, h: height,
-            fontSize: size, color: block.type === "quote" ? THEME.muted : THEME.ink,
-            italic: block.type === "quote", fit: "shrink", valign: "top",
-            ...(block.type === "quote" ? { fill: { color: THEME.code } } : {})
-          });
-          y += height + 0.25;
-        } else if (block.type === "list") {
-          const size = fitSize(block.items.join(""), { base: 17, min: 12, lines: 9 });
-          const items = block.items.map((item) => flattenMath(item));
-          const lines = items.reduce((sum, item) => sum + estimateLines(item, size), 0);
-          const height = Math.max(0.7, (lines * size * 1.35) / 72);
-          if (y + height > SLIDE_H - 0.55) break;
-          slide.addText(items.map((item) => ({
-            text: item,
-            options: { bullet: block.ordered ? { type: "number" } : true, breakLine: true, paraSpaceAfter: 6 }
-          })), {
-            x: bodyLeft, y, w: bodyWidth, h: height,
-            fontSize: size, color: THEME.ink, fit: "shrink", valign: "top"
-          });
-          y += height + 0.25;
-        } else if (block.type === "table") {
-          const head = block.head;
-          const rows = block.rows.slice(0, 8);
-          const rowsAll = [
-            head.map((cell) => ({ text: flattenMath(cell), options: { bold: true, color: "FFFFFF", fill: { color: THEME.accent } } })),
-            ...rows.map((row) => row.map((cell) => ({ text: flattenMath(cell), options: { color: THEME.ink } })))
-          ];
-          const rowHeight = 0.42;
-          const height = rowHeight * rowsAll.length;
-          if (y + height > SLIDE_H - 0.55) break;
-          // Column widths must be given in inches and must sum to the slide's
-          // body width — addTable's own auto layout overflows the canvas when
-          // it measures a long header cell.
-          const columns = Math.max(head.length, 1);
-          const colW = bodyWidth / columns;
-          slide.addTable(rowsAll, {
-            x: bodyLeft, y,
-            colW: Array.from({ length: columns }, () => colW),
-            fontSize: 13, border: { type: "solid", color: THEME.rule, pt: 1 },
-            valign: "middle", autoPage: false
-          });
-          y += height + 0.3;
-        } else if (block.type === "code") {
-          const lines = block.text.split("\n").slice(0, 12);
-          const size = 11;
-          const height = Math.max(0.9, (lines.length * size * 1.55) / 72 + 0.3);
-          if (y + height > SLIDE_H - 0.55) break;
-          slide.addText(lines.join("\n"), {
-            x: bodyLeft, y, w: bodyWidth, h: height,
-            fontSize: size, fontFace: "Consolas", color: THEME.ink,
-            fill: { color: THEME.code }, valign: "top", lineSpacingMultiple: 1.1
-          });
-          y += height + 0.25;
-        } else if (block.type === "math") {
-          // A deck is not a paper: an inline, readable spelling beats a
-          // half-rendered formula, and PowerPoint's equation editor would not
-          // accept the OMML an answer's TeX produces.
-          slide.addText(flattenMath(`$$${block.tex}$$`), {
-            x: bodyLeft, y, w: bodyWidth, h: 0.7,
-            fontSize: 14, fontFace: "Cambria Math", color: THEME.muted, italic: true
-          });
-          y += 0.9;
-        }
-      }
-      // Footer: the deck's own name, quiet, bottom-left.
-      slide.addText(title, {
-        x: MARGIN, y: SLIDE_H - 0.42, w: CONTENT_W, h: 0.25,
-        fontSize: 9, color: THEME.rule
       });
-    });
+    }
   }
 
   // A deck with no sections at all still gets a body slide, so the file is

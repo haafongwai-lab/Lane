@@ -3,7 +3,7 @@ import path from "node:path";
 import { dataDir, DEFAULT_PORT } from "./config.js";
 import { DEFAULT_RULES } from "./redact.js";
 import { DEFAULT_EGRESS_MODE, normalizeEgressMode } from "./egress.js";
-import { writeJSON } from "./agents/store.js";
+import { archiveCorrupt, writeJSON } from "./agents/store.js";
 import { crossProcessLock } from "./accounts.js";
 
 // Gateway settings the desktop app can change at runtime: the port, the DSH
@@ -174,12 +174,22 @@ export async function writeSetting(patch, env = process.env) {
 // in it, so the next write does not carry them forward.
 async function mergeSettings(patch, env) {
   let stored = {};
+  let parsed = false;
   try {
     stored = JSON.parse(await fs.readFile(file(env), "utf8"));
+    parsed = true;
   } catch (error) {
     if (error?.code !== "ENOENT" && !(error instanceof SyntaxError)) throw error;
+    // The next write would otherwise replace a hand-edited or truncated file
+    // with a clean one. Keep the bytes the user had before that happens.
+    if (error instanceof SyntaxError) await archiveCorrupt(file(env));
   }
-  if (!stored || typeof stored !== "object" || Array.isArray(stored)) stored = {};
+  if (!stored || typeof stored !== "object" || Array.isArray(stored)) {
+    // Valid JSON of the wrong shape is damaged too: a list, a string or null
+    // would be replaced by the first settings write just as silently.
+    if (parsed) await archiveCorrupt(file(env));
+    stored = {};
+  }
   delete stored.source;
   // Drop the retired master switch on the next write. Left in place it would
   // keep telling an older build to override the detail rules the user can see.

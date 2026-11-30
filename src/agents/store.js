@@ -18,6 +18,24 @@ export async function writeState(state, env = process.env) {
   await fs.rename(temp, target);
 }
 
+/**
+ * Keep a broken configuration beside the one Lane is about to replace.
+ *
+ * Several stores recover from a parse failure by reading defaults and then
+ * write a fresh document on the next change. Without this copy the user's
+ * bytes are gone at that first write; with it, the original stays for repair
+ * or forensics under `<file>.corrupt`. Best-effort on purpose: a failed copy
+ * must not turn the recovery itself into an error.
+ */
+export async function archiveCorrupt(filePath) {
+  try {
+    await fs.copyFile(filePath, `${filePath}.corrupt`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function readJSON(filePath) {
   try {
     const value = JSON.parse(await fs.readFile(filePath, "utf8"));
