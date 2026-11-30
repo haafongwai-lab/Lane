@@ -408,3 +408,52 @@ test("a router-shaped provider still runs the claim under its outbound guard", a
   assert.equal(run.results[0].status, "done");
   assert.ok(guarded.length >= 1, "the claim ran inside the owning provider's egress window");
 });
+
+test("a settings save does not wait for a check-in round", async () => {
+  // The round used to hold the cross-process lock for its whole network life
+  // (session, token refresh and two HTTP calls per account), and the settings
+  // save queued behind it on the same lane: the page froze until the round was
+  // done, and a `lane checkin` in a terminal failed after LOCK_WAIT_MS. The
+  // round now writes through a short merge under the lock.
+  const { env } = await tempEnv();
+  const accounts = [1, 2, 3].map((n) => ({ id: `uid-${n}`, label: `a${n}`, enabled: true }));
+  const provider = {
+    accounts: async () => accounts,
+    session: async (id) => {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      return { id, auth: { access: "x" }, hooks: {} };
+    },
+    refreshIfNeeded: async () => ({}),
+    baseURL: async () => "https://example.test/v2",
+    siteOf: async () => "workbuddy"
+  };
+  let roundFinished = false;
+  const round = runCheckins({
+    provider,
+    env,
+    now: at("2026-10-22T10:00:00"),
+    fetchImpl: responder().fetchImpl
+  }).finally(() => { roundFinished = true; });
+
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  const settings = await updateSettings({ hour: 11 }, env);
+  assert.equal(settings.hour, 11);
+  assert.equal(roundFinished, false, "the save returned while the round was still claiming");
+
+  const outcome = await round;
+  assert.equal(outcome.results.length, 3);
+  const state = await readCheckin(env);
+  assert.equal(state.settings.hour, 11, "the round's write merged over the file instead of restoring its old snapshot");
+  assert.ok(state.accounts["uid-1"], "the round's own rows still landed");
+});
+
+test("a damaged check-in file is kept before the next write replaces it", async () => {
+  // The reader fell back to the defaults (enabled, 09:00) without keeping the
+  // bytes, so the first save silently re-enabled the schedule and dropped every
+  // account's record. Settings and the chat store already archive this way.
+  const { env, dir } = await tempEnv();
+  await fs.writeFile(path.join(dir, "checkin.json"), "{ broken", "utf8");
+  const state = await readCheckin(env);
+  assert.equal(state.settings.enabled, true, "the defaults still answer the scheduler");
+  assert.equal(await fs.readFile(path.join(dir, "checkin.json.corrupt"), "utf8"), "{ broken");
+});

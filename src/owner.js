@@ -19,12 +19,47 @@ const SEAT_HEARTBEAT_MS = 60 * 1000;
 
 const heartbeats = new Map();
 
+/** Whether the seat still names this process. */
+async function seatNamesUs(file) {
+  const current = parsePid(await fs.readFile(file, "utf8").catch(() => ""));
+  return current === process.pid;
+}
+
+/**
+ * Touch the seat, but only while it is still ours.
+ *
+ * The heartbeat used to `utimes` the file unconditionally. Once another process
+ * has taken the seat over, that is worse than useless: it keeps the *new* owner's
+ * claim looking freshly heartbeated on behalf of a process that no longer serves
+ * it, so a third start is refused after the real owner died, and this one keeps
+ * serving while believing it owns a seat that names someone else. A lost seat
+ * therefore stops the heartbeat instead of propping it up.
+ */
+async function refreshHeartbeat(file) {
+  if (!(await seatNamesUs(file))) {
+    stopHeartbeat(file);
+    return false;
+  }
+  await fs.utimes(file, new Date(), new Date()).catch(() => {});
+  return true;
+}
+
+/**
+ * Re-assert the seat right now — on a system resume, a laptop that slept past
+ * SEAT_STALE_MS would otherwise leave the claim looking abandoned until the next
+ * minute's beat, and a start in that window takes the seat from a process that
+ * is alive and about to keep writing the journal.
+ */
+export async function refreshSeat(env = process.env) {
+  return refreshHeartbeat(path.join(dataDir(env), "lane.pid"));
+}
+
 function startHeartbeat(file) {
   stopHeartbeat(file);
   // A touch, not a rewrite: the claim's content stays, only its freshness
   // moves. unref'd, so the timer never holds the process open.
   const timer = setInterval(() => {
-    fs.utimes(file, new Date(), new Date()).catch(() => {});
+    refreshHeartbeat(file).catch(() => {});
   }, SEAT_HEARTBEAT_MS);
   timer.unref?.();
   heartbeats.set(file, timer);

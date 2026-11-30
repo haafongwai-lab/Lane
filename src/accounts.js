@@ -56,7 +56,16 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // also touches the lock at the start of work, so the window is measured from
 // the moment it claimed the seat, not from some earlier file timestamp.
 const LOCK_STALE_MS = 120_000;
-const LOCK_WAIT_MS = 15_000;
+// How long a caller waits at all. A dead holder's lock cannot be broken before
+// LOCK_STALE_MS, so a budget shorter than that window could never recover on
+// its own: the caller always gave up first ("locked by another Lane") and left
+// the file wedged until someone tried again two minutes later.
+const LOCK_WAIT_MS = LOCK_STALE_MS + 15_000;
+// How long a caller waits while the holder is visibly alive. A heartbeat moves
+// the lock's mtime every few seconds, so a moving timestamp proves there is
+// someone to wait for — and waiting the full dead-lease window for a healthy
+// holder would only block the caller for two minutes to reach the same refusal.
+const LOCK_LIVE_WAIT_MS = 15_000;
 
 export async function crossProcessLock(
   key,
@@ -69,8 +78,13 @@ export async function crossProcessLock(
   // broken and re-taken while its old holder is still finishing up, and the
   // old holder's unconditional rm then deleted the new holder's seat.
   const token = `${process.pid} ${randomUUID()}`;
+  // Whether the lock's mtime has moved while we waited: a heartbeat is the
+  // only thing that moves it, so progress means the holder is alive.
+  let lastMtime = 0;
+  let holderProgress = false;
+  const budget = () => (holderProgress ? Math.min(waitMs, LOCK_LIVE_WAIT_MS) : waitMs);
   const wait = async () => {
-    if (Date.now() - start > waitMs) throw new Error(message);
+    if (Date.now() - start > budget()) throw new Error(message);
     await sleep(75);
   };
   // The lock is created beside the file it guards, so the directory has to
@@ -90,6 +104,8 @@ export async function crossProcessLock(
       if (error?.code !== "EEXIST") throw error;
     }
     const mtime = await fs.stat(lock).then((info) => info.mtimeMs, () => 0);
+    if (mtime && lastMtime && mtime !== lastMtime) holderProgress = true;
+    if (mtime) lastMtime = mtime;
     if (mtime && Date.now() - mtime <= LOCK_STALE_MS) {
       await wait();
       continue;

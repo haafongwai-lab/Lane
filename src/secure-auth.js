@@ -78,7 +78,12 @@ const UNPROTECT_SCRIPT = [
 export async function protectText(text) {
   if (process.platform !== "win32") return text;
   try {
-    return `${PREFIX}${await runPowerShell(PROTECT_SCRIPT, text)}`;
+    const stored = `${PREFIX}${await runPowerShell(PROTECT_SCRIPT, text)}`;
+    // Solved is solved: the flag is what the control status answers "are my
+    // tokens encrypted?" with, so a failure recorded once must not keep saying
+    // "plaintext" after the round trip works again.
+    degradedReason = "";
+    return stored;
   } catch (error) {
     // DPAPI is unavailable (unusual Windows build, policy or PowerShell
     // blocked): keep the app usable; restrictToOwner still limits the file.

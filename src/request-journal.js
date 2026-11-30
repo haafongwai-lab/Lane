@@ -2,7 +2,7 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { processAlive } from "./pid.js";
+import { parsePid, processAlive } from "./pid.js";
 import { billedRates } from "./usage.js";
 import { stallRuns, stallAlarms } from "./cache-stall.js";
 import { kindFromText } from "./error-kind.js";
@@ -196,6 +196,28 @@ export function estimatedCredits(request = {}, price) {
   const cached = Math.min(Number(request.cachedTokens) || 0, input);
   const billable = Math.max(0, input - cached) + (Number(request.outputTokens) || 0);
   return billable / 1_000_000 * price;
+}
+
+// An hour is far longer than any write or compaction on this file; a temp that
+// old is a crash leftover whatever its name says.
+const TEMP_LEAK_MS = 60 * 60 * 1000;
+
+/**
+ * Whether a `*.tmp` beside the journal may still belong to a running writer.
+ *
+ * The name carries the writer's pid (`activity.jsonl.<pid>[.<uuid>.snap].tmp`),
+ * and a live pid plus a fresh mtime is how an in-flight compaction or migration
+ * looks. Everything else — a dead pid, an unparsable name, or a file no writer
+ * has touched for an hour — is a crash leftover.
+ */
+function tempStillInUse(file, rest) {
+  const pid = parsePid(String(rest).split(".")[0]);
+  if (Number.isNaN(pid) || !processAlive(pid)) return false;
+  try {
+    return Date.now() - fs.statSync(file).mtimeMs < TEMP_LEAK_MS;
+  } catch {
+    return false;
+  }
 }
 
 export class RequestJournal {
@@ -404,14 +426,22 @@ export class RequestJournal {
   }
 
   // Crash leftovers from the write-below-rename window. Their pid-suffixed
-  // names are never reused, so nothing else will remove them.
+  // names are never reused, so nothing else will remove them — but the same
+  // shape is written by a *live* writer: compact() and migrateLegacy() name
+  // their in-flight files this way, and a follower's load() runs every time the
+  // owner's log changes, right while the owner may be renaming. Deleting one of
+  // those lost the pinned snapshot the rewrite needs to carry concurrent
+  // appends, so a name is only a leftover when its pid is gone or the file has
+  // sat untouched for an hour (no compaction takes that long).
   cleanupTmp() {
     try {
       const entries = fs.readdirSync(this.dir);
       const prefix = `${path.basename(this.file)}.`;
       for (const entry of entries) {
         if (!entry.startsWith(prefix) || !entry.endsWith(".tmp")) continue;
-        try { fs.rmSync(path.join(this.dir, entry), { force: true }); } catch {}
+        const file = path.join(this.dir, entry);
+        if (tempStillInUse(file, entry.slice(prefix.length))) continue;
+        try { fs.rmSync(file, { force: true }); } catch {}
       }
     } catch {}
   }
@@ -575,8 +605,7 @@ export class RequestJournal {
     // compaction. Mark it explicitly rather than faking a full append counter
     // — with no pending rows that counter used to trigger a bare rewrite with
     // no safe re-read of what another writer appended in the meantime.
-    this.needsCompact = true;
-    this.save();
+    this.markRemoval();
     console.error(`lane: cleared before today - ${removed} row(s) removed, ${this.requests.length} kept`);
     return removed;
   }
@@ -615,8 +644,7 @@ export class RequestJournal {
     }
     this.requests = kept;
     this.rebuildBilledRates();
-    this.needsCompact = true;
-    this.save();
+    this.markRemoval();
     console.error(`lane: deleted by id - ${removed} row(s) of ${drop.size} requested`);
     return removed;
   }
@@ -1006,6 +1034,36 @@ export class RequestJournal {
     this.save();
   }
 
+  /**
+   * Whether this instance may rewrite the log.
+   *
+   * `readOnly` is set when load() could not read the file at start-up (an
+   * indexer or antivirus holding it is the case the failure branch names). The
+   * rows on disk were never loaded, so compacting would rebuild the file from
+   * what arrived afterwards and drop the whole history — the promise there
+   * says the file "stays untouched until it reads again", and this is where it
+   * is kept. Appends are unaffected: a log only grows, so writing below a
+   * header we could not read loses nothing.
+   */
+  canCompact() {
+    return !this.readOnly && !this.shared;
+  }
+
+  /**
+   * Schedules the compaction a removal made necessary, and says so when it
+   * cannot happen. A journal whose file was unreadable at start-up keeps its
+   * deletions in memory only: reporting the removal as done while the rows stay
+   * in the file — and come back on the next load — is the one thing worse than
+   * refusing.
+   */
+  markRemoval() {
+    this.needsCompact = true;
+    if (!this.canCompact()) {
+      console.error(`lane: ${path.basename(this.file)} could not be read at start-up; the removal is applied in memory only and will return after a restart`);
+    }
+    this.save();
+  }
+
   write() {
     // A shared journal follows the owner's file; flushing its own stale
     // snapshot over the owner's newer rows would lose them, so a reader
@@ -1023,7 +1081,7 @@ export class RequestJournal {
     if (!this.pending.size) {
       // Nothing changed, but a compaction may still be due — either an
       // explicit removal or a long run of appends that needs the file trimmed.
-      if (this.needsCompact || this.appends >= COMPACT_AFTER) return this.compact();
+      if (this.canCompact() && (this.needsCompact || this.appends >= COMPACT_AFTER)) return this.compact();
       return;
     }
     const rows = [...this.pending.values()];
@@ -1043,7 +1101,7 @@ export class RequestJournal {
       // reported again, not swallowed by the last outage's flag.
       this.writeFailed = false;
       this.retryDelay = 0;
-      if (this.needsCompact || this.appends >= COMPACT_AFTER) await this.compact();
+      if (this.canCompact() && (this.needsCompact || this.appends >= COMPACT_AFTER)) await this.compact();
     } catch (error) {
       // The rows are put back so the next write carries them; dropping them
       // here would lose a completed request's accounting silently. Putting
@@ -1090,6 +1148,11 @@ export class RequestJournal {
     }
   }
 
+  /** Whether the log file is on disk at all (a fresh journal has none yet). */
+  async logExists() {
+    return fsp.stat(this.file).then(() => true, () => false);
+  }
+
   /**
    * Rewrites the log as one line per surviving row. The replacement is
    * built beside the log and renamed into place, so a crash during the
@@ -1103,6 +1166,10 @@ export class RequestJournal {
    * came from a debounced write in this instance or another writer.
    */
   async compact() {
+    // A file this instance could not read is not one it may replace; see
+    // canCompact(). A shared reader never rewrites either, but it is guarded at
+    // write() — this is the belt for the braces.
+    if (!this.canCompact()) return;
     const target = `${this.file}.${process.pid}.tmp`;
     const snapshot = `${this.file}.${process.pid}.${randomUUID().slice(0, 8)}.snap.tmp`;
     let linked = false;
@@ -1111,6 +1178,20 @@ export class RequestJournal {
       // The link pins the current log's inode under a second name. Appends
       // that land on this.file during the rewrite still reach that inode.
       linked = await fsp.link(this.file, snapshot).then(() => true, () => false);
+      // A volume that refuses hard links (exFAT/FAT32, some network shares, a
+      // restricted ACL) cannot pin the inode, and the tail carry-forward below
+      // would then be skipped without a word — a row appended between the
+      // snapshot and the rename would go to the old inode and be lost by the
+      // rename. owner.js treats the same filesystem limit explicitly for the
+      // seat; here the rewrite is only a space optimisation, so the safe answer
+      // is to leave the log alone and try again later.
+      if (!linked && await this.logExists()) {
+        if (!this.compactBlocked) {
+          this.compactBlocked = true;
+          console.error(`lane: cannot compact ${this.file}: this volume does not support hard links; the log keeps appending and is not rewritten`);
+        }
+        return;
+      }
       // Bytes beyond this offset were appended after the snapshot — those are
       // the ones the rewrite must carry forward. Only reading the tail keeps a
       // deliberate removal from resurrecting old lines still in the snapshot.

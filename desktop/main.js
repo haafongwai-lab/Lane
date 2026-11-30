@@ -8,7 +8,7 @@ import { createControlCenter } from "../src/control-center.js";
 import { createServer } from "../src/server.js";
 import { ProviderRouter } from "../src/provider-router.js";
 import { dataDir } from "../src/config.js";
-import { claimOwnership, releaseOwnership } from "../src/owner.js";
+import { claimOwnership, releaseOwnership, refreshSeat } from "../src/owner.js";
 import { readSettings, writeSettings, writeSetting } from "../src/settings.js";
 import { readState, restrictToOwner, writeTextAtomic } from "../src/agents/store.js";
 import { openableUrl } from "./openable.js";
@@ -1441,6 +1441,21 @@ handleIpc("lane:poster-export", async (_event, payload = {}) => exportPoster(pay
 let systemLocked = false;
 powerMonitor.on("lock-screen", () => { systemLocked = true; });
 powerMonitor.on("unlock-screen", () => { systemLocked = false; });
+
+// A resume is the one moment a live owner's seat can look abandoned: the machine
+// slept past SEAT_STALE_MS, and a start in the minute before the next heartbeat
+// would take the seat from a process that is alive and about to keep writing the
+// journal. Re-assert it at once. A seat that no longer names this process means
+// another Lane owns the data directory now, which must not go unsaid.
+powerMonitor.on("resume", () => {
+  refreshSeat()
+    .then((mine) => {
+      if (!mine && ownsGateway) {
+        console.error("lane: another Lane took the data directory's seat while the machine slept; this process no longer owns it");
+      }
+    })
+    .catch(() => {});
+});
 
 handleIpc("lane:system-state", async () => ({
   // Seconds since the last input; the renderer arms the wake trigger on this.

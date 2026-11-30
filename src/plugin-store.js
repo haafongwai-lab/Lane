@@ -2,10 +2,11 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import zlib from "node:zlib";
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { dataDir } from "./config.js";
 import { readSettings } from "./settings.js";
+import { crossProcessLock } from "./accounts.js";
 import {
   hostsInSource,
   urlsInSource,
@@ -37,6 +38,12 @@ const REGISTRIES = [
   "https://registry.npmjs.org",
   "https://registry.npmmirror.com"
 ];
+
+// Ceilings for what one update may cost in memory: the largest real release
+// here is well under a megabyte, and neither the download nor its expansion may
+// grow with whatever the registry decides to send.
+const MAX_TARBALL_BYTES = 64 * 1024 * 1024;
+const MAX_UNPACKED_BYTES = 64 * 1024 * 1024;
 
 // A registry response names both the tarball and the hash that vouches for
 // it. Trusting its URL means anyone who can alter that response (or win a
@@ -126,6 +133,27 @@ function stagingDir(key, env) {
 
 function backupDir(key, env) {
   return path.join(pluginRoot(env), ".backup", key);
+}
+
+// Installing a plugin is a directory swap: rm and rename over plugins/<key>.
+// Two overlapping calls — the opt-in auto-updater's tick and a user pressing
+// 更新/应用 in the window, or 应用 and 回滚 one after the other — used to
+// interleave those filesystem sequences. Measured on this tree: 17 of 40
+// concurrent stagings left package.json from one release beside index.mjs from
+// another, and a second apply deleted the rollback copy the first had just put
+// in place. Every other store here serialises its read-modify-write; this one
+// now does too, in-process and across processes (a `lane` CLI command sharing
+// the data directory). The download itself stays outside the lock so a slow
+// registry never blocks a rollback.
+const queues = new Map();
+
+function serial(key, env, work) {
+  const target = path.join(pluginRoot(env), key);
+  const previous = queues.get(target) || Promise.resolve();
+  const run = () => crossProcessLock(target, work, { message: "插件目录被另一个 Lane 占用，请稍后重试" });
+  const next = previous.then(run, run);
+  queues.set(target, next.catch(() => {}));
+  return next;
 }
 
 async function exists(file) {
@@ -365,7 +393,18 @@ export async function checkUpdates(env = process.env) {
 
 /** Extract a gzipped npm tarball into a Map of `package/...` -> Buffer. */
 export function untar(gz) {
-  const buf = zlib.gunzipSync(gz);
+  // Decompression is the cheap way to turn a few megabytes into gigabytes; the
+  // real upstream entry files are a few hundred kilobytes, so this cap is two
+  // orders of magnitude above anything a plugin release carries.
+  let buf;
+  try {
+    buf = zlib.gunzipSync(gz, { maxOutputLength: MAX_UNPACKED_BYTES });
+  } catch (error) {
+    if (error?.code === "ERR_BUFFER_TOO_LARGE" || error instanceof RangeError) {
+      throw new Error("插件包解压后过大，已拒绝安装");
+    }
+    throw new Error(`插件包无法解压：${error?.message || error}`);
+  }
   const files = new Map();
   let offset = 0;
   while (offset + 512 <= buf.length) {
@@ -424,22 +463,38 @@ function syntaxCheck(file) {
 // security-sensitive boundary, and the tests pin that it parses but never
 // executes what it writes.
 export async function writeStaged(key, env, files) {
+  // The key becomes a path segment below; a hostile one must not reach a write.
+  if (!PLUGINS[key]) throw new Error(`unknown plugin: ${key}`);
   const dir = stagingDir(key, env);
-  await fs.rm(dir, { recursive: true, force: true });
-  await fs.mkdir(dir, { recursive: true, mode: 0o700 });
-  for (const [name, buffer] of files) {
-    const base = path.basename(name);
-    if (!["index.mjs", "opencode.mjs", "opencode2.mjs", "package.json", "README.md", "LICENSE", "NOTICE.md"].includes(base)) continue;
-    await fs.writeFile(path.join(dir, base), buffer, { mode: 0o600 });
+  const temp = `${dir}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
+  await fs.rm(temp, { recursive: true, force: true });
+  await fs.mkdir(path.dirname(temp), { recursive: true, mode: 0o700 });
+  await fs.mkdir(temp, { recursive: true, mode: 0o700 });
+  try {
+    for (const [name, buffer] of files) {
+      const base = path.basename(name);
+      if (!["index.mjs", "opencode.mjs", "opencode2.mjs", "package.json", "README.md", "LICENSE", "NOTICE.md"].includes(base)) continue;
+      await fs.writeFile(path.join(temp, base), buffer, { mode: 0o600 });
+    }
+    const entry = path.join(temp, "index.mjs");
+    if (!(await exists(entry))) throw new Error("插件包中没有 index.mjs");
+    // Parse, never run: a module that cannot even load must fail here, while
+    // the installed copy is still untouched — without executing its top-level
+    // code ahead of the review the diff is supposed to be.
+    const parsed = await syntaxCheck(entry);
+    if (parsed === false) throw new Error("插件包语法检查未通过，已拒绝安装");
+    // Swap the finished copy in whole. The old code emptied the live staging
+    // directory and then wrote into it, so a crash — or a second staging run —
+    // left it holding files from two releases, and applyUpdate() installed
+    // exactly that mixture. A rename is atomic: a reader sees the previous copy
+    // or the new one, never a half-written blend.
+    await fs.rm(dir, { recursive: true, force: true });
+    await fs.rename(temp, dir);
+    return dir;
+  } catch (error) {
+    await fs.rm(temp, { recursive: true, force: true }).catch(() => {});
+    throw error;
   }
-  const entry = path.join(dir, "index.mjs");
-  if (!(await exists(entry))) throw new Error("插件包中没有 index.mjs");
-  // Parse, never run: a module that cannot even load must fail here, while
-  // the installed copy is still untouched — without executing its top-level
-  // code ahead of the review the diff is supposed to be.
-  const parsed = await syntaxCheck(entry);
-  if (parsed === false) throw new Error("插件包语法检查未通过，已拒绝安装");
-  return dir;
 }
 
 /**
@@ -466,7 +521,19 @@ export async function stageUpdate(key, env = process.env) {
     response = await nativeFetch(tarballUrl, { signal: AbortSignal.timeout(30000), redirect: "manual" });
   }
   if (!response.ok) throw new Error(`下载插件包失败：${response.status}`);
+  // A registry can serve any bytes it likes, and it signs the digest it serves,
+  // so the integrity check below only guards the *transport*, not the publisher.
+  // Bound the body here and the decompressed archive in untar(): an enormous
+  // response would otherwise be buffered whole and expanded in one synchronous
+  // allocation, taking the gateway down with it.
+  const declared = Number(response.headers.get("content-length") || 0);
+  if (declared > MAX_TARBALL_BYTES) {
+    throw new Error(`插件包过大（${declared} 字节），已拒绝下载`);
+  }
   const buffer = Buffer.from(await response.arrayBuffer());
+  if (buffer.length > MAX_TARBALL_BYTES) {
+    throw new Error(`插件包过大（${buffer.length} 字节），已拒绝下载`);
+  }
   if (!verifyIntegrity(buffer, latest.integrity)) {
     throw new Error("插件包校验失败：SHA-512 与 registry 不一致，已拒绝安装");
   }
@@ -476,7 +543,9 @@ export async function stageUpdate(key, env = process.env) {
   const after = files.get("package/index.mjs")?.toString("utf8") || "";
   if (!after) throw new Error("插件包中没有 index.mjs");
   const publishedAt = await publishedTime(key, latest.version, env);
-  await writeStaged(key, env, files);
+  // Only the filesystem swap is serialised: the download above may take half a
+  // minute, and holding the plugin's lock for it would make a rollback fail.
+  await serial(key, env, () => writeStaged(key, env, files));
   return {
     key,
     title: info.title,
@@ -544,11 +613,22 @@ async function backupCurrent(key, env) {
   return true;
 }
 
-/** Apply the staged copy, keeping the previous external copy for rollback. */
+/**
+ * Apply the staged copy, keeping the previous external copy for rollback.
+ *
+ * The swap runs under the plugin's lock: a second apply would otherwise move
+ * the freshly installed copy into `.backup` and delete the rollback copy the
+ * first one had just preserved (measured: 3 of 40 overlapping applies ended in
+ * an EPERM rename for the user while the update itself had already landed).
+ */
 export async function applyUpdate(key, env = process.env) {
   // Validate the key before anything else: the staging and external paths are
   // joined from it, and a hostile key must not reach a rename or a rm.
   if (!PLUGINS[key]) throw new Error(`unknown plugin: ${key}`);
+  return serial(key, env, () => applyStaged(key, env));
+}
+
+async function applyStaged(key, env) {
   const stage = stagingDir(key, env);
   if (!(await exists(path.join(stage, "index.mjs")))) {
     throw new Error("没有待安装的插件，请先检查更新");
@@ -621,6 +701,10 @@ export async function rollbackPlugin(key, env = process.env) {
   // "unknown plugin" check at the bottom ran *after* the directory was
   // already gone — a hostile key could name any folder on the machine.
   if (!PLUGINS[key]) throw new Error(`unknown plugin: ${key}`);
+  return serial(key, env, () => rollbackNow(key, env));
+}
+
+async function rollbackNow(key, env) {
   const backup = backupDir(key, env);
   const external = externalDir(key, env);
   const currentVersion = await dirVersion(external);

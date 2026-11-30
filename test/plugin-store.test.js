@@ -145,3 +145,38 @@ test("rollback with a traversal key refuses before deleting anything", async (t)
   await assert.rejects(() => rollbackPlugin("../victim", env), /unknown plugin/);
   assert.equal(await fs.readFile(path.join(victim, "keep.txt"), "utf8"), "still here");
 });
+
+test("two stagings at once cannot leave a mixed copy", async (t) => {
+  // Staging used to empty the live directory and then write into it. Two
+  // overlapping runs — the auto-updater's tick and a user pressing 更新 — left
+  // index.mjs from one release beside package.json from another (measured: 17
+  // of 40 pairs), and applyUpdate() installed exactly that mixture: the version
+  // the page reported was not the code that ran.
+  const env = await tempEnv(t);
+  const filesOf = (tag) => new Map([
+    ["package/index.mjs", Buffer.from(`export const tag = "${tag}";\n`)],
+    ["package/package.json", Buffer.from(JSON.stringify({ version: tag }))]
+  ]);
+  await Promise.allSettled([
+    writeStaged("trae-auth", env, filesOf("0.0.1")),
+    writeStaged("trae-auth", env, filesOf("0.0.2"))
+  ]);
+  const dir = path.join(pluginRoot(env), ".staging", "trae-auth");
+  const source = await fs.readFile(path.join(dir, "index.mjs"), "utf8");
+  const pkg = JSON.parse(await fs.readFile(path.join(dir, "package.json"), "utf8"));
+  assert.match(source, new RegExp(`tag = "${pkg.version.replaceAll(".", "\\.")}"`),
+    "the entry and the manifest come from the same release");
+});
+
+test("a staging run that fails leaves the previous copy in place", async (t) => {
+  const env = await tempEnv(t);
+  await writeStaged("trae-auth", env, new Map([
+    ["package/index.mjs", Buffer.from("export default 1;\n")]
+  ]));
+  await assert.rejects(
+    () => writeStaged("trae-auth", env, new Map([["package/index.mjs", Buffer.from("not javascript {{{")]])),
+    /语法/
+  );
+  const staged = await fs.readFile(path.join(pluginRoot(env), ".staging", "trae-auth", "index.mjs"), "utf8");
+  assert.equal(staged, "export default 1;\n", "the good copy was not emptied by the failed run");
+});

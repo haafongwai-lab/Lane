@@ -1061,3 +1061,103 @@ test("a deleted id appended during compaction does not come back", async (t) => 
   assert.ok(ids.includes("keep"));
   assert.ok(!ids.includes("drop"), "the deleted row stayed deleted");
 });
+
+test("a follower's load leaves a live writer's compaction files alone", async (t) => {
+  // cleanupTmp() removed every `activity.jsonl.*.tmp` on load, and a follower's
+  // load runs on each change of the owner's log — right while the owner may be
+  // compacting. Deleting the pinned snapshot there lost the rows the rewrite
+  // was supposed to carry forward; deleting the target made the rename fail.
+  const dir = tempDir(t);
+  const alive = await livePid();
+  t.after(() => alive.kill());
+  const target = path.join(dir, `activity.jsonl.${alive.pid}.tmp`);
+  const snapshot = path.join(dir, `activity.jsonl.${alive.pid}.deadbeef.snap.tmp`);
+  fs.writeFileSync(target, "");
+  fs.writeFileSync(snapshot, "");
+  fs.writeFileSync(path.join(dir, "activity.jsonl"), `${JSON.stringify({ id: "a", startedAt: 1, status: "complete" })}
+`);
+
+  new RequestJournal({ dir, shared: true });
+
+  assert.equal(fs.existsSync(target), true, "a live writer's rewrite target survives");
+  assert.equal(fs.existsSync(snapshot), true, "the pinned snapshot survives");
+});
+
+test("a dead writer's temp is still cleaned on load", async (t) => {
+  const dir = tempDir(t);
+  const gone = await deadPid();
+  const leftover = path.join(dir, `activity.jsonl.${gone}.tmp`);
+  const snapshot = path.join(dir, `activity.jsonl.${gone}.deadbeef.snap.tmp`);
+  fs.writeFileSync(leftover, "");
+  fs.writeFileSync(snapshot, "");
+  new RequestJournal({ dir });
+  assert.equal(fs.existsSync(leftover), false);
+  assert.equal(fs.existsSync(snapshot), false);
+});
+
+test("a volume without hard links declines to compact instead of losing an append", async (t) => {
+  // The rewrite renames over the log; without the pinned inode, a row another
+  // writer appended during that window goes to the old file and vanishes. The
+  // rewrite is only a space optimisation, so the safe answer is not to run it —
+  // owner.js handles the same filesystem limit explicitly for the seat.
+  const dir = tempDir(t);
+  const journal = new RequestJournal({ dir });
+  writeLog(dir, [{ id: "keep", startedAt: Date.now(), status: "complete", project: "p" }]);
+  journal.load();
+
+  const log = path.join(dir, "activity.jsonl");
+  const realLink = fsp.link;
+  fsp.link = async () => {
+    // An append lands at the moment the snapshot should have been taken.
+    fs.appendFileSync(log, `${JSON.stringify({ id: "during", startedAt: Date.now(), status: "complete", project: "p" })}
+`);
+    const error = new Error("hard links are not supported here");
+    error.code = "EPERM";
+    throw error;
+  };
+  try {
+    await journal.compact();
+  } finally {
+    fsp.link = realLink;
+  }
+
+  const ids = readLog(dir).map((row) => row.id);
+  assert.ok(ids.includes("keep"));
+  assert.ok(ids.includes("during"), "the concurrent append survives because no rewrite ran");
+});
+
+test("an unreadable journal is never rewritten, even when a removal asks for it", async (t) => {
+  // load() says the file "stays untouched until it reads again", but readOnly
+  // was never consulted: the next compaction rebuilt the log from the handful
+  // of rows in memory and dropped every row it had failed to read.
+  const dir = tempDir(t);
+  const log = path.join(dir, "activity.jsonl");
+  const history = JSON.stringify({ id: "old", startedAt: Date.now() - 3600_000, status: "complete" });
+  fs.writeFileSync(log, `${history}
+`);
+
+  const realRead = fs.readFileSync;
+  const file = log;
+  let failures = 1;
+  fs.readFileSync = function (target, ...rest) {
+    if (String(target) === file && failures > 0) {
+      failures -= 1;
+      throw Object.assign(new Error("resource busy"), { code: "EBUSY" });
+    }
+    return realRead.call(this, target, ...rest);
+  };
+  let journal;
+  try {
+    journal = new RequestJournal({ dir });
+  } finally {
+    fs.readFileSync = realRead;
+  }
+  assert.equal(journal.requests.length, 0, "nothing was read");
+
+  // A clear is a removal, which schedules a compaction.
+  journal.clearBeforeToday();
+  await journal.flush();
+
+  assert.equal(fs.readFileSync(log, "utf8"), `${history}
+`, "the unreadable file is left exactly as it was");
+});

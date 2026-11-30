@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { dataDir } from "./config.js";
-import { writeJSON } from "./agents/store.js";
+import { archiveCorrupt, writeJSON } from "./agents/store.js";
 import { crossProcessLock } from "./accounts.js";
 import { creditWindowOf } from "./credit-window.js";
 
@@ -34,19 +34,20 @@ const DEFAULT_SETTINGS = { enabled: true, hour: 9, minute: 0 };
 
 const queues = new Map();
 
-// A forced run from the window and the scheduler's tick read the file, claim
-// and write back; run at the same moment, the later write loses the earlier
-// one's results. Serialised per data directory — the in-process queue orders
-// this Lane's runs, and the cross-process lock (the same one accounts.json
-// uses) keeps a `lane checkin` in a terminal from claiming against the
-// gateway's tick in another process.
-function serial(env, work) {
-  const key = fileOf(env);
+// Read-modify-write on one file must be ordered inside this process — that part
+// is unchanged. `key` lets a long-running round queue on its own lane: a settings
+// save must not wait for the network work of a round that holds no lock.
+function ordered(env, work, key = fileOf(env)) {
   const previous = queues.get(key) || Promise.resolve();
-  const run = () => crossProcessLock(key, work);
-  const next = previous.then(run, run);
+  const next = previous.then(work, work);
   queues.set(key, next.catch(() => {}));
   return next;
+}
+
+// A settings save or a forget is a short read-and-write, so it also takes the
+// cross-process lock (a `lane checkin` in a terminal vs the gateway's tick).
+function serial(env, work) {
+  return ordered(env, () => crossProcessLock(fileOf(env), work));
 }
 
 function fileOf(env) {
@@ -74,6 +75,12 @@ export async function readCheckin(env = process.env) {
     settings.enabled = settings.enabled !== false;
     return { settings, accounts: parsed?.accounts && typeof parsed.accounts === "object" ? parsed.accounts : {} };
   } catch {
+    // A damaged file is kept before the next write replaces it, exactly as the
+    // settings and chat stores do. Without the copy the fallback below would
+    // silently re-enable the schedule (its default is "on at 09:00") and drop
+    // every account's record on the first save.
+    console.error(`lane: ${FILE} is not valid JSON; keeping the broken copy as ${FILE}.corrupt`);
+    await archiveCorrupt(fileOf(env));
     return { settings: { ...DEFAULT_SETTINGS }, accounts: {} };
   }
 }
@@ -259,9 +266,40 @@ function looksCheckedIn(status, now = new Date()) {
  * Claims today's check-in for every account that is switched on, once per
  * day, after the configured local time. A failure is retried half an hour
  * later; the whole run is idempotent, so a restart never double-claims.
+ *
+ * The round is ordered against every other round and settings save in this
+ * process, but it does not hold the cross-process file lock while it talks to
+ * the network. It used to: a claim is session + token refresh + two HTTP calls
+ * per account (15 s abort each), so the lock was held for minutes, and a
+ * `lane checkin` in a terminal — or the window's own save — either waited for
+ * the whole round or failed after LOCK_WAIT_MS with "accounts file is locked by
+ * another Lane". The file is only touched in commit(), which re-reads and
+ * merges under the lock, so two processes claiming the same account at once
+ * still cannot lose each other's record; WorkBuddy answers the second claim
+ * with "already checked in", which is recorded as done.
  */
 export function runCheckins(options = {}) {
-  return serial(options.env || process.env, () => claimRound(options));
+  const env = options.env || process.env;
+  // Rounds are ordered among themselves only: queueing them on the same lane as
+  // the settings write made a save wait for the whole round (measured: 11.5 s),
+  // which is the freeze this refactor exists to remove.
+  return ordered(env, () => claimRound(options), `${fileOf(env)}:round`);
+}
+
+/**
+ * Writes the round's records.
+ *
+ * Re-reading inside the lock is what keeps a concurrent settings save (or a
+ * round from another process) from being overwritten by a snapshot this round
+ * read minutes ago: only the rows this round measured are merged in.
+ */
+async function commit(env, entries) {
+  if (!entries.size) return null;
+  return crossProcessLock(fileOf(env), async () => {
+    const state = await readCheckin(env);
+    for (const [id, record] of entries) state.accounts[id] = record;
+    return writeCheckin(state, env);
+  }, { message: "签到记录被另一个 Lane 占用，请稍后重试" });
 }
 
 async function claimRound({
@@ -281,6 +319,10 @@ async function claimRound({
   const minutes = now.getHours() * 60 + now.getMinutes();
   const due = minutes >= settings.hour * 60 + settings.minute;
   const results = [];
+  // Rows this round measured, written once at the end (see commit()). Nothing
+  // is written into `state` directly: that snapshot was read before the network
+  // work and would carry a stale settings object over a save that landed since.
+  const entries = new Map();
   if (!settings.enabled && !force) {
     return { skipped: "check-in is switched off", settings, results };
   }
@@ -348,7 +390,7 @@ async function claimRound({
         error: "",
         nextTryAt: ""
       };
-      state.accounts[account.id] = skipEntry;
+      entries.set(account.id, skipEntry);
       results.push({ id: account.id, label: account.label, ...skipEntry });
       continue;
     }
@@ -361,10 +403,10 @@ async function claimRound({
       error: outcome.ok ? "" : outcome.message || "check-in failed",
       nextTryAt: outcome.ok ? "" : new Date(now.getTime() + RETRY_MS).toISOString()
     };
-    state.accounts[account.id] = entry;
+    entries.set(account.id, entry);
     results.push({ id: account.id, label: account.label, ...entry });
   }
-  await writeCheckin(state, env);
+  await commit(env, entries);
   return { settings, results };
 }
 

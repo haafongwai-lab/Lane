@@ -5,7 +5,7 @@ import fss from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
-import { claimOwnership, releaseOwnership } from "../src/owner.js";
+import { claimOwnership, refreshSeat, releaseOwnership } from "../src/owner.js";
 import { parsePid } from "../src/pid.js";
 
 function tempEnv(t) {
@@ -144,4 +144,20 @@ test("a volume without hard-link support still claims the seat", async (t) => {
   } finally {
     fs.link = realLink;
   }
+});
+
+test("the heartbeat stops touching a seat that no longer names this process", async (t) => {
+  // The heartbeat used to `utimes` the seat unconditionally. After a takeover
+  // that refreshed the *other* process's claim on its behalf: a third start was
+  // refused as if the new owner were still alive after it died, and this process
+  // kept serving on a seat that named someone else.
+  const { env } = tempEnv(t);
+  const seat = await claimOwnership(env);
+  assert.equal(seat.claimed, true);
+  assert.equal(await refreshSeat(env), true, "our own seat is refreshed");
+
+  await fs.writeFile(pidFile(env), "424242\n", "utf8");
+  assert.equal(await refreshSeat(env), false, "a seat naming another process is not ours");
+  assert.equal(await fs.readFile(pidFile(env), "utf8"), "424242\n", "and is left exactly as written");
+  await releaseOwnership(env);
 });
