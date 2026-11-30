@@ -94,6 +94,14 @@ test("account masking reaches the route and health cards too", () => {
   assert.match(app, /renderAccounts\(\);\s*renderAccountIdentity\(\)/);
 });
 
+test("the ZCode switch does not ask for a restart the client does not need", () => {
+  // ZCode 3.14 on re-reads provider_config.json every second while it runs, so
+  // a connect is already live. The chip used to say "请重启客户端", which was
+  // wrong for every user on a current build.
+  assert.match(app, /"ZCode 已接入"/);
+  assert.doesNotMatch(app, /ZCode 已接入，请重启/);
+});
+
 test("the run-now check-in action is quiet chrome, not a second primary button", () => {
   const css = fs.readFileSync(path.join(HERE, "..", "desktop", "styles.css"), "utf8");
   const block = css.slice(css.indexOf(".checkin-now {"), css.indexOf(".checkin-now[disabled]"));

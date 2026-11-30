@@ -413,7 +413,7 @@ $("#refresh-models").addEventListener("click", () => refresh());
 const AGENT_TOGGLES = [
   ["codex-connect", "codex", "codex", "Codex 已接入，请新建会话", "Codex 已断开"],
   ["claude-connect", "claudeDesktop", "claude-desktop", "Claude Desktop 已接入，请重启客户端", "Claude Desktop 已断开"],
-  ["zcode-connect", "zcode", "zcode", "ZCode 已接入，请重启客户端", "ZCode 已断开"],
+  ["zcode-connect", "zcode", "zcode", "ZCode 已接入", "ZCode 已断开"],
   ["vscode-connect", "vscode", "vscode", "VS Code 已接入，请重载窗口", "VS Code 已断开"],
   ["dsh-connect", "dsh", "dsh", "DeepSeek Harness 已接入，请重启客户端", "DeepSeek Harness 已断开"]
 ];
