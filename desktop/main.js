@@ -15,7 +15,7 @@ import { openableUrl } from "./openable.js";
 import { openMcpSession } from "../src/mcp-session.js";
 import { readServers } from "../src/mcp-servers.js";
 import { readConsolePrefs, writeConsolePrefs } from "../src/console-prefs.js";
-import { loadStore, upsertSession, removeSession, renameSession, replaceStore, setActiveSession } from "../src/chat-store.js";
+import { loadStore, upsertSession, removeSession, renameSession, replaceStore, setActiveSession, importedSessions, IMPORT_LIMITS } from "../src/chat-store.js";
 import { createLocalTools, WRITE_TOOL_DEFS, WRITE_TOOL_LABELS, executeWriteTool } from "../src/console-tools.js";
 import { DOC_FORMATS, toHtml, toDocx, toXlsx, readBlocks } from "../src/doc-export.js";
 import { toPptx } from "../src/ppt-export.js";
@@ -389,24 +389,34 @@ function controlHeaders(extra = {}) {
   // This is the only place a follower's credential leaves the process, so the
   // gate belongs here rather than at each call site.
   if (!ownsGateway && !followerVerified) return { ...extra };
-  return { [CONTROL_TOKEN_HEADER]: readControlTokenSync(), ...extra };
+  const token = readControlTokenSync();
+  // A token that is not read yet is omitted, not sent as the string "null":
+  // fetch serialises a null header value into the four characters "null",
+  // which the gateway rejects as a credential and which also makes a failure
+  // look like a wrong token in the log. Sending nothing is the honest shape.
+  if (!token) return { ...extra };
+  return { [CONTROL_TOKEN_HEADER]: token, ...extra };
 }
 
 // A cached read: the token file only changes when it is re-created, and the
 // status poll runs every few seconds — the sync read keeps the callers
 // synchronous-shaped without a token fetch on every tick.
 let controlTokenCache;
+let controlTokenPending = false;
 function readControlTokenSync() {
-  if (controlTokenCache === undefined) {
+  if (controlTokenCache === undefined && !controlTokenPending) {
     // The async read lands on the next tick; the first poll may go out
     // without a token and be refused, which the caller already treats as
     // "gateway not ready". A failed read stays undefined so the next tick
     // tries again — caching null here made one failed read permanent, and
     // every forwarded write kept 403ing until the app restarted.
-    ensureControlToken().then((token) => { controlTokenCache = token; }).catch(() => { controlTokenCache = undefined; });
-    controlTokenCache = null;
+    controlTokenPending = true;
+    ensureControlToken()
+      .then((token) => { controlTokenCache = token; })
+      .catch(() => { controlTokenCache = undefined; })
+      .finally(() => { controlTokenPending = false; });
   }
-  return controlTokenCache;
+  return controlTokenCache ?? null;
 }
 
 async function ownerWrite(pathname, body, { timeoutMs = 15_000 } = {}) {
@@ -696,12 +706,17 @@ function createWindow() {
   };
   // The app never needs to navigate away from its own file. If a future link,
   // redirect or injected page tries, close the hole before it can inherit the
-  // preload IPC bridge. External URLs use the same allowlist as window.open.
+  // preload IPC bridge.
+  //
+  // A blocked navigation does NOT also open the browser. The page's own link
+  // handler already asks the main process for that (lane:open-url), and doing
+  // it here as well turned `location.href = <allowlisted host>` into an
+  // unlimited, gesture-free way to launch the system browser from script — a
+  // redirect loop could open tabs as fast as the loop runs. Navigation is now
+  // deny-only; the single deliberate path is the explicit call.
   const blockNavigation = (event, url) => {
     if (sameRenderer(url)) return;
     event.preventDefault();
-    const allowed = openableUrl(url);
-    if (allowed) shell.openExternal(allowed);
   };
   window.webContents.on("will-navigate", blockNavigation);
   window.webContents.on("will-redirect", blockNavigation);
@@ -726,15 +741,29 @@ function createWindow() {
     if (details?.requestingUrl && !sameRenderer(details.requestingUrl)) return false;
     return sameRenderer(contents.getURL());
   };
+  // `media` covers the microphone as well as the camera: it is one permission
+  // string for both. Granting it on the permission alone handed
+  // `getUserMedia({ audio: true })` a live microphone with no system prompt —
+  // and this page ships a large vendored UMD bundle plus a WASM runtime, none
+  // of which has any business recording. The camera page asks for video only
+  // (camera.js passes `audio: false`), so audio is refused outright rather
+  // than relying on the caller not to ask.
+  const videoOnly = (details) => {
+    // A request that names no media type at all is the older/short form; it is
+    // the camera page's own shape, so it stays allowed.
+    const types = Array.isArray(details?.mediaTypes) ? details.mediaTypes : null;
+    if (types && types.length) return types.every((type) => type === "video");
+    return details?.mediaType !== "audio";
+  };
   // Electron's request signature is (webContents, permission, callback, details).
   // The callback must come third: declaring details third made `callback` the
   // details object, so every getUserMedia request died in the main process with
   // "callback is not a function" and the camera never opened.
   window.webContents.session.setPermissionRequestHandler((contents, permission, callback, details) => {
-    callback(permission === "media" && ownMainFrame(contents, details));
+    callback(permission === "media" && videoOnly(details) && ownMainFrame(contents, details));
   });
   window.webContents.session.setPermissionCheckHandler((contents, permission, requestingOrigin, details) => {
-    return permission === "media" && ownMainFrame(contents, details);
+    return permission === "media" && videoOnly(details) && ownMainFrame(contents, details);
   });
   // Tell the renderer which platform it is on before the stylesheet lays out:
   // the reserved titlebar strip exists only where the OS draws a titlebar.
@@ -787,11 +816,11 @@ function createWindow() {
   window.on("maximize", () => {
     if (resizing) window.unmaximize();
   });
-  window.webContents.setWindowOpenHandler(({ url }) => {
-    const allowed = openableUrl(url);
-    if (allowed) shell.openExternal(allowed);
-    return { action: "deny" };
-  });
+  // A window.open from the page is refused outright. Nothing in the renderer
+  // uses it — every real link goes through lane:open-url, where the allowlist
+  // and the throttle live — so the only thing this handler could still do is
+  // let a script launch the system browser without a click.
+  window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
 }
 
 function createTray() {
@@ -1515,6 +1544,12 @@ handleIpc("lane:wake-display", async () => {
   return { ok: spawned.ok, error: spawned.error || "", locked: systemLocked };
 });
 
+// An import is the one path where the session array comes from a file the user
+// picked rather than from this page's own normalizer (chat-branches.js), and
+// the file is arbitrary JSON. The renderer's confirm() is a UX gate, not a
+// validation one, so the array is bounded and every record rebuilt before the
+// store is replaced. The rules live in chat-store.js, where a test can hold
+// them without an Electron runtime.
 handleIpc("lane:chat-store", async (_event, payload = {}) => {
   const op = String(payload.op || "");
   if (op === "load") return loadStore();
@@ -1522,8 +1557,16 @@ handleIpc("lane:chat-store", async (_event, payload = {}) => {
   if (op === "remove" && payload.id) return removeSession(String(payload.id));
   if (op === "rename" && payload.id) return renameSession(String(payload.id), String(payload.title || ""));
   if (op === "select" && payload.id) return setActiveSession(String(payload.id));
-  if (op === "replace" && Array.isArray(payload.sessions)) {
-    return replaceStore(payload.sessions, String(payload.activeId || ""));
+  if (op === "replace") {
+    const incoming = Array.isArray(payload.sessions) ? payload.sessions : [];
+    const { sessions } = importedSessions(incoming);
+    // An archive that parsed but carries nothing usable must not silently
+    // wipe the store; an empty array is still a legitimate "replace with
+    // nothing", which is what the renderer's confirm() described.
+    if (incoming.length && !sessions.length) {
+      throw new Error("导入文件里没有可用的会话记录");
+    }
+    return replaceStore(sessions, String(payload.activeId || ""));
   }
   throw new Error(`unknown chat-store op: ${op}`);
 });
@@ -1592,6 +1635,13 @@ handleIpc("lane:chat-import", async () => {
     filters: [{ name: "JSON", extensions: ["json"] }]
   });
   if (result.canceled || !result.filePaths.length) return { read: false };
+  // Read the size before the bytes: a multi-hundred-megabyte archive would
+  // otherwise be parsed, cloned across IPC and re-serialised three times
+  // before the replace path could refuse it.
+  const stats = await fs.stat(result.filePaths[0]).catch(() => null);
+  if (stats && stats.size > IMPORT_LIMITS.fileBytes) {
+    return { read: false, error: `文件过大（上限 ${Math.round(IMPORT_LIMITS.fileBytes / 1024 / 1024)} MB）` };
+  }
   let parsed;
   try {
     parsed = JSON.parse(await fs.readFile(result.filePaths[0], "utf8"));
@@ -1600,6 +1650,7 @@ handleIpc("lane:chat-import", async () => {
   }
   const sessions = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.sessions) ? parsed.sessions : null);
   if (!sessions) return { read: false, error: "文件里没有会话数据" };
+  if (!sessions.length) return { read: false, error: "文件里没有会话数据" };
   return { read: true, sessions, activeId: String(parsed.activeId || "") };
 });
 
@@ -1953,9 +2004,33 @@ handleIpc("lane:open", async (_event, target) => {
 // The only pages Lane itself ever opens are the upstreams' sign-in hosts; the
 // allowlist and its reasoning live in openable.js, where they can be tested
 // without an Electron runtime.
+// This is now the ONLY path to the system browser, so it also carries the
+// throttle: the allowlist bounds WHERE a page can send the user, not how
+// often. A script looping over a sign-in URL could otherwise open tabs as fast
+// as the loop runs. Two rules, both cheap: the same URL cannot be re-opened
+// within OPEN_URL_REPEAT_MS (a double-click on one link is still one click),
+// and no more than OPEN_URL_BURST opens in any OPEN_URL_WINDOW_MS.
+const OPEN_URL_REPEAT_MS = 1500;
+const OPEN_URL_WINDOW_MS = 60_000;
+const OPEN_URL_BURST = 6;
+let openUrlLast = { url: "", at: 0 };
+let openUrlLog = [];
+
 handleIpc("lane:open-url", async (_event, url) => {
   const allowed = openableUrl(url);
-  if (allowed) await shell.openExternal(allowed);
+  if (!allowed) return { opened: false, reason: "blocked" };
+  const now = Date.now();
+  if (allowed === openUrlLast.url && now - openUrlLast.at < OPEN_URL_REPEAT_MS) {
+    return { opened: false, reason: "repeat" };
+  }
+  openUrlLog = openUrlLog.filter((at) => now - at < OPEN_URL_WINDOW_MS);
+  if (openUrlLog.length >= OPEN_URL_BURST) {
+    return { opened: false, reason: "rate" };
+  }
+  openUrlLog.push(now);
+  openUrlLast = { url: allowed, at: now };
+  await shell.openExternal(allowed);
+  return { opened: true };
 });
 handleIpc("lane:test", async () => {
   await startGateway();

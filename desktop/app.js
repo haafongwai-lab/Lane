@@ -468,9 +468,22 @@ window.lane.onSignIn(async ({ error } = {}) => {
 // poll itself never reorders rows, so the saved sequence stays in place.
 loadAgentOrder();
 refresh();
+// Nothing reads the snapshot while the window is hidden in the tray or
+// minimised: each tick is an IPC round trip plus a full re-render of the
+// account list and the request rows, for a page no one is looking at. The
+// timer keeps its cadence and the tick is skipped instead, so coming back is
+// one immediate refresh rather than a wait for the next slot.
 setInterval(() => {
   // The usage page already has its own numbers and a range control; polling
   // status behind it would only redraw the request list under the user.
   if (state.activeView === "activity") return;
+  if (document.hidden) return;
   refresh({ quiet: true });
 }, 3000);
+// Becoming visible again means the snapshot aged while the page was hidden,
+// so it is read once on the way back instead of waiting up to one period.
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) return;
+  if (state.activeView === "activity") return;
+  refresh({ quiet: true });
+});

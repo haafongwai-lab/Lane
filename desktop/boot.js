@@ -27,11 +27,15 @@
     gone = true;
     fade();
   }
+  // The backstop is registered before the click handler: a missing #boot used
+  // to throw on the line below and take the only guarantee in this file down
+  // with it, leaving the cover up forever — the exact failure the file exists
+  // to prevent. Nothing here may depend on the element being present.
+  setTimeout(out, 4000 + MIN_MS);
   // A click during the minimum hold means "skip now", not "queue the fade".
-  document.getElementById("boot").addEventListener("click", function () {
+  document.getElementById("boot")?.addEventListener("click", function () {
     gone = true;
     fade();
   });
-  setTimeout(out, 4000 + MIN_MS);
   window.laneBootOut = out;
 })();

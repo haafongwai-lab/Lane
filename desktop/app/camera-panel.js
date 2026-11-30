@@ -36,6 +36,10 @@ const cam = {
   tracks: new Map(),
   listTimer: 0,
   statusTimer: 0,
+  // The wake sampler's interval. Owned here so leaving the page can clear it:
+  // initCamera() runs once per app run, and a timer registered there without
+  // a teardown kept the renderer waking every 2s for the rest of the session.
+  wakeTimer: 0,
   lastListKey: ""
 };
 
@@ -370,6 +374,14 @@ export function cameraOnLeave() {
   // Leaving the page must not leave a camera light on. The state is kept out
   // of the way: coming back is one click, not a re-grant.
   if (cam.running) stopCamera();
+  // The wake sampler goes with the page. It no-ops while the camera is off, so
+  // a timer left behind is invisible in behaviour and pure waste in the
+  // background: a 2s wake for the rest of the session, each tick paying an IPC
+  // round trip the moment the switch is on. initCamera() re-arms it on return.
+  if (cam.wakeTimer) {
+    clearInterval(cam.wakeTimer);
+    cam.wakeTimer = 0;
+  }
 }
 
 // ---- 待机唤醒 --------------------------------------------------------------
@@ -441,7 +453,12 @@ function wakePrefsApply() {
 
 /** First visit wiring: the mode tabs, the toggle, the device picker menu. */
 export function initCamera() {
-  if (initCamera.done) return;
+  // Every entry re-arms the sampler (cameraOnLeave cleared it); the DOM wiring
+  // below is one-time.
+  if (initCamera.done) {
+    startWakeSampler();
+    return;
+  }
   initCamera.done = true;
 
   $$("#camera-mode button").forEach((button) => {
@@ -525,8 +542,12 @@ export function initCamera() {
     $("#camera-device-trigger")?.focus?.();
   });
 
-  // Unloading the page (window close, reload) stops the camera too.
-  window.addEventListener("pagehide", () => stopCamera({ keepStatus: true }));
+  // Unloading the page (window close, reload) stops the camera too, and takes
+  // the wake sampler with it.
+  window.addEventListener("pagehide", () => {
+    stopCamera({ keepStatus: true });
+    if (cam.wakeTimer) { clearInterval(cam.wakeTimer); cam.wakeTimer = 0; }
+  });
 
   fillDevices();
   // 待机唤醒: toggles persist in localStorage; the sampler ticks on a slow
@@ -538,9 +559,15 @@ export function initCamera() {
     localStorage.setItem("lane.cameraWake.enabled", wake.enabled ? "1" : "0");
     wakePrefsApply();
   });
-  setInterval(() => wakeTick(), 2000);
+  startWakeSampler();
   // The WASM graph compiles while the page is open, not on the first frame
   // after 开启摄像头 — the one-time freeze read as instability.
   warmGraph();
   resetTracks();
+}
+
+/** Arms the wake sampler. Idempotent: a re-entry reuses the one timer. */
+function startWakeSampler() {
+  if (cam.wakeTimer) return;
+  cam.wakeTimer = setInterval(() => wakeTick(), 2000);
 }

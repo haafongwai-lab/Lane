@@ -100,16 +100,22 @@ test("the app grants the camera to its own page and nothing else", () => {
     ["contents", "permission", "callback", "details"],
     "the permission request handler uses Electron's argument order"
   );
-  assert.match(MAIN, /callback\(permission === "media" && ownMainFrame\(contents, details\)\)/);
+  assert.match(MAIN, /callback\(permission === "media" && videoOnly\(details\) && ownMainFrame\(contents, details\)\)/);
   // The guard names the exact webContents and re-checks the rendered URL, so a
   // navigated or embedded frame gets a denial.
   // The decision is about the REQUESTING frame, not the top document: a
   // check on contents.getURL() alone said yes to an iframe nested in the
   // trusted page (verified), so subframes are refused outright and the
   // requesting URL is re-checked.
-  assert.match(MAIN, /permission === "media" && ownMainFrame\(contents, details\)/);
+  assert.match(MAIN, /permission === "media" && videoOnly\(details\) && ownMainFrame\(contents, details\)/);
   assert.match(MAIN, /if \(details && details\.isMainFrame === false\) return false/);
   assert.match(MAIN, /details\?\.requestingUrl && !sameRenderer\(details\.requestingUrl\)/);
+  // `media` is one permission for camera AND microphone. The page only ever
+  // asks for video, so an audio request must be refused by the main process
+  // rather than granted silently with the camera.
+  assert.match(MAIN, /const videoOnly = \(details\) =>/);
+  assert.match(MAIN, /return types\.every\(\(type\) => type === "video"\)/);
+  assert.match(MAIN, /return details\?\.mediaType !== "audio"/);
   // Subframe navigation is guarded too — it is how an iframe would load a
   // document of its own under the same session.
   assert.match(MAIN, /will-frame-navigate/);
@@ -159,7 +165,7 @@ test("leaving the page stops the camera", () => {
   // A stream left running keeps the camera light on; every exit path has to
   // tear it down.
   assert.match(PANEL, /export function cameraOnLeave/);
-  assert.match(PANEL, /window\.addEventListener\("pagehide", \(\) => stopCamera/);
+  assert.match(PANEL, /window\.addEventListener\("pagehide", \(\) => \{\s*stopCamera/);
   const APP = read("desktop/app.js");
   assert.match(APP, /if \(state\.activeView === "camera" && view !== "camera"\) cameraOnLeave\(\)/);
   // And the teardown actually stops the tracks rather than only detaching.

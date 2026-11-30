@@ -134,3 +134,56 @@ export async function replaceStore(sessions, activeId = "", env = process.env) {
   return serial(env, () =>
     writeStore({ version: VERSION, activeId, sessions: Array.isArray(sessions) ? sessions : [] }, env));
 }
+
+// ---- import validation -----------------------------------------------------
+//
+// A save comes from this page's own normalizer (desktop/app/chat-branches.js);
+// an IMPORT comes from a JSON file the user picked, and its shape is whatever
+// that file says. The renderer's confirm() is a UX gate, not a validation one,
+// so the array is bounded and every record is rebuilt here before the store is
+// replaced. Without this a hand-made archive could write a store with a
+// million records, or records whose fields the rest of the app assumes and
+// then dereferences.
+export const IMPORT_LIMITS = {
+  sessions: 200,
+  messages: 400,
+  // Per record. Message content carries attachments (data URLs), so a record
+  // count alone does not bound the bytes a single replace can write.
+  sessionBytes: 8 * 1024 * 1024,
+  // The file itself, checked before it is read.
+  fileBytes: 32 * 1024 * 1024
+};
+
+/** One imported record, rebuilt to the shape the panel reads. Null if unusable. */
+export function importedSession(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const id = String(raw.id || "").trim();
+  if (!id) return null;
+  const messages = (Array.isArray(raw.messages) ? raw.messages : [])
+    .filter((msg) => msg && typeof msg === "object" && !Array.isArray(msg))
+    .slice(0, IMPORT_LIMITS.messages);
+  const record = {
+    id,
+    title: String(raw.title ?? "").slice(0, 200),
+    titleManual: raw.titleManual === true,
+    createdAt: Number(raw.createdAt) || Date.now(),
+    updatedAt: Number(raw.updatedAt) || Date.now(),
+    messages,
+    rootMessageId: raw.rootMessageId == null ? null : String(raw.rootMessageId)
+  };
+  if (JSON.stringify(record).length > IMPORT_LIMITS.sessionBytes) return null;
+  return record;
+}
+
+/**
+ * The whole imported array, bounded and rebuilt. Returns the accepted records;
+ * `dropped` says how many were refused so the caller can report it.
+ */
+export function importedSessions(raw) {
+  const incoming = Array.isArray(raw) ? raw : [];
+  const sessions = incoming
+    .slice(0, IMPORT_LIMITS.sessions)
+    .map(importedSession)
+    .filter(Boolean);
+  return { sessions, dropped: incoming.length - sessions.length };
+}
