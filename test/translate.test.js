@@ -4,6 +4,7 @@ import {
   anthropicToChat,
   chatToAnthropic,
   anthropicStreamFromChat,
+  anthropicStreamEnd,
   anthropicStreamOpen,
   anthropicStreamPing,
   anthropicMessageFromStream
@@ -12,6 +13,7 @@ import {
   responsesToChat,
   chatToResponses,
   responsesStreamFromChat,
+  responsesStreamEnd,
   responsesObjectFromStream
 } from "../src/translate/responses.js";
 import { SSEDecoder } from "../src/translate/stream.js";
@@ -203,9 +205,20 @@ function sseEvents(text) {
     .map((line) => JSON.parse(line.slice(6)));
 }
 
+// The relay closes a deferred stream after its read loop. These helpers do
+// the same, so a finish frame that carries no usage still produces the final
+// message_delta / response.completed the client expects.
+function anthropicWire(text, state, model = "auto") {
+  return anthropicStreamFromChat(text, state, model) + anthropicStreamEnd(state);
+}
+
+function responsesWire(text, state, model = "auto") {
+  return responsesStreamFromChat(text, state, model) + responsesStreamEnd(state, model);
+}
+
 test("Anthropic stream translates tool calls and closes every block", () => {
   const state = { id: "abc" };
-  const events = sseEvents(anthropicStreamFromChat(toolStream, state, "auto"));
+  const events = sseEvents(anthropicWire(toolStream, state, "auto"));
   const starts = events.filter((event) => event.type === "content_block_start");
   assert.deepEqual(starts.map((event) => event.content_block.type), ["text", "tool_use"]);
   assert.equal(starts[1].content_block.id, "call_1");
@@ -236,7 +249,7 @@ test("the Responses id does not change when the finish is synthesized", () => {
   const tail = responsesStreamFromChat(
     'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}',
     state, "auto"
-  );
+  ) + responsesStreamEnd(state, "auto");
   const ids = [];
   for (const line of `${head}${tail}`.split("\n")) {
     if (!line.startsWith("data: ")) continue;
@@ -256,7 +269,7 @@ test("the final usage carries the input count message_start could not know", () 
     'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":98765,"completion_tokens":7,"total_tokens":98772}}',
     ""
   ].join("\n\n");
-  const events = sseEvents(anthropicStreamFromChat(stream, { id: "abc" }, "auto"));
+  const events = sseEvents(anthropicWire(stream, { id: "abc" }, "auto"));
   const delta = events.find((event) => event.type === "message_delta");
   assert.equal(delta.usage.input_tokens, 98765);
   assert.equal(delta.usage.output_tokens, 7);
@@ -269,7 +282,7 @@ test("Anthropic stream keeps parallel tool calls as separate blocks", () => {
     'data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}',
     ""
   ].join("\n\n");
-  const events = sseEvents(anthropicStreamFromChat(stream, { id: "abc" }, "auto"));
+  const events = sseEvents(anthropicWire(stream, { id: "abc" }, "auto"));
   const starts = events.filter(
     (event) => event.type === "content_block_start" && event.content_block.type === "tool_use"
   );
@@ -292,7 +305,7 @@ test("an interleaved parallel tool stream keeps every block's JSON whole", () =>
     'data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}',
     ""
   ].join("\n\n");
-  const events = sseEvents(anthropicStreamFromChat(stream, { id: "abc" }, "auto"));
+  const events = sseEvents(anthropicWire(stream, { id: "abc" }, "auto"));
   for (const stop of events.filter((event) => event.type === "content_block_stop")) {
     const laterDeltas = events
       .slice(events.indexOf(stop) + 1)
@@ -407,7 +420,7 @@ test("an Anthropic stream says nothing after message_stop", () => {
     'data: {"choices":[{"index":0,"delta":{"content":"late"}}]}',
     ""
   ].join("\n\n");
-  const events = sseEvents(anthropicStreamFromChat(stream, { id: "abc" }, "auto"));
+  const events = sseEvents(anthropicWire(stream, { id: "abc" }, "auto"));
   const stopAt = events.findIndex((event) => event.type === "message_stop");
   assert.ok(stopAt >= 0);
   assert.ok(events.slice(stopAt + 1).every((event) => event.type !== "content_block_start"));
@@ -421,7 +434,7 @@ test("a Responses stream says nothing after response.completed", () => {
     'data: {"choices":[{"index":0,"delta":{"content":"late"}}]}',
     ""
   ].join("\n\n");
-  const events = sseEvents(responsesStreamFromChat(stream, { id: "abc" }, "auto"));
+  const events = sseEvents(responsesWire(stream, { id: "abc" }, "auto"));
   const doneAt = events.findIndex((event) => event.type === "response.completed");
   assert.ok(doneAt >= 0);
   assert.ok(events.slice(doneAt + 1).every((event) => !event.type?.startsWith("response.")));
@@ -443,7 +456,7 @@ test("Anthropic non-stream request gathers the upstream tool stream", () => {
 
 test("Responses stream translates tool calls with done events", () => {
   const state = { id: "abc" };
-  const events = sseEvents(responsesStreamFromChat(toolStream, state, "auto"));
+  const events = sseEvents(responsesWire(toolStream, state, "auto"));
   const added = events.find((event) => event.type === "response.output_item.added" && event.item.type === "function_call");
   assert.equal(added.item.call_id, "call_1");
   assert.equal(added.item.name, "exec");
@@ -467,7 +480,7 @@ test("Responses stream keeps parallel calls and message indexes after a tool", (
     'data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}',
     ""
   ].join("\n\n");
-  const events = sseEvents(responsesStreamFromChat(stream, { id: "abc" }, "auto"));
+  const events = sseEvents(responsesWire(stream, { id: "abc" }, "auto"));
   const calls = events
     .filter((event) => event.type === "response.output_item.done" && event.item.type === "function_call")
     .map((event) => `${event.output_index}:${event.item.call_id}`);
@@ -485,7 +498,7 @@ test("Responses tool-only stream does not emit an empty message", () => {
     'data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}',
     ""
   ].join("\n\n");
-  const events = sseEvents(responsesStreamFromChat(stream, { id: "abc" }, "auto"));
+  const events = sseEvents(responsesWire(stream, { id: "abc" }, "auto"));
   assert.equal(
     events.some((event) => event.item?.type === "message" || event.output_index === 0 && "text" in event),
     false
@@ -506,7 +519,7 @@ test("Responses reports an output limit as incomplete", () => {
     'data: {"choices":[{"index":0,"delta":{},"finish_reason":"length"}],"usage":{"prompt_tokens":2,"completion_tokens":4,"total_tokens":6}}',
     ""
   ].join("\n\n");
-  const events = sseEvents(responsesStreamFromChat(stream, { id: "abc" }, "auto"));
+  const events = sseEvents(responsesWire(stream, { id: "abc" }, "auto"));
   const end = events.at(-1);
   assert.equal(end.type, "response.incomplete");
   assert.equal(end.response.status, "incomplete");
@@ -593,7 +606,7 @@ test("an Anthropic tool block waits for a late id and name", () => {
     'data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}',
     ""
   ].join("\n\n");
-  const events = sseEvents(anthropicStreamFromChat(stream, { id: "abc" }, "auto"));
+  const events = sseEvents(anthropicWire(stream, { id: "abc" }, "auto"));
   const starts = events.filter((event) => event.type === "content_block_start");
   assert.equal(starts.length, 1);
   assert.equal(starts[0].content_block.type, "tool_use");
@@ -618,7 +631,7 @@ test("an Anthropic tool block still opens when only a name ever arrives", () => 
     'data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}',
     ""
   ].join("\n\n");
-  const events = sseEvents(anthropicStreamFromChat(stream, { id: "abc" }, "auto"));
+  const events = sseEvents(anthropicWire(stream, { id: "abc" }, "auto"));
   const start = events.find((event) => event.type === "content_block_start");
   assert.equal(start.content_block.name, "only_name");
   assert.ok(events.some((event) => event.type === "content_block_stop"));
@@ -631,7 +644,7 @@ test("a Responses tool added event carries the id from a later delta", () => {
     'data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}',
     ""
   ].join("\n\n");
-  const events = sseEvents(responsesStreamFromChat(stream, { id: "abc" }, "auto"));
+  const events = sseEvents(responsesWire(stream, { id: "abc" }, "auto"));
   const added = events.find(
     (event) => event.type === "response.output_item.added" && event.item.type === "function_call"
   );
@@ -655,7 +668,7 @@ const reasoningStream = [
 
 test("reasoning-only content reaches Anthropic and is not an empty answer", () => {
   const state = { id: "abc" };
-  const events = sseEvents(anthropicStreamFromChat(reasoningStream, state, "auto"));
+  const events = sseEvents(anthropicWire(reasoningStream, state, "auto"));
   assert.equal(state.contentSeen, true, "pure reasoning is a real answer");
   const thinking = events.filter((event) => event.delta?.type === "thinking_delta");
   assert.deepEqual(thinking.map((event) => event.delta.thinking), ["thinking hard"]);
@@ -669,7 +682,7 @@ test("reasoning-only content reaches Anthropic and is not an empty answer", () =
 
 test("reasoning-only content reaches Responses and is not an empty answer", () => {
   const state = { id: "abc" };
-  const events = sseEvents(responsesStreamFromChat(reasoningStream, state, "auto"));
+  const events = sseEvents(responsesWire(reasoningStream, state, "auto"));
   assert.equal(state.contentSeen, true);
   const deltas = events.filter((event) => event.type === "response.reasoning_summary_text.delta");
   assert.deepEqual(deltas.map((event) => event.delta), ["thinking hard"]);
@@ -720,4 +733,139 @@ test("Responses input_file parts are forwarded, not reduced to empty text", () =
   assert.ok(Array.isArray(content));
   assert.match(content[1].text, /https:\/\/example\.com\/a\.pdf/);
   assert.notEqual(content[1].text, "");
+});
+
+test("a null content part is ignored rather than crashing the converter", () => {
+  const out = anthropicToChat({
+    model: "auto",
+    messages: [{ role: "user", content: [null, { type: "text", text: "still here" }] }]
+  });
+  assert.equal(out.messages.at(-1).content, "still here");
+});
+
+const finishThenUsage = [
+  'data: {"choices":[{"index":0,"delta":{"content":"hi"}}]}',
+  'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}',
+  'data: {"choices":[],"usage":{"prompt_tokens":11,"completion_tokens":3,"total_tokens":14}}'
+].join("\n\n");
+
+test("a trailing usage-only chunk closes Anthropic with the real usage", () => {
+  const state = { id: "abc" };
+  const head = anthropicStreamFromChat(
+    'data: {"choices":[{"index":0,"delta":{"content":"hi"}}]}\n\n'
+      + 'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n',
+    state, "auto"
+  );
+  assert.doesNotMatch(head, /message_delta|message_stop/,
+    "the finish frame does not freeze zero usage before the report arrives");
+  const tail = anthropicStreamFromChat(
+    'data: {"choices":[],"usage":{"prompt_tokens":11,"completion_tokens":3,"total_tokens":14}}\n\n',
+    state, "auto"
+  );
+  const events = sseEvents(tail);
+  const delta = events.find((event) => event.type === "message_delta");
+  assert.equal(delta.usage.input_tokens, 11);
+  assert.equal(delta.usage.output_tokens, 3);
+  assert.equal(events.at(-1).type, "message_stop");
+});
+
+test("a trailing usage-only chunk closes Responses with the real usage", () => {
+  const state = { id: "abc" };
+  const head = responsesStreamFromChat(
+    'data: {"choices":[{"index":0,"delta":{"content":"hi"}}]}\n\n'
+      + 'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n',
+    state, "auto"
+  );
+  assert.doesNotMatch(head, /response\.completed/,
+    "the finish frame does not freeze zero usage before the report arrives");
+  const tail = responsesStreamFromChat(
+    'data: {"choices":[],"usage":{"prompt_tokens":11,"completion_tokens":3,"total_tokens":14}}\n\n',
+    state, "auto"
+  );
+  const events = sseEvents(tail);
+  const done = events.at(-1);
+  assert.equal(done.type, "response.completed");
+  assert.deepEqual(done.response.usage, {
+    input_tokens: 11, output_tokens: 3, total_tokens: 14
+  });
+});
+
+test("gathered non-stream usage reads a trailing usage-only chunk", () => {
+  const message = anthropicMessageFromStream(finishThenUsage, { id: "abc" }, "auto");
+  assert.deepEqual(message.usage, { input_tokens: 11, output_tokens: 3 });
+  const response = responsesObjectFromStream(finishThenUsage, { id: "abc" }, "auto");
+  assert.deepEqual(response.usage, {
+    input_tokens: 11, output_tokens: 3, total_tokens: 14
+  });
+});
+
+test("a Responses tool waits for both id and name before announcing itself", () => {
+  const stream = [
+    'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_real"}]}}]}',
+    'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"real_fn","arguments":"{\\"a\\":1}"}}]}}]}',
+    'data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}',
+    ""
+  ].join("\n\n");
+  const events = sseEvents(responsesWire(stream, { id: "abc" }, "auto"));
+  const added = events.find(
+    (event) => event.type === "response.output_item.added" && event.item.type === "function_call"
+  );
+  assert.equal(added.item.name, "real_fn");
+  assert.equal(added.item.call_id, "call_real");
+  const args = events.filter((event) => event.type === "response.function_call_arguments.delta");
+  assert.deepEqual(args.map((event) => event.item_id), ["fc_call_real"],
+    "the buffered argument delta follows the id the added event froze");
+});
+
+test("Anthropic text after a waiting tool starts before its own deltas", () => {
+  const stream = [
+    'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_real"}]}}]}',
+    'data: {"choices":[{"index":0,"delta":{"content":"hello"}}]}',
+    'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"f","arguments":"{}"}}]}}]}',
+    'data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}',
+    ""
+  ].join("\n\n");
+  const events = sseEvents(anthropicWire(stream, { id: "abc" }, "auto"));
+  const startOne = events.findIndex(
+    (event) => event.type === "content_block_start" && event.index === 1
+  );
+  const textDelta = events.findIndex(
+    (event) => event.type === "content_block_delta" && event.delta?.type === "text_delta"
+  );
+  assert.ok(startOne >= 0);
+  assert.ok(startOne < textDelta, "content_block_start 1 precedes its text_delta");
+  assert.ok(events.indexOf(events.find((event) => event.type === "content_block_start")) < textDelta,
+    "no content block delta precedes the first start");
+});
+
+test("non-stream Responses reports length/content_filter and preserves item order", () => {
+  const length = chatToResponses({
+    choices: [{ message: { content: "hi" }, finish_reason: "length" }]
+  }, "auto", "abc");
+  assert.equal(length.status, "incomplete");
+  assert.deepEqual(length.incomplete_details, { reason: "max_output_tokens" });
+
+  const noTotal = chatToResponses({
+    choices: [{ message: { content: "hi" }, finish_reason: "stop" }],
+    usage: { prompt_tokens: 4, completion_tokens: 2 }
+  }, "auto", "abc");
+  assert.equal(noTotal.usage.total_tokens, 6, "a missing total is the sum it must be");
+
+  const filtered = responsesObjectFromStream(
+    'data: {"choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":"content_filter"}]}\n\n',
+    { id: "abc" }, "auto"
+  );
+  assert.equal(filtered.status, "incomplete");
+  assert.deepEqual(filtered.incomplete_details, { reason: "content_filter" });
+
+  const order = [
+    'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_a","function":{"name":"one","arguments":"{}"}}]}}]}',
+    'data: {"choices":[{"index":0,"delta":{"content":"after"}}]}',
+    'data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}',
+    ""
+  ].join("\n\n");
+  const gathered = responsesObjectFromStream(order, { id: "abc" }, "auto");
+  assert.deepEqual(gathered.output.map((item) => item.type), ["function_call", "message"]);
+  const streamed = sseEvents(responsesWire(order, { id: "abc" }, "auto")).at(-1);
+  assert.deepEqual(streamed.response.output.map((item) => item.type), ["function_call", "message"]);
 });

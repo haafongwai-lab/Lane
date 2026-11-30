@@ -92,12 +92,15 @@ function validBankCard(value) {
 
 // ---- patterns --------------------------------------------------------------
 //
-// Every quantifier is bounded. An unbounded class inside a global regex
-// rescans the whole run once per start position when the tail of the pattern
-// fails to match, which turns a long crafted prompt into quadratic work on
-// the request path. The caps are far above any real value (a JWT tops out
-// around 2 KB, a URL credential at a couple hundred characters), so they
-// cost nothing honest and starve the pathological case.
+// The matching part of every quantifier is bounded. An unbounded class inside
+// a global regex rescans the whole run once per start position when the tail
+// of the pattern fails to match, which turns a long crafted prompt into
+// quadratic work on the request path. The caps are far above any real value
+// (a JWT tops out around 2 KB, a URL credential at a couple hundred
+// characters), so they cost nothing honest and starve the pathological case.
+// Credentials longer than a cap are still masked whole: the pattern captures
+// the remainder in a simple tail group, and the handler marks prefix + tail
+// together.
 
 const PEM_BEGIN = "-----BEGIN ";
 const PEM_END = "-----END ";
@@ -156,7 +159,7 @@ function redactPrivateKeys(text, mark) {
   }
   return out + text.slice(cursor);
 }
-const BEARER = /(\bBearer\s+)([A-Za-z0-9._~+/-]{20,2048}={0,2})/gi;
+const BEARER = /(\bBearer\s+)([A-Za-z0-9._~+/-]{20,2048})([A-Za-z0-9._~+/=-]*)/gi;
 // `token` and the session spellings are assignments too — a bare `token=…`
 // was exactly the blind spot; `code`/`auth`/`sig` stay query-only because as
 // prose keys they would mask status codes and ordinary words.
@@ -165,20 +168,20 @@ const BEARER = /(\bBearer\s+)([A-Za-z0-9._~+/-]{20,2048}={0,2})/gi;
 // closing quote sits between the name and the `:` there, and without letting
 // the separator cross it every quoted assignment passed through unmasked —
 // the shape pasted configs and request bodies actually use.
-const ASSIGNMENT = /\b(password|passwd|pwd|secret|api[_-]?key|apikey|access[_-]?key|client[_-]?secret|auth[_-]?token|access[_-]?token|id[_-]?token|refresh[_-]?token|session[_-]?id|sessionid|sid|token)\b(\s*["']?\s*[:=]\s*)(["']?)([^\s"'`,;&#)]{4,2048})\3/gi;
-const KEYED_ASSIGNMENT = /\b([A-Za-z][A-Za-z0-9_]*(?:API_KEY|APIKEY|SECRET_KEY|SECRET|ACCESS_KEY|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY|api[_-]?key|apikey|access[_-]?key|auth[_-]?token|client[_-]?secret|password|passwd|pwd))\b(\s*["']?\s*[:=]\s*)(["']?)([^\s"'`,;&#)]{4,2048})\3/gi;
-const CN_ASSIGNMENT = /(密码|口令|密钥|令牌)(\s*["']?\s*[：:=]\s*)(["']?)([^\s"'`,;&#)]{4,2048})\3/g;
-const CONNECTION = /(\b[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^:\s/@]{1,256}:)([^@\s/]{1,256})(@)/g;
+const ASSIGNMENT = /\b(password|passwd|pwd|secret|api[_-]?key|apikey|access[_-]?key|client[_-]?secret|auth[_-]?token|access[_-]?token|id[_-]?token|refresh[_-]?token|session[_-]?id|sessionid|sid|token)\b(\s*["']?\s*[:=]\s*)(["']?)([^\s"'`,;&#)]{4,2048})([^\s"'`,;&#)]*)\3/gi;
+const KEYED_ASSIGNMENT = /\b([A-Za-z][A-Za-z0-9_]*(?:API_KEY|APIKEY|SECRET_KEY|SECRET|ACCESS_KEY|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY|api[_-]?key|apikey|access[_-]?key|auth[_-]?token|client[_-]?secret|password|passwd|pwd))\b(\s*["']?\s*[:=]\s*)(["']?)([^\s"'`,;&#)]{4,2048})([^\s"'`,;&#)]*)\3/gi;
+const CN_ASSIGNMENT = /(密码|口令|密钥|令牌)(\s*["']?\s*[：:=]\s*)(["']?)([^\s"'`,;&#)]{4,2048})([^\s"'`,;&#)]*)\3/g;
+const CONNECTION = /(\b[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^:\s/@]{1,256})([^:\s/@]*)(:)([^@\s/]{1,256})([^@\s/]*)(@)/g;
 // `Authorization:` with a scheme word (Basic, Digest, …) or a long unlabelled
 // credential value. Short bare words after the header name stay untouched, so
 // "authorization: required" in prose is not masked.
-const AUTH_HEADER = /(\bauthorization\b(\s*["']?\s*[:=]\s*)(["']?))((?:basic|bearer|digest|token|apikey|hmac|negotiate|ntlm)\s+[A-Za-z0-9._~+/=-]{6,2048}|[A-Za-z0-9._~+/=-]{24,2048})\3/gi;
+const AUTH_HEADER = /(\bauthorization\b(\s*["']?\s*[:=]\s*)(["']?))((?:basic|bearer|digest|token|apikey|hmac|negotiate|ntlm)\s+[A-Za-z0-9._~+/=-]{6,2048}|[A-Za-z0-9._~+/=-]{24,2048})([A-Za-z0-9._~+/=-]*)\3/gi;
 // The whole header value up to the end of the line: cookie pairs come in
 // chains, and masking only the first pair would leave the rest in the clear.
-const COOKIE_HEADER = /\b((?:set-)?cookie)\b(\s*["']?\s*[:=]\s*)(["']?)([^\r\n]{4,4096})/gi;
+const COOKIE_HEADER = /\b((?:set-)?cookie)\b(\s*["']?\s*[:=]\s*)(["']?)([^\r\n]{4,4096})([^\r\n]*)/gi;
 // Query-string credentials: OAuth `?code=`, signed URLs, `?token=` shapes the
 // assignment rules cannot see because `?` is not a word boundary before them.
-const QUERY_TOKEN = /([?&](?:code|auth|auth[_-]?token|access[_-]?token|refresh[_-]?token|id[_-]?token|token|session|session[_-]?id|sid|sig|signature|apikey|api[_-]?key|key|pass|pwd|passphrase)=)([^&#\s"'`]{4,2048})/gi;
+const QUERY_TOKEN = /([?&](?:code|auth|auth[_-]?token|access[_-]?token|refresh[_-]?token|id[_-]?token|token|session|session[_-]?id|sid|sig|signature|apikey|api[_-]?key|key|pass|pwd|passphrase)=)([^&#\s"'`]{4,2048})([^&#\s"'`]*)/gi;
 const LABELLED_ADDRESS = /(地址|住址|收货地址|家庭住址)(\s*[:：]\s*)([^\n，。；;]{5,80})/g;
 const ADDRESS = /(?:[\u4e00-\u9fa5]{2,16}(?:市|自治州|地区))[\u4e00-\u9fa5]{1,32}(?:区|县)[\u4e00-\u9fa5\dA-Za-z-]{2,32}(?:路|街|道|巷|弄)[^\s，。；;]{0,40}/g;
 
@@ -253,11 +256,11 @@ const SEGMENT_MATCH_RULES = [
 
 // ---- the windowed scan -----------------------------------------------------
 
-// One source window per scan, plus an overlap longer than any match the rules
-// above can produce, so a secret straddling a window edge is still seen whole
-// by the next window.
+// One source window per scan. Windows end at a line boundary, because every
+// rule here is line-local: cutting a line at a fixed byte offset let a long
+// Cookie value extend into the next window, where the first window's prefix
+// was masked but its remaining bytes were never seen by that match.
 const SEGMENT_CHUNK = 16384;
-const SEGMENT_OVERLAP = 4096;
 
 // A value that is a flag rather than a credential. The assignment rules key
 // off the NAME, so `apiKey: true` — a perfectly ordinary config line, and the
@@ -277,7 +280,9 @@ const NOT_A_SECRET = /^(?:true|false|null|undefined|none)$/i;
 /** The line-local rules in application order; earlier rules win a region. */
 function lineRules(mark, effective) {
   const assignment = (type) => (match) => {
-    const value = match[4];
+    // Group 4 is the bounded first window and group 5 is the rest of the
+    // value. Marking only group 4 left every byte past the cap in the clear.
+    const value = match[4] + (match[5] || "");
     if (PLACEHOLDER_EXACT.test(value) || value === LOG_MASK) return null;
     if (NOT_A_SECRET.test(value)) return null;
     return `${match[1]}${match[2]}${match[3]}${mark(value, type)}${match[3]}`;
@@ -286,21 +291,22 @@ function lineRules(mark, effective) {
     { pattern: KEYED_ASSIGNMENT, enabled: true, handler: assignment("password") },
     { pattern: ASSIGNMENT, enabled: true, handler: assignment("password") },
     { pattern: CN_ASSIGNMENT, enabled: true, handler: assignment("password") },
-    { pattern: CONNECTION, enabled: true, handler: (match) => `${match[1]}${mark(match[2], "password")}${match[3]}` },
-    { pattern: BEARER, enabled: effective.bearer !== false, handler: (match) => `${match[1]}${mark(match[2], "bearer")}` },
+    { pattern: CONNECTION, enabled: true, handler: (match) => `${match[1]}${match[2]}${match[3]}${mark(match[4] + (match[5] || ""), "password")}${match[6]}` },
+    { pattern: BEARER, enabled: effective.bearer !== false, handler: (match) => `${match[1]}${mark(match[2] + (match[3] || ""), "bearer")}` },
     {
       pattern: AUTH_HEADER,
       enabled: effective.authHeader !== false,
       handler: (match) => {
+        const value = match[4] + (match[5] || "");
         // A bearer value keeps its own type: the BEARER rule above already
         // claimed the token, and this rule only covers the other schemes
         // (Basic, Digest, raw credentials) it cannot see.
-        if (/^bearer\s/i.test(match[4]) || PLACEHOLDER_EXACT.test(match[4])) return null;
-        return `${match[1]}${mark(match[4], "password")}${match[3]}`;
+        if (/^bearer\s/i.test(value) || PLACEHOLDER_EXACT.test(value)) return null;
+        return `${match[1]}${mark(value, "password")}${match[3]}`;
       }
     },
-    { pattern: COOKIE_HEADER, enabled: effective.cookie !== false, handler: (match) => `${match[1]}${match[2]}${match[3]}${mark(match[4], "password")}` },
-    { pattern: QUERY_TOKEN, enabled: effective.queryToken !== false, handler: (match) => `${match[1]}${mark(match[2], "password")}` }
+    { pattern: COOKIE_HEADER, enabled: effective.cookie !== false, handler: (match) => `${match[1]}${match[2]}${match[3]}${mark(match[4] + (match[5] || ""), "password")}` },
+    { pattern: QUERY_TOKEN, enabled: effective.queryToken !== false, handler: (match) => `${match[1]}${mark(match[2] + (match[3] || ""), "password")}` }
   ];
   if (effective.address) {
     rules.push({
@@ -339,20 +345,24 @@ function collectSpans(window, base, rules, spans) {
 /**
  * Collects every replacement as a span over the source text.
  *
- * The scan walks the text in `SEGMENT_CHUNK` windows, each extended by the
- * overlap; every quantifier in the rules is bounded, so the cost stays linear
- * in the text length no matter what a client puts in a prompt.
+ * The scan walks the text in chunks that always end at a line boundary, so a
+ * line-local match is never cut in half; every quantifier in the rules is
+ * bounded, so the cost stays linear in the text length no matter what a
+ * client puts in a prompt.
  */
 function scanSpans(text, rules) {
   const spans = [];
-  if (text.length <= SEGMENT_CHUNK + SEGMENT_OVERLAP) {
-    collectSpans(text, 0, rules, spans);
-    return spans;
-  }
-  for (let at = 0; at < text.length; at += SEGMENT_CHUNK) {
-    const end = Math.min(text.length, at + SEGMENT_CHUNK + SEGMENT_OVERLAP);
+  let at = 0;
+  while (at < text.length) {
+    let end = Math.min(text.length, at + SEGMENT_CHUNK);
+    if (end < text.length) {
+      // Include the rest of this line. A single enormous line becomes one
+      // chunk; a value too long for the fixed prefix must still be seen.
+      const newline = text.indexOf("\n", end);
+      end = newline === -1 ? text.length : newline + 1;
+    }
     collectSpans(text.slice(at, end), at, rules, spans);
-    if (end >= text.length) break;
+    at = end;
   }
   return spans;
 }
@@ -360,11 +370,10 @@ function scanSpans(text, rules) {
 /**
  * Applies the collected spans once, over the original text.
  *
- * Longer spans are preferred: a token that straddles a window boundary is
- * reported truncated by one window and whole by the next, and the whole one
- * is the one that must survive. A span that merely overlaps an accepted one
- * (a different rule's region) is dropped — the earlier rule's replacement
- * already covers the text it saw.
+ * Longer spans are preferred when two rules report the same region (a cookie
+ * header also looks like an assignment); the wider replacement must survive.
+ * A span that merely overlaps an accepted one is dropped — the earlier
+ * rule's replacement already covers the text it saw.
  */
 function applySpans(text, spans) {
   if (!spans.length) return text;

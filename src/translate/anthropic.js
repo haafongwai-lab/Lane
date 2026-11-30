@@ -179,7 +179,21 @@ export function anthropicStreamFromChat(chunkText, state, model) {
     }
     if (payload.usage) state.usage = payload.usage;
     const choice = payload.choices?.[0];
-    if (!choice) continue;
+    if (!choice) {
+      // A usage-only tail is the upstream's last word: it may arrive after
+      // the finish frame, and it is the only place the real token counts for
+      // this turn live. Withholding the final frame until then keeps the
+      // client's message_delta (and the journal) from reporting zero.
+      if (state.finishPending && !state.finished && payload.usage) {
+        emitAnthropicFinal(out, state);
+      }
+      continue;
+    }
+    if (state.finishPending && !state.finished) {
+      if (payload.usage) emitAnthropicFinal(out, state);
+      continue;
+    }
+    if (state.finished) continue;
     const delta = choice.delta || {};
     // The first token the client can actually see, as opposed to the stream
     // being open: the journal's firstTextMs means the former. Reasoning is
@@ -201,46 +215,76 @@ export function anthropicStreamFromChat(chunkText, state, model) {
     // no place for; the stream has said everything it is going to.
     if (state.finished) continue;
     if (delta.reasoning_content) {
-      openAnthropicThinking(out, state);
-      out.push(sseData({
+      const block = openAnthropicThinking(out, state);
+      const event = sseData({
         type: "content_block_delta",
-        index: state.block,
+        index: block.index,
         delta: { type: "thinking_delta", thinking: delta.reasoning_content }
-      }));
+      });
+      // A tool block still waiting for its id/name holds the ordered start
+      // queue; a delta for the text after it must wait too, or the client
+      // sees index 1 before content_block_start 0.
+      if (block.started) out.push(event);
+      else block.deltas.push(event);
     }
     if (delta.content) {
-      openAnthropicText(out, state);
-      out.push(sseData({
+      const block = openAnthropicText(out, state);
+      const event = sseData({
         type: "content_block_delta",
-        index: state.block,
+        index: block.index,
         delta: { type: "text_delta", text: delta.content }
-      }));
+      });
+      if (block.started) out.push(event);
+      else block.deltas.push(event);
     }
     for (const call of delta.tool_calls || []) {
       openAnthropicTool(out, state, call);
     }
-    if (choice.finish_reason && !state.finished) {
-      state.finished = true;
-      finishAnthropicBlocks(out, state);
-      const reported = state.usage || {};
-      const usage = {
-        output_tokens: payload.usage?.completion_tokens || reported.completion_tokens || 0
-      };
-      // message_start had to go out before the upstream reported anything,
-      // so its input_tokens read 0. This final frame is the one place the
-      // real count can still reach the client: SDKs merge message_delta's
-      // usage into the finished message, which is what the context meter
-      // reads. Only sent when the upstream actually reported one.
-      const inputTokens = Number(payload.usage?.prompt_tokens ?? reported.prompt_tokens);
-      if (Number.isFinite(inputTokens) && inputTokens > 0) usage.input_tokens = inputTokens;
-      out.push(sseData({
-        type: "message_delta",
-        delta: { stop_reason: anthropicStop(choice.finish_reason), stop_sequence: null },
-        usage
-      }));
-      out.push(sseData({ type: "message_stop" }));
+    if (choice.finish_reason && !state.finishPending && !state.finished) {
+      state.stopReason = choice.finish_reason;
+      state.finishPending = true;
+      // The upstream often sends usage in the same finish frame; in that
+      // case there is nothing to wait for. When it does not, the final frame
+      // waits for the trailing usage chunk (or anthropicStreamEnd at EOF).
+      if (payload.usage) emitAnthropicFinal(out, state);
     }
   }
+  return out.join("");
+}
+
+/** Emits the single closing message_delta/message_stop pair. */
+function emitAnthropicFinal(out, state) {
+  if (state.finished) return;
+  state.finished = true;
+  finishAnthropicBlocks(out, state);
+  const reported = state.usage || {};
+  const usage = {
+    output_tokens: reported.completion_tokens || 0
+  };
+  // message_start had to go out before the upstream reported anything, so
+  // its input_tokens read 0. This final frame is the one place the real
+  // count can still reach the client: SDKs merge message_delta's usage into
+  // the finished message, which is what the context meter reads. Only sent
+  // when the upstream actually reported one.
+  const inputTokens = Number(reported.prompt_tokens);
+  if (Number.isFinite(inputTokens) && inputTokens > 0) usage.input_tokens = inputTokens;
+  out.push(sseData({
+    type: "message_delta",
+    delta: { stop_reason: anthropicStop(state.stopReason), stop_sequence: null },
+    usage
+  }));
+  out.push(sseData({ type: "message_stop" }));
+}
+
+/**
+ * Closes a deferred stream once the upstream body is exhausted. The relay
+ * calls this after its read loop; a usage tail that never arrived simply
+ * leaves the last known usage in place.
+ */
+export function anthropicStreamEnd(state) {
+  const out = [];
+  if (!state.started || state.finished) return "";
+  emitAnthropicFinal(out, state);
   return out.join("");
 }
 
@@ -283,19 +327,22 @@ export function anthropicMessageFromStream(chunkText, state, model) {
       throw upstreamStreamError(payload.error);
     }
     const choice = payload.choices?.[0];
-    if (!choice) continue;
-    // The same "usable" bar the streaming converter applies via
-    // startAnthropic: an answer carries words, reasoning, tool calls, or a
-    // finish decision. An event with none of those is a ping, not an answer.
-    if (choice.delta?.content || choice.delta?.reasoning_content || choice.delta?.tool_calls?.length || choice.finish_reason) {
-      state.started = true;
-    }
+    // Usage can arrive on a trailing choices-empty chunk, after the finish
+    // frame; read it before the choice check or the gathered message and the
+    // journal both report zero.
     if (payload.usage) {
       message.usage.input_tokens = payload.usage.prompt_tokens || message.usage.input_tokens;
       message.usage.output_tokens = payload.usage.completion_tokens || message.usage.output_tokens;
       // The raw report lands on the state for the journal: `credit` and the
       // cache fields it carries would not survive the two-field client shape.
       state.usage = payload.usage;
+    }
+    if (!choice) continue;
+    // The same "usable" bar the streaming converter applies via
+    // startAnthropic: an answer carries words, reasoning, tool calls, or a
+    // finish decision. An event with none of those is a ping, not an answer.
+    if (choice.delta?.content || choice.delta?.reasoning_content || choice.delta?.tool_calls?.length || choice.finish_reason) {
+      state.started = true;
     }
     const delta = choice.delta || {};
     if (delta.reasoning_content) {
@@ -353,6 +400,10 @@ function initAnthropicState(state) {
   state.blocks = [];
   state.blockMap = new Map();
   state.nextStart = 0;
+  state.textBlock = null;
+  state.thinkingBlock = null;
+  state.finishPending = false;
+  state.stopReason = "end_turn";
 }
 
 function anthropicMessageStart(state, model, usage) {
@@ -445,19 +496,23 @@ function flushAnthropicStarts(out, state) {
 }
 
 function openAnthropicText(out, state) {
-  if (state.openType === "text") return;
-  registerBlock(state, "text");
+  if (state.openType === "text" && state.textBlock) return state.textBlock;
+  const block = registerBlock(state, "text");
+  state.textBlock = block;
   state.openType = "text";
   flushAnthropicStarts(out, state);
+  return block;
 }
 
 // A reasoning-only upstream still has an answer to show; a "thinking"
 // block keeps it visible to clients that render thought apart from text.
 function openAnthropicThinking(out, state) {
-  if (state.openType === "thinking") return;
-  registerBlock(state, "thinking");
+  if (state.openType === "thinking" && state.thinkingBlock) return state.thinkingBlock;
+  const block = registerBlock(state, "thinking");
+  state.thinkingBlock = block;
   state.openType = "thinking";
   flushAnthropicStarts(out, state);
+  return block;
 }
 
 function openAnthropicTool(out, state, call) {
@@ -507,6 +562,8 @@ function finishAnthropicBlocks(out, state) {
   state.nextStart = 0;
   state.block = -1;
   state.openType = "";
+  state.textBlock = null;
+  state.thinkingBlock = null;
 }
 
 function upstreamStreamError(error) {

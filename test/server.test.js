@@ -499,6 +499,7 @@ test("malformed model and message shapes answer 400, not a converter crash", asy
       ["/v1/messages", { model: {}, messages: [{ role: "user", content: "hi" }] }, "model must be a string"],
       ["/v1/messages", { model: "hy3", messages: [null] }, "each message must be an object"],
       ["/v1/messages", { model: "hy3", messages: ["hi"] }, "each message must be an object"],
+      ["/v1/messages", { model: "hy3", messages: [{ role: "user", content: [null] }] }, "each content part must be an object"],
       ["/v1/responses", { model: 123, input: "hi" }, "model must be a string"],
       ["/v1/responses", { model: "hy3", input: null }, "input must be a string or an array"],
       ["/v1/responses", { model: "hy3" }, "input must be a string or an array"]

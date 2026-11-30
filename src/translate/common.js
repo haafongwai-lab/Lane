@@ -18,7 +18,10 @@ export function dataURLOf(source) {
 
 export function contentParts(content) {
   if (typeof content === "string") return [{ type: "text", text: content }];
-  return Array.isArray(content) ? content : [];
+  if (!Array.isArray(content)) return [];
+  // A null entry in a content array is malformed input, not a content block.
+  // The converters used to dereference it and turn a client error into a 500.
+  return content.filter((part) => part && typeof part === "object");
 }
 
 export function sseData(event) {

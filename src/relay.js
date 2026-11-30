@@ -81,13 +81,21 @@ export async function* upstreamEvents(upstream) {
       : parsed.error.message || "upstream failed";
     throw Object.assign(new Error(message), { status: 502 });
   }
-  if (!Array.isArray(parsed?.choices)) {
+  // An empty choices array used to synthesize a stop below and become a 200
+// with an empty assistant message. It is the same "answered nothing" case as
+// a missing array, and must fail as one.
+  if (
+    !Array.isArray(parsed?.choices)
+    || !parsed.choices.length
+    || !parsed.choices[0]
+    || typeof parsed.choices[0] !== "object"
+  ) {
     throw Object.assign(
       new Error(`upstream returned a 200 without choices: ${raw.slice(0, 200) || "(empty body)"}`),
       { status: 502 }
     );
   }
-  const choice = parsed.choices[0] || {};
+  const choice = parsed.choices[0];
   const message = choice.message || null;
   const delta = {};
   if (message?.role) delta.role = message.role;
@@ -301,6 +309,22 @@ export async function relayChat(res, upstream, body, options = {}) {
       ? event.error
       : event.error.message || "upstream stream failed";
   };
+  // The streamed path forwards the upstream event as-is, but an error event
+  // can echo a local path or an Authorization header. Scrub just that field
+  // before it reaches the client; the rest of the event is unchanged.
+  const scrubbedEvent = (event) => {
+    if (!event || typeof event !== "object" || !event.error) return event;
+    if (typeof event.error === "string") {
+      return { ...event, error: publicMessage(event.error) };
+    }
+    return {
+      ...event,
+      error: {
+        ...event.error,
+        message: publicMessage(event.error.message || "upstream stream failed")
+      }
+    };
+  };
   // An event that carries part of an answer: content, reasoning, tool
   // calls, a finish decision, or the request's own metering. Heartbeats,
   // usage-only pings and `{"choices":[]}` parse cleanly and carry none of
@@ -358,7 +382,7 @@ export async function relayChat(res, upstream, body, options = {}) {
   if (wantsStream) {
     for await (const event of upstreamEvents(upstream)) {
       collect(event, false);
-      res.write(`data: ${JSON.stringify(event)}\n\n`);
+      res.write(`data: ${JSON.stringify(scrubbedEvent(event))}\n\n`);
       streamError ||= errorOf(event);
     }
     if (!finishReason && !streamError) {
@@ -583,7 +607,12 @@ export async function proxyProtocol(res, provider, chat, options) {
       }
     } else {
       const parsed = JSON.parse(raw);
-      if (!Array.isArray(parsed?.choices) || !parsed.choices.length) {
+      if (
+        !Array.isArray(parsed?.choices)
+        || !parsed.choices.length
+        || !parsed.choices[0]
+        || typeof parsed.choices[0] !== "object"
+      ) {
         throw Object.assign(
           new Error(`upstream returned a 200 without choices: ${raw.slice(0, 200) || "(empty body)"}`),
           { status: 502 }
@@ -628,7 +657,14 @@ export async function proxyProtocol(res, provider, chat, options) {
     });
     if (res.headersSent) {
       if (!res.writableEnded) {
-        const failure = options.streamError?.(error);
+        // The JSON head path and proxyChat's late-stream path both scrub
+        // local roots and echoed credentials; a protocol stream error must
+        // not bypass that just because the converter owns the wire shape.
+        const safe = Object.assign(
+          new Error(publicMessage(error?.message || "upstream stream failed")),
+          { status: error?.status, kind: error?.kind }
+        );
+        const failure = options.streamError?.(safe);
         if (failure) res.write(failure);
         res.end();
       }

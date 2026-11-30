@@ -34,6 +34,12 @@ test("short loops of single characters need a very long run", () => {
   assert.ok(repetitionLoop("好".repeat(36)), "thirty-six identical characters are degenerate");
 });
 
+test("formatting runs are not mistaken for a degenerate loop", () => {
+  assert.equal(repetitionLoop("-".repeat(40)), null, "a Markdown rule is not a loop");
+  assert.equal(withoutRepetitionLoop("-".repeat(40)), "-".repeat(40), "the separator survives");
+  assert.equal(repetitionLoop("=".repeat(60)), null, "a long code-block rule is not a loop");
+});
+
 test("ordinary prose and markup never trip the thresholds", () => {
   const texts = [
     "哈哈哈哈，这个说法有意思。",                                  // laughter run

@@ -281,3 +281,22 @@ test("public errors scrub echoed credentials but keep plain text", () => {
   assert.ok(!out.includes(secret), "the echoed token is gone");
   assert.ok(out.includes("quota gone"), "ordinary words survive");
 });
+
+test("a credential longer than the regex window is masked whole", () => {
+  // The bounded quantifiers stop at 2048/4096 characters. The handler used
+  // to mark only that prefix, so the tail of a long cookie or password was
+  // forwarded to the model in the clear.
+  const vault = new SecretVault();
+  const value = "A1b2C3d4".repeat(5000); // 40k chars, past the caps and old window
+  for (const line of [
+    `Cookie: ${value}`,
+    `password=${value}`,
+    `Authorization: Basic ${value}`,
+    `https://user:${value}@example.com/db`
+  ]) {
+    const out = redactText(line, { vault, personal: false });
+    assert.ok(!out.includes(value.slice(0, 64)), `${line.slice(0, 20)} leaked its prefix`);
+    assert.ok(!out.includes(value.slice(-64)), `${line.slice(0, 20)} leaked its tail`);
+    assert.equal(vault.restore(out), line, "the whole value still round-trips");
+  }
+});

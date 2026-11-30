@@ -62,6 +62,14 @@ test("a Responses body is fingerprinted by its instructions and first input", ()
   assert.match(a, /^h:/);
 });
 
+test("a Responses string input is part of the fingerprint", () => {
+  const a = conversationOf({ input: "hello" });
+  const b = conversationOf({ input: "goodbye" });
+  assert.match(a, /^h:[0-9a-f]{12}$/);
+  assert.notEqual(a, "");
+  assert.notEqual(a, b);
+});
+
 test("the fingerprint reads only the head, so a huge prompt stays cheap", () => {
   const huge = "x".repeat(200_000);
   const a = conversationOf({ system: huge, messages: [{ role: "user", content: "hi" }] });

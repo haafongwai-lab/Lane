@@ -6,6 +6,7 @@ import { FallbackProvider } from "./provider.js";
 import {
   anthropicToChat,
   anthropicStreamFromChat,
+  anthropicStreamEnd,
   anthropicStreamOpen,
   anthropicStreamPing,
   anthropicStreamError,
@@ -15,6 +16,7 @@ import {
 import {
   responsesToChat,
   responsesStreamFromChat,
+  responsesStreamEnd,
   responsesStreamError,
   responsesObjectFromStream,
   chatToResponses
@@ -352,11 +354,7 @@ export function createApp({ provider = new FallbackProvider(), control = null, e
           gather: (text, state) => responsesObjectFromStream(text, state, body.model),
           streamConvert: (text, state) => responsesStreamFromChat(text, state, body.model),
           streamError: responsesStreamError,
-          finish: (state) => responsesStreamFromChat(
-            'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}',
-            state,
-            body.model
-          )
+          finish: (state) => responsesStreamEnd(state, body.model)
         });
         return;
       }
@@ -383,6 +381,14 @@ export function createApp({ provider = new FallbackProvider(), control = null, e
         // must at least be an object for the protocol to make sense of it.
         if (body.messages.some((message) => !message || typeof message !== "object")) {
           errorJSON(res, 400, "each message must be an object");
+          return;
+        }
+        // A content array is a list of parts; a null or scalar entry used to
+        // reach the converter and become a 500 that blamed Lane for the
+        // client's malformed body.
+        if (body.messages.some((message) => Array.isArray(message.content)
+          && message.content.some((part) => !part || typeof part !== "object"))) {
+          errorJSON(res, 400, "each content part must be an object");
           return;
         }
         if (Array.isArray(body.tools) && body.tools.some((tool) => !tool || typeof tool !== "object")) {
@@ -469,11 +475,7 @@ export function createApp({ provider = new FallbackProvider(), control = null, e
           gather: (text, state) => anthropicMessageFromStream(text, state, body.model),
           streamConvert: (text, state) => anthropicStreamFromChat(text, state, body.model),
           streamError: anthropicStreamError,
-          finish: (state) => anthropicStreamFromChat(
-            'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}',
-            state,
-            body.model
-          )
+          finish: (state) => anthropicStreamEnd(state)
         });
         return;
       }

@@ -99,6 +99,19 @@ test("a 200 JSON body without choices is a 502, not an empty answer", async () =
   });
 });
 
+test("a 200 JSON body with an empty or null choice is a 502 too", async () => {
+  for (const choices of [[], [null]]) {
+    const upstream = new Response(JSON.stringify({ choices }), {
+      headers: { "content-type": "application/json" }
+    });
+    await assert.rejects(() => collect(upstream), (error) => {
+      assert.equal(error.status, 502);
+      assert.match(error.message, /without choices/);
+      return true;
+    });
+  }
+});
+
 test("a JSON error body is raised with the upstream's own message", async () => {
   const upstream = new Response(JSON.stringify({
     error: { message: "model is not allowed", code: 11158 }
@@ -189,4 +202,30 @@ test("a chat upstream error is scrubbed through the same publicMessage path", as
   assert.equal(calls[0].status, 429);
   assert.ok(!written.body.includes(dataDir()), "the raw data directory is not on the wire");
   assert.match(written.body, /<lane-data>|<home>/, "the path is replaced by a public marker");
+});
+
+test("a streamed chat error event is scrubbed before it reaches the client", async () => {
+  const { proxyChat } = await import("../src/relay.js");
+  const { dataDir } = await import("../src/config.js");
+  const leak = `${dataDir()}/secret-key.pem`;
+  const written = [];
+  const res = {
+    headersSent: false,
+    writableEnded: false,
+    writeHead() { this.headersSent = true; },
+    write(body) { written.push(body); },
+    end() { this.writableEnded = true; },
+    on() {}
+  };
+  const provider = {
+    async chat() {
+      return new Response(`data: ${JSON.stringify({
+        error: { message: `upstream failed reading ${leak}` }
+      })}\n\n`, { headers: { "content-type": "text/event-stream" } });
+    }
+  };
+  await proxyChat(res, provider, { model: "auto", stream: true, messages: [] }, {});
+  const wire = written.join("");
+  assert.ok(!wire.includes(dataDir()), "the raw data directory is not forwarded");
+  assert.match(wire, /<lane-data>/);
 });

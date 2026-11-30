@@ -84,15 +84,44 @@ function contentText(content) {
   return parts.join("\n");
 }
 
+/** Joins the head parts without materializing the whole prompt first. */
+function joinHead(parts, limit = HEAD_CHARS) {
+  let out = "";
+  for (const part of parts) {
+    if (!part) continue;
+    const separator = out ? "\n\u0000\n" : "";
+    if (out.length + separator.length >= limit) break;
+    out += separator;
+    out += part.slice(0, limit - out.length);
+    if (out.length >= limit) break;
+  }
+  return out.slice(0, limit);
+}
+
 /** The conversation's fixed head: system prompt, then the opening user turn. */
 function headText(body) {
   if (!body || typeof body !== "object") return "";
   const parts = [];
   if (typeof body.system === "string") parts.push(body.system);
-  else if (Array.isArray(body.system)) parts.push(body.system.map((part) => contentText(part?.text ?? part)).join("\n"));
+  else if (Array.isArray(body.system)) {
+    // Preserve the old `map(...).join("\n")` fingerprint for normal arrays,
+    // but stop once the head budget is spent instead of building a huge
+    // intermediate string from a pasted document.
+    let joined = "";
+    for (const part of body.system) {
+      const text = contentText(part?.text ?? part);
+      const separator = joined ? "\n" : "";
+      if (joined.length + separator.length >= HEAD_CHARS) break;
+      joined += separator + text.slice(0, HEAD_CHARS - joined.length - separator.length);
+      if (joined.length >= HEAD_CHARS) break;
+    }
+    parts.push(joined);
+  }
   if (typeof body.instructions === "string") parts.push(body.instructions);
   // The first user turn, whichever field carries it: Messages uses
-  // `messages`, Responses uses `input`.
+  // `messages`, Responses uses `input`, and Responses also accepts a bare
+  // string input for a single-turn call.
+  if (typeof body.input === "string") parts.push(body.input);
   const list = Array.isArray(body.input) ? body.input : Array.isArray(body.messages) ? body.messages : [];
   for (const item of list) {
     if (typeof item === "string") {
@@ -107,7 +136,7 @@ function headText(body) {
       break;
     }
   }
-  return parts.join("\n\u0000\n").slice(0, HEAD_CHARS);
+  return joinHead(parts);
 }
 
 /**

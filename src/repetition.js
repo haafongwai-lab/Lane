@@ -29,6 +29,12 @@ function repeatsNeeded(loopLength) {
   return 8;
 }
 
+// A repeated chunk with no letters or digits is almost always formatting:
+// Markdown rules, box drawing, long `=` lines. A run of them is not evidence
+// of a degenerate model, and truncating an answer at a separator loses
+// perfectly good content. Letters, digits and CJK still trip the guard.
+const FORMATTING_CHUNK = /^[^\p{L}\p{N}]+$/u;
+
 /**
  * The loop the text currently ends in, or null.
  * Returns { start, loop, count }: everything from `start` on is `count`
@@ -41,6 +47,7 @@ export function repetitionLoop(text, { maxLoop = DEFAULTS.maxLoop, minSpan = DEF
   if (end < Math.min(minSpan, 30)) return null;
   for (let length = 1; length <= maxLoop && length * repeatsNeeded(length) <= end; length++) {
     const chunk = tail.slice(end - length);
+    if (FORMATTING_CHUNK.test(chunk)) continue;
     let count = 1;
     // Walk backwards while the preceding chunk matches; a cap keeps a
     // pathological run from scanning the whole string more than once.

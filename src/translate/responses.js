@@ -1,5 +1,28 @@
 import { textOf, dataURLOf, sseData, parseSSEData } from "./common.js";
 
+function responseUsage(usage) {
+  const input = Number(usage?.prompt_tokens) || 0;
+  const output = Number(usage?.completion_tokens) || 0;
+  return {
+    input_tokens: input,
+    output_tokens: output,
+    // An upstream that omits total_tokens still has a meaningful total; a
+    // hard zero made the non-stream answer look cheaper than the streamed
+    // one and hid the request's size from clients.
+    total_tokens: usage?.total_tokens ?? input + output
+  };
+}
+
+function responseOutcome(reason) {
+  if (reason === "length") {
+    return { status: "incomplete", incomplete_details: { reason: "max_output_tokens" } };
+  }
+  if (reason === "content_filter") {
+    return { status: "incomplete", incomplete_details: { reason: "content_filter" } };
+  }
+  return { status: "completed", incomplete_details: null };
+}
+
 export function responsesToChat(body) {
   const messages = [];
   if (body.instructions) messages.push({ role: "system", content: body.instructions });
@@ -182,21 +205,18 @@ export function chatToResponses(payload, model, id) {
       arguments: call.function?.arguments || "{}"
     });
   }
+  const outcome = responseOutcome(choice?.finish_reason);
   return {
     id: id.startsWith("resp_") ? id : `resp_${id}`,
     object: "response",
     created_at: Math.floor(Date.now() / 1000),
-    status: "completed",
+    status: outcome.status,
     model,
     output,
     output_text: message.content || "",
-    usage: {
-      input_tokens: payload?.usage?.prompt_tokens || 0,
-      output_tokens: payload?.usage?.completion_tokens || 0,
-      total_tokens: payload?.usage?.total_tokens || 0
-    },
+    usage: responseUsage(payload?.usage),
     error: null,
-    incomplete_details: null
+    incomplete_details: outcome.incomplete_details
   };
 }
 
@@ -217,7 +237,20 @@ export function responsesStreamFromChat(chunkText, state, model) {
     // shape spells would lose them.
     if (payload.usage) state.usage = payload.usage;
     const choice = payload.choices?.[0];
-    if (!choice) continue;
+    if (!choice) {
+      // WorkBuddy sends the finish frame first and the usage-only report
+      // after it. Completing the response on the finish frame froze zeros
+      // into response.completed before the real counts arrived.
+      if (state.finishPending && !state.finished && payload.usage) {
+        emitResponsesFinal(out, state, model, responseId);
+      }
+      continue;
+    }
+    if (state.finishPending && !state.finished) {
+      if (payload.usage) emitResponsesFinal(out, state, model, responseId);
+      continue;
+    }
+    if (state.finished) continue;
     const delta = choice.delta || {};
     // The id is fixed by response.created and must not move afterwards: the
     // stream already announced it, and a finish chunk (often one Lane
@@ -240,6 +273,8 @@ export function responsesStreamFromChat(chunkText, state, model) {
       state.items = [];
       state.nextOutputIndex = 0;
       state.nextAdded = 0;
+      state.finishPending = false;
+      state.finishReason = null;
       out.push(sseData({
         type: "response.created",
         response: {
@@ -287,15 +322,37 @@ export function responsesStreamFromChat(chunkText, state, model) {
     for (const call of delta.tool_calls || []) {
       emitResponsesTool(out, state, call);
     }
-    if (choice.finish_reason && !state.finished) {
-      state.finished = true;
+    if (choice.finish_reason && !state.finishPending && !state.finished) {
       state.finishReason = choice.finish_reason;
-      finishResponsesItems(out, state);
-      // The usage an earlier chunk carried must survive a finish chunk that
-      // comes without its own numbers.
-      out.push(sseData(responseCompleted(state, model, { ...state.usage, ...payload.usage }, responseId)));
+      state.finishPending = true;
+      // If the finish frame carries the usage report there is nothing to
+      // wait for. Otherwise the final event is emitted by the trailing
+      // usage-only chunk or by responsesStreamEnd at EOF.
+      if (payload.usage) emitResponsesFinal(out, state, model, responseId);
     }
   }
+  return out.join("");
+}
+
+/** Emits the single closing item-done set and response.completed event. */
+function emitResponsesFinal(out, state, model, responseId) {
+  if (state.finished) return;
+  state.finished = true;
+  finishResponsesItems(out, state);
+  // The usage an earlier chunk carried must survive a finish chunk that
+  // comes without its own numbers.
+  out.push(sseData(responseCompleted(state, model, state.usage, responseId)));
+}
+
+/**
+ * Closes a deferred Responses stream once the upstream body is exhausted.
+ * The relay calls this after its read loop; if no trailing usage ever
+ * arrived, the final event uses the last report that did.
+ */
+export function responsesStreamEnd(state, model) {
+  const out = [];
+  if (!state.started || state.finished) return "";
+  emitResponsesFinal(out, state, model, state.responseId || `resp_${state.id}`);
   return out.join("");
 }
 
@@ -322,10 +379,12 @@ export function responsesObjectFromStream(chunkText, state, model) {
     return whole;
   }
   const output = [];
+  const order = [];
   let text = "";
   let reasoning = "";
   const calls = new Map();
   let usage = {};
+  let finishReason = null;
   for (const payload of events) {
     if (payload.error) {
       const message = typeof payload.error === "string"
@@ -348,8 +407,14 @@ export function responsesObjectFromStream(chunkText, state, model) {
       state.started = true;
       state.contentSeen = true;
     }
-    if (delta.reasoning_content) reasoning += delta.reasoning_content;
-    if (delta.content) text += delta.content;
+    if (delta.reasoning_content) {
+      if (!reasoning) order.push("reasoning");
+      reasoning += delta.reasoning_content;
+    }
+    if (delta.content) {
+      if (!text) order.push("message");
+      text += delta.content;
+    }
     for (const part of delta.tool_calls || []) {
       const index = part.index ?? 0;
       let call = calls.get(index);
@@ -360,55 +425,62 @@ export function responsesObjectFromStream(chunkText, state, model) {
           arguments: ""
         };
         calls.set(index, call);
+        order.push({ type: "function_call", index });
       }
       if (part.id) call.id = part.id;
       if (part.function?.name) call.name = part.function.name;
       call.arguments += part.function?.arguments || "";
     }
-    if (choice.finish_reason) usage = payload.usage || usage;
+    if (choice.finish_reason) {
+      finishReason = choice.finish_reason;
+      usage = payload.usage || usage;
+    }
   }
-  if (reasoning) {
-    output.push({
-      id: `rs_${state.id}`,
-      type: "reasoning",
-      status: "completed",
-      summary: [{ type: "summary_text", text: reasoning }]
-    });
-  }
-  if (text) {
-    output.push({
-      id: `msg_${state.id}`,
-      type: "message",
-      role: "assistant",
-      status: "completed",
-      content: [{ type: "output_text", text, annotations: [] }]
-    });
-  }
-  for (const call of calls.values()) {
+  // Preserve the order the items first appeared in the stream. The fixed
+  // reasoning → message → tool order made the gathered response differ from
+  // response.completed, which built its output from that same arrival list.
+  for (const item of order) {
+    if (item === "reasoning") {
+      output.push({
+        id: `rs_${state.id}`,
+        type: "reasoning",
+        status: "completed",
+        summary: [{ type: "summary_text", text: reasoning }]
+      });
+      continue;
+    }
+    if (item === "message") {
+      output.push({
+        id: `msg_${state.id}`,
+        type: "message",
+        role: "assistant",
+        status: "completed",
+        content: [{ type: "output_text", text, annotations: [] }]
+      });
+      continue;
+    }
+    const call = calls.get(item.index);
     output.push({
       id: `fc_${call.id}`,
       type: "function_call",
       status: "completed",
       call_id: call.id,
-      name: call.name,
+      name: call.name || "tool",
       arguments: call.arguments || "{}"
     });
   }
+  const outcome = responseOutcome(finishReason);
   return {
     id: `resp_${state.id}`,
     object: "response",
     created_at: Math.floor(Date.now() / 1000),
-    status: "completed",
+    status: outcome.status,
     model,
     output,
     output_text: text,
-    usage: {
-      input_tokens: usage.prompt_tokens || 0,
-      output_tokens: usage.completion_tokens || 0,
-      total_tokens: usage.total_tokens || 0
-    },
+    usage: responseUsage(usage),
     error: null,
-    incomplete_details: null
+    incomplete_details: outcome.incomplete_details
   };
 }
 
@@ -422,7 +494,7 @@ function addedItem(item) {
   if (item.kind === "function_call") {
     return {
       ...base, type: "function_call", call_id: item.callId,
-      name: item.name, arguments: ""
+      name: item.name || "tool", arguments: ""
     };
   }
   if (item.kind === "reasoning") {
@@ -444,10 +516,23 @@ function flushResponsesAdded(out, state) {
         item: addedItem(entry.value)
       }));
       // Argument deltas that arrived before the real id was known are
-      // released now, after the added event that announced the item.
+      // released now, after the added event that announced the item. Their
+      // item_id is generated here, from the id the added event just froze —
+      // a delta rendered earlier would name the fallback id instead.
       if (entry.value.pendingDeltas?.length) {
         out.push(...entry.value.pendingDeltas);
         entry.value.pendingDeltas = [];
+      }
+      if (entry.value.pendingArgs?.length) {
+        for (const delta of entry.value.pendingArgs) {
+          out.push(sseData({
+            type: "response.function_call_arguments.delta",
+            item_id: entry.value.itemId,
+            output_index: entry.value.outputIndex,
+            delta
+          }));
+        }
+        entry.value.pendingArgs = [];
       }
     }
     state.nextAdded += 1;
@@ -472,31 +557,43 @@ function emitResponsesTool(out, state, call) {
       kind: "function_call",
       itemId: `fc_${id}`,
       callId: id,
-      name: call.function?.name || "tool",
+      name: call.function?.name || "",
       outputIndex: state.nextOutputIndex++,
       arguments: "",
-      pendingDeltas: []
+      pendingDeltas: [],
+      pendingArgs: []
     };
-    entry = { type: "function_call", value: item, ready: Boolean(call.id) };
+    entry = {
+      type: "function_call",
+      value: item,
+      hasId: Boolean(call.id),
+      ready: Boolean(call.id && call.function?.name)
+    };
     state.calls.set(index, entry);
     state.items.push(entry);
   }
   const item = entry.value;
-  if (call.id) {
+  // The added event freezes both id and name. Once it is on the wire a later
+  // metadata delta cannot revise them, so only update while still waiting.
+  if (call.id && !entry.added) {
     item.callId = call.id;
     item.itemId = `fc_${call.id}`;
-    entry.ready = true;
+    entry.hasId = true;
   }
   if (call.function?.name) item.name = call.function.name;
+  entry.ready = Boolean(entry.hasId && item.name);
   if (call.function?.arguments) {
     item.arguments += call.function.arguments;
-    const delta = sseData({
-      type: "response.function_call_arguments.delta",
-      item_id: item.itemId,
-      output_index: item.outputIndex,
-      delta: call.function.arguments
-    });
-    emitResponsesDelta(out, entry, delta);
+    if (entry.added) {
+      out.push(sseData({
+        type: "response.function_call_arguments.delta",
+        item_id: item.itemId,
+        output_index: item.outputIndex,
+        delta: call.function.arguments
+      }));
+    } else {
+      item.pendingArgs.push(call.function.arguments);
+    }
   }
   flushResponsesAdded(out, state);
 }
@@ -552,7 +649,7 @@ function finishResponsesItems(out, state) {
           type: "function_call",
           status: "completed",
           call_id: call.callId,
-          name: call.name,
+          name: call.name || "tool",
           arguments: call.arguments || "{}"
         }
       }));
@@ -602,7 +699,7 @@ function finishResponsesItems(out, state) {
 }
 
 function responseCompleted(state, model, usage, responseId = state.responseId || `resp_${state.id}`) {
-  const incomplete = state.finishReason === "length";
+  const outcome = responseOutcome(state.finishReason);
   const output = [];
   for (const entry of state.items || []) {
     if (entry.type === "message") {
@@ -637,22 +734,18 @@ function responseCompleted(state, model, usage, responseId = state.responseId ||
     });
   }
   return {
-    type: incomplete ? "response.incomplete" : "response.completed",
+    type: outcome.status === "incomplete" ? "response.incomplete" : "response.completed",
     response: {
       id: responseId,
       object: "response",
       created_at: Math.floor(Date.now() / 1000),
-      status: incomplete ? "incomplete" : "completed",
+      status: outcome.status,
       model,
       output,
       output_text: state.text || "",
       error: null,
-      incomplete_details: incomplete ? { reason: "max_output_tokens" } : null,
-      usage: {
-        input_tokens: usage?.prompt_tokens || 0,
-        output_tokens: usage?.completion_tokens || 0,
-        total_tokens: usage?.total_tokens || 0
-      }
+      incomplete_details: outcome.incomplete_details,
+      usage: responseUsage(usage)
     }
   };
 }
