@@ -9,11 +9,11 @@ with them.
 Lane uses a copy of `@magpie-community/opencode-workbuddy-auth` for WorkBuddy
 sign-in, token refresh, model discovery and request handling.
 
-- Version: `0.2.47`. `index.mjs` SHA-256 of the published file:
-  `C54170EBE008C128B272496A50A987E17851BAFF86EE755A5A322FA37A5821A1`; the copy
+- Version: `0.2.49`. `index.mjs` SHA-256 of the published file:
+  `10A2710BDAFCCCF34EB610748FD88DD100A1CC088C6C80764A46D40E2D65ECDE`; the copy
   Lane ships (same file plus the `modelTiers` → `tier` patch recorded in
   `vendor/workbuddy-auth/NOTICE.md`) has SHA-256
-  `DCFD684F73045988DAE11AE40BFF52702404C39A7CADE3E9D322C90BEF2D752E`
+  `28066E065BF697897E2CD741A3971535253CE905E4609115119BE6A282FBF51B`
 - License: MIT — see `vendor/workbuddy-auth/LICENSE`
   (Copyright (c) 2026 magpie-community contributors)
 - Upstream: <https://github.com/magpie-community/plugins/tree/main/packages/workbuddy>
@@ -79,11 +79,11 @@ The chat panel renders `$...$` and `$$...$$` math through a copy of KaTeX.
 Lane uses a copy of `@magpie-community/opencode-trae-auth` for Trae CN and
 Trae Global sign-in, model discovery, usage and chat requests.
 
-- Version: `0.2.60`. `index.mjs` SHA-256 of the published file:
-  `D304BCAB40CC972EAA82B77FC0ECE7AF63F42E907DD4F21FE91A40F98B72032F`; the copy
+- Version: `0.2.61`. `index.mjs` SHA-256 of the published file:
+  `C79B0792CBB9235F96AE4A40BB42F112C6112C3448D5373B86314A492887017C`; the copy
   Lane ships (same file plus the `needsSubscription` patch recorded in
   `vendor/trae-auth/NOTICE.md`) has SHA-256
-  `0BDA608AAA42105E96A944BA8A757EC18030F6A7CC32C38978AEE5F97557B62E`
+  `D78A5CEBE5186B561570103F6F9AF1C92D2252B1B45835C30FC677A0FC08A0F8`
 - License: MIT — see `vendor/trae-auth/LICENSE`
   (Copyright (c) 2026 magpie-community contributors)
 - Upstream: <https://github.com/magpie-community/plugins/tree/main/packages/trae>
@@ -97,8 +97,8 @@ Lane uses a copy of `@magpie-community/opencode-qoder-auth` for Qoder and
 Qoder CN sign-in, model discovery, usage, the daily check-in and chat
 requests.
 
-- Version: `0.2.81`. `index.mjs` SHA-256:
-  `7A56B24E435B5E7785D83C02591F47E808F46269876D829C767EB86A63683EC2`
+- Version: `0.2.84`. `index.mjs` SHA-256:
+  `83AF82AB1EA6CC3551F44E94C6D35845720903B7D82B7BF6729183173968DFD9`
 - License: MIT. The package ships `LICENSE-CLIProxyAPI`, kept at
   `vendor/qoder-auth/LICENSE` (Copyright (c) 2025-2005.9 Luis Pater;
   2025.9-present Router-For.ME)

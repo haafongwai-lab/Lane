@@ -1,11 +1,11 @@
 # Vendored Qoder auth plugin
 
 index.mjs, opencode.mjs and README.md in this directory are a copy of
-`@magpie-community/opencode-qoder-auth@0.2.81`, as published on npm.
-SHA-256: `7A56B24E435B5E7785D83C02591F47E808F46269876D829C767EB86A63683EC2`.
+`@magpie-community/opencode-qoder-auth@0.2.84`, as published on npm.
+SHA-256: `83AF82AB1EA6CC3551F44E94C6D35845720903B7D82B7BF6729183173968DFD9`.
 
 - Upstream source: <https://github.com/magpie-community/plugins/tree/main/packages/qoder>
-- Version: `0.2.81`
+- Version: `0.2.84`
 - License: MIT. The package ships `LICENSE-CLIProxyAPI`, copied here as
   `LICENSE` (Copyright (c) 2025-2005.9 Luis Pater; 2025.9-present
   Router-For.ME).
@@ -17,6 +17,29 @@ dependency. The directory's own `package.json` only identifies the copy.
 ## Local modifications
 
 None.
+
+## What 0.2.82 — 0.2.84 add
+
+Three releases, all about how a refusal is reported. None touches sign-in,
+refresh, token exchange or seat handling.
+
+- **0.2.82 — a content refusal is told apart from an ordinary error**
+  (`SENSITIVE`): Qoder's content safety check refuses a conversation with code
+  406, or an HTTP 406 whose body names no other code of Qoder's ("Session
+  blocked, Please clear context try again"). Qwen Code, Qoder's own CLI on the
+  same backend, reads exactly that as content filtered
+  (QwenLM/qwen-code#16915). It now goes to magpie as its content_filter
+  convention — a 400 whose error `type` is `content_filter`, Qoder's 406 kept
+  as `code` — so magpie's routing decides whether another candidate is asked,
+  and rests no account. As a plain 400 or 406 the whole group ended there.
+- **0.2.83 — 0.2.84** keep the refusal's wire fields through the two places
+  that rebuild an error: the queued answer (the queue already sent HTTP 200,
+  so the refusal arrives in the body) and the already-started-stream path.
+  `errorResponse` gained `type`/`code` arguments for the same reason.
+
+The plugin still asks Qoder once per request and the sign-in is untouched: the
+change is what it says about a refusal, not what it sends. The host set is
+unchanged (10) and the path set unchanged (15); no baseline entry moves.
 
 ## What 0.2.75 — 0.2.81 add
 

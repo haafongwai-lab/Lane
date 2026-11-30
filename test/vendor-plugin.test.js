@@ -27,9 +27,9 @@ const SANITIZE = read(path.join(ROOT, "src/sanitize.js"));
 const TRAE = read(path.join(ROOT, "src/trae.js"));
 const PKG = JSON.parse(read(path.join(ROOT, "package.json")));
 const LOCK = JSON.parse(read(path.join(ROOT, "package-lock.json")));
-const INTEGRITY = "sha512-AHFZeB/IA9qA9lPJmDHOS2T3Z1DRDJ9joUYRSb2+JniLitxZwo+MVzWDERZFO819jhgBnVq4oI2FZcZ62Xfigw==";
-const TRAE_INTEGRITY = "sha512-hMrQmuWEBzFEQW+wTlEZcUnBf9mugVXSKFqEe2TxM01303MjxgUkEWJexIEjxHa36zRAr5yJReDKJvpuTgtIlw==";
-const QODER_INTEGRITY = "sha512-GoUTrZSnncrpcwTs24q8xH+uK+FIWpGyOse3yofyRt8+ogKqB8sCoUSPrLDUTBKrL9RAFewW9j3I9oj9UDxSHw==";
+const INTEGRITY = "sha512-7LaJ2ONJMgtjlW7dsJ+UTzLvMuOXNxPD9IrP3g5nCSVzRGFG2q7Tjyy+FX1hWirNpyqw4uDD5ADS8AFN2KVzFg==";
+const TRAE_INTEGRITY = "sha512-ZJoUY6dwCBDyP2O+XprxLvV0Cdr9MXwp8467/6lSjZryK9OrJPlOrHB7j6MVUR8tt5XsZj9+XbRInssSlOx1Sw==";
+const QODER_INTEGRITY = "sha512-wmR+fgHGUlf0AXqdstXh5GjnG+acFEiOXfcM45o8yyI31a8Pe3qyLc/ABCr135+HfqkWbtvKok/qhMCNVgjJpg==";
 
 /** Pull one file out of a gzip tarball without a tar dependency. */
 function untarOne(gz, wanted) {
@@ -49,7 +49,7 @@ function untarOne(gz, wanted) {
 
 test("the copy is traceable, and any local change is recorded", () => {
   const copy = fs.readFileSync(path.join(VENDOR, "index.mjs"));
-  const tgz = fs.readFileSync(path.join(ORIGINALS, "opencode-workbuddy-auth-0.2.47.tgz"));
+  const tgz = fs.readFileSync(path.join(ORIGINALS, "opencode-workbuddy-auth-0.2.49.tgz"));
   assert.equal(
     "sha512-" + crypto.createHash("sha512").update(tgz).digest("base64"),
     INTEGRITY,
@@ -77,7 +77,7 @@ test("the copy is traceable, and any local change is recorded", () => {
 
 test("the Trae copy is traceable, and any local change is recorded", () => {
   const copy = fs.readFileSync(path.join(TRAE_VENDOR, "index.mjs"));
-  const tgz = fs.readFileSync(path.join(ORIGINALS, "opencode-trae-auth-0.2.60.tgz"));
+  const tgz = fs.readFileSync(path.join(ORIGINALS, "opencode-trae-auth-0.2.61.tgz"));
   assert.equal(
     "sha512-" + crypto.createHash("sha512").update(tgz).digest("base64"),
     TRAE_INTEGRITY,
@@ -100,13 +100,13 @@ test("the Trae copy is traceable, and any local change is recorded", () => {
     assert.ok(!saysNone, "a modified copy must remove the 'None.' line");
     assert.ok(bullets.length > 0, "a modified copy must list its changes as bullets in NOTICE.md");
   }
-  assert.match(notice, /0\.2\.60/);
+  assert.match(notice, /0\.2\.61/);
 });
 
 
 test("the Qoder copy is traceable, and any local change is recorded", async () => {
   const copy = fs.readFileSync(path.join(QODER_VENDOR, "index.mjs"));
-  const tgz = fs.readFileSync(path.join(ORIGINALS, "opencode-qoder-auth-0.2.81.tgz"));
+  const tgz = fs.readFileSync(path.join(ORIGINALS, "opencode-qoder-auth-0.2.84.tgz"));
   assert.equal(
     "sha512-" + crypto.createHash("sha512").update(tgz).digest("base64"),
     QODER_INTEGRITY,
@@ -116,7 +116,7 @@ test("the Qoder copy is traceable, and any local change is recorded", async () =
   assert.ok(fromTarball, "package/index.mjs is in the Qoder tarball");
   assert.equal(sha256(copy), sha256(fromTarball), "the vendored Qoder copy is byte-identical");
   const notice = read(path.join(QODER_VENDOR, "NOTICE.md"));
-  assert.match(notice, /0\.2\.81/);
+  assert.match(notice, /0\.2\.84/);
   assert.match(notice, /Local modifications/);
   assert.match(notice, /None\./);
 });
