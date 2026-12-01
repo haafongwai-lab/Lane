@@ -229,3 +229,72 @@ test("a streamed chat error event is scrubbed before it reaches the client", asy
   assert.ok(!wire.includes(dataDir()), "the raw data directory is not forwarded");
   assert.match(wire, /<lane-data>/);
 });
+
+test("the OpenAI chat route records the conversation the stall diagnosis groups by", async () => {
+  // server.js computes the conversation and hands it to proxyChat, which
+  // builds the journal row itself — and never carried the field across. Every
+  // /v1/chat/completions row therefore recorded an empty conversation, so the
+  // cache-stall judgement fell back to grouping by account+model, where two
+  // concurrent chats on one model interrupt each other's run.
+  const { proxyChat } = await import("../src/relay.js");
+  const started = [];
+  const journal = {
+    start(values) {
+      const record = { id: "r1", ...values };
+      started.push(record);
+      return record;
+    },
+    note() {},
+    usage() {},
+    finish() {}
+  };
+  const res = {
+    headersSent: false,
+    writableEnded: false,
+    writeHead() { this.headersSent = true; },
+    write() {},
+    end() { this.writableEnded = true; },
+    on() {}
+  };
+  const provider = {
+    async chat() {
+      return new Response([
+        'data: {"choices":[{"index":0,"delta":{"content":"hi"}}]}\n\n',
+        'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n',
+        "data: [DONE]\n\n"
+      ].join(""), { headers: { "content-type": "text/event-stream" } });
+    }
+  };
+  await proxyChat(res, provider, { model: "auto", stream: true, messages: [] }, {
+    control: { journal },
+    conversation: "h:0123456789ab"
+  });
+  assert.equal(started.length, 1);
+  assert.equal(started[0].conversation, "h:0123456789ab", "the conversation reaches the journal row");
+});
+
+test("a request with no conversation still records an empty one, not undefined", async () => {
+  const { proxyChat } = await import("../src/relay.js");
+  const started = [];
+  const journal = {
+    start(values) { started.push(values); return { id: "r2", ...values }; },
+    note() {}, usage() {}, finish() {}
+  };
+  const res = {
+    headersSent: false,
+    writableEnded: false,
+    writeHead() { this.headersSent = true; },
+    write() {},
+    end() { this.writableEnded = true; },
+    on() {}
+  };
+  const provider = {
+    async chat() {
+      return new Response('data: {"choices":[{"index":0,"delta":{"content":"hi"}}]}\n\ndata: [DONE]\n\n', {
+        headers: { "content-type": "text/event-stream" }
+      });
+    }
+  };
+  await proxyChat(res, provider, { model: "auto", stream: true, messages: [] }, { control: { journal } });
+  assert.equal(started[0].conversation, "", "the field is present and empty");
+});

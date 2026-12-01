@@ -1,5 +1,10 @@
+import "./setup.js";
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createHash } from "node:crypto";
 import { SecretVault, redactText, redactBody, restoreResponse, redactForLog, DEFAULT_RULES } from "../src/redact.js";
 import { publicMessage } from "../src/errors.js";
 
@@ -298,5 +303,115 @@ test("a credential longer than the regex window is masked whole", () => {
     assert.ok(!out.includes(value.slice(0, 64)), `${line.slice(0, 20)} leaked its prefix`);
     assert.ok(!out.includes(value.slice(-64)), `${line.slice(0, 20)} leaked its tail`);
     assert.equal(vault.restore(out), line, "the whole value still round-trips");
+  }
+});
+
+// ---- placeholder stability -------------------------------------------------
+//
+// The upstream caches a request's token PREFIX. A placeholder id that depends
+// on process state (a random mint, an LRU position) changes the bytes Lane
+// resends, and the cache can then never extend past the first changed message:
+// `cached_tokens` pins while `input_tokens` climbs, and the hit rate slides
+// 99% -> 16% with nothing wrong upstream. These tests pin the property that
+// made magpie immune — the id is derived from the value — so a future change
+// to the vault cannot quietly reintroduce the break.
+
+/** The id of the one placeholder in a masked string. */
+function idOf(text) {
+  return /\{\{secret:[a-z_]+:([0-9a-f]{32})\}\}/.exec(text)?.[1] || "";
+}
+
+test("a placeholder id is the same in a fresh vault (a restart keeps the prefix)", () => {
+  const value = "sk-proj-AbCdEfGhIjKlMnOpQrStUvWx";
+  const first = redactText(`key ${value}`, { vault: new SecretVault(), personal: false });
+  // A restart is a brand-new vault with nothing in it.
+  const afterRestart = redactText(`key ${value}`, { vault: new SecretVault(), personal: false });
+  assert.equal(afterRestart, first, "the resent history stays byte-identical across a restart");
+  assert.ok(idOf(first), "the value was actually masked");
+});
+
+test("an evicted value re-mints under the same id (the prefix cannot break)", () => {
+  // A cap of one evicts the previous entry on every new value, which is what
+  // a long session's logs and configs did to the shipped 2000-slot vault.
+  const vault = new SecretVault({ max: 1 });
+  const value = "ghp_abcdefghijklmnopqrstuvwxyz012345";
+  const first = redactText(`token ${value}`, { vault, personal: false });
+  const before = idOf(first);
+  // Churn well past the cap with unrelated secrets.
+  for (let i = 0; i < 20; i += 1) {
+    redactText(`password=hunter${i}abcdefgh`, { vault, personal: false });
+  }
+  const again = redactText(`token ${value}`, { vault, personal: false });
+  assert.equal(idOf(again), before, "the evicted value comes back under its original id");
+  assert.equal(again, first, "so the message carrying it is unchanged");
+});
+
+test("two vaults agree on every id, so concurrent conversations cannot differ", () => {
+  const one = new SecretVault();
+  const other = new SecretVault();
+  for (const text of [
+    "owner dev7@corp.example.com",
+    "key sk-proj-AbCdEfGhIjKlMnOpQrStUvWx",
+    "password=hunter2xyz"
+  ]) {
+    assert.equal(
+      redactText(text, { vault: one, personal: false }),
+      redactText(text, { vault: other, personal: false }),
+      `${text} masks the same in both vaults`
+    );
+  }
+});
+
+test("the same value under two types keeps two distinct ids", () => {
+  const vault = new SecretVault();
+  const shared = "hunter2xyzqzmxnrtvbacyde";
+  // `password=` and `Bearer` claim the same value under different types.
+  const password = idOf(redactText(`password=${shared}`, { vault, personal: false }));
+  const bearer = idOf(redactText(`Authorization: Bearer ${shared}`, { vault, personal: false }));
+  assert.ok(password, "the assignment rule masked the password");
+  assert.ok(bearer, "the bearer rule masked the token");
+  assert.notEqual(password, bearer, "a type is part of what names the id");
+});
+
+test("an id is not derivable from the value alone", () => {
+  // Without the install salt, a placeholder for an address anyone can guess
+  // would be computable from the value, and `restore` would hand back a
+  // plaintext the caller never sent.
+  const value = "dev7@corp.example.com";
+  const id = idOf(redactText(value, { vault: new SecretVault() }));
+  assert.ok(id, "the email rule masked the address");
+  const naive = createHash("sha256").update(`email\u0000${value}`).digest("hex").slice(0, 32);
+  assert.notEqual(id, naive, "the salt is what keeps the id unguessable");
+});
+
+test("a value still round-trips through its derived id", () => {
+  const vault = new SecretVault();
+  const original = "mail dev7@corp.example.com key sk-proj-AbCdEfGhIjKlMnOpQrStUvWx";
+  const masked = redactText(original, { vault, personal: false });
+  assert.notEqual(masked, original);
+  assert.equal(vault.restore(masked), original);
+});
+
+test("a vault reads the salt from its own data directory, not the ambient one", () => {
+  // A test (or a second profile) that points Lane at another data directory
+  // must not mint its salt into the developer's real one, and two profiles
+  // must not share an id space.
+  const one = fs.mkdtempSync(path.join(os.tmpdir(), "lane-salt-a-"));
+  const other = fs.mkdtempSync(path.join(os.tmpdir(), "lane-salt-b-"));
+  try {
+    const value = "owner dev7@corp.example.com";
+    const a = redactText(value, { vault: new SecretVault({ env: { LANE_DATA_DIR: one } }) });
+    const b = redactText(value, { vault: new SecretVault({ env: { LANE_DATA_DIR: other } }) });
+    assert.ok(idOf(a) && idOf(b));
+    assert.notEqual(a, b, "two data directories keep two salts");
+    assert.ok(fs.existsSync(path.join(one, "redact.salt")), "the salt lands in its own directory");
+    assert.ok(fs.existsSync(path.join(other, "redact.salt")));
+
+    // The property that matters: the same directory yields the same ids.
+    const again = redactText(value, { vault: new SecretVault({ env: { LANE_DATA_DIR: one } }) });
+    assert.equal(again, a, "a restart against the same directory keeps the prefix");
+  } finally {
+    fs.rmSync(one, { recursive: true, force: true });
+    fs.rmSync(other, { recursive: true, force: true });
   }
 });

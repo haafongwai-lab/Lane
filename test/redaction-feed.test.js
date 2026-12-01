@@ -1,3 +1,4 @@
+import "./setup.js";
 import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { RedactionFeed, previewOf, redactionFeed } from "../src/redaction-feed.js";

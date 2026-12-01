@@ -72,8 +72,11 @@ export class WorkBuddyProvider {
     this.initInFlight = null;
     // Reversible redaction for this process. The map is memory-only; a
     // restart leaves old placeholders unresolved rather than inventing a
-    // value, so a secret can never be recovered from disk.
-    this.secrets = new SecretVault();
+    // value, so a secret can never be recovered from disk. The vault resolves
+    // the install's salt from `env`, not the ambient one: a test (or a second
+    // profile) that points Lane at another data directory must not mint its
+    // salt into the developer's real one.
+    this.secrets = new SecretVault({ env: this.env });
     this.ownedBy = "workbuddy";
     // One best-effort repair of names imported as "?" by old sign-in code.
     this.labelRefresh = null;

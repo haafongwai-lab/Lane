@@ -202,6 +202,14 @@ export async function proxyChat(res, provider, body, options = {}) {
     accountId: options.accountId,
     rate: options.rate,
     contextWindow: options.contextWindow,
+    // The conversation the cache-stall judgement groups by. server.js computes
+    // it for this route and handed it over, but this object never carried it
+    // to the journal, so every /v1/chat/completions row — the busiest route by
+    // far — recorded an empty conversation and the diagnosis fell back to
+    // grouping by account+model, where two concurrent chats on one model
+    // interrupt each other's stall run. The protocol paths below already pass
+    // it through their own journal.start call site.
+    conversation: options.conversation || "",
     ...projectFields(options.project)
   });
   // A client that hangs up mid-generation must not keep the upstream running:

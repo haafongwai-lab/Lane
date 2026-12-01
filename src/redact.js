@@ -1,4 +1,7 @@
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { dataDir } from "./config.js";
 import { redactionFeed } from "./redaction-feed.js";
 
 /**
@@ -400,11 +403,121 @@ function applySpans(text, spans) {
   return out + text.slice(at);
 }
 
+/**
+ * The install's redaction salt.
+ *
+ * Placeholder ids are derived from the value (see `SecretVault`), so the same
+ * secret must map to the same id in every request, in every conversation, and
+ * across a restart — otherwise the bytes Lane sends upstream change under the
+ * model's prefix cache and the cache can never extend past the change.
+ *
+ * Deriving the id needs a secret of its own, or a placeholder would be
+ * computable from a guessed value: `{{secret:email:...}}` for an address
+ * anyone can try. The salt therefore lives in the data directory, next to the
+ * control token, created once per install and never rotated — rotating it
+ * would re-mint every id and reintroduce the very break it exists to prevent.
+ *
+ * It is read and created synchronously on first use, because the vault is
+ * built by a provider constructor that cannot await. The create is exclusive
+ * (`wx`) and a loser re-reads the winner's salt, so two processes starting at
+ * once converge on one value instead of each keeping its own.
+ */
+const SALT_FILE = "redact.salt";
+const SALT_SHAPE = /^[0-9a-f]{64}$/;
+// Cached per salt file, not once per process: two profiles (or a test run and
+// a real run) have different data directories and must not share a salt.
+const salts = new Map();
+
+export function redactionSaltPath(env = process.env) {
+  return path.join(dataDir(env), SALT_FILE);
+}
+
+/** The install's salt, creating it on first use. "" only if it cannot be kept. */
+export function redactionSalt(env = process.env) {
+  const file = redactionSaltPath(env);
+  const cached = salts.get(file);
+  if (cached) return cached;
+  try {
+    const stored = fs.readFileSync(file, "utf8").trim();
+    if (SALT_SHAPE.test(stored)) {
+      salts.set(file, stored);
+      return stored;
+    }
+  } catch {}
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  } catch {}
+  const fresh = randomBytes(32).toString("hex");
+  try {
+    fs.writeFileSync(file, fresh, { flag: "wx", mode: 0o600 });
+    salts.set(file, fresh);
+    return fresh;
+  } catch {
+    // Another process won the create (or the file is unwritable). Re-read what
+    // is there: the winner's salt is the install's salt, and agreeing with it
+    // is what keeps the ids stable across both processes.
+    try {
+      const stored = fs.readFileSync(file, "utf8").trim();
+      if (SALT_SHAPE.test(stored)) {
+        salts.set(file, stored);
+        return stored;
+      }
+    } catch {}
+    // No salt can be kept. A process-local one still keeps this process's ids
+    // stable, which is strictly better than a new id per mint.
+    salts.set(file, fresh);
+    return fresh;
+  }
+}
+
+/** Test seam: forget the cached salts so the next read hits the disk again. */
+export function resetRedactionSalt() {
+  salts.clear();
+}
+
+/**
+ * A stable identity for one redacted value.
+ *
+ * This used to be `randomBytes(16)`, minted fresh whenever a value was not
+ * already in the vault's LRU. That made the placeholder text depend on process
+ * state, and the upstream caches a request's token *prefix*: every time the
+ * vault evicted a value (it holds 2000) or the gateway restarted (Lane's
+ * journal shows 276 pids over 29k requests), the resent history carried a new
+ * id at that message and the cache could only serve up to it. `cached_tokens`
+ * then pinned at one number while `input_tokens` climbed — a hit rate sliding
+ * 99% -> 16% with nothing wrong upstream. Measured on this machine: 68 frozen
+ * runs of five or more requests in Lane, none in magpie, whose ids are derived
+ * from the value the same way.
+ *
+ * Derived from the value and the install salt, so it is the same id in every
+ * conversation, on every account, and after any restart.
+ */
+function placeholderId(salt, type, value) {
+  return createHmac("sha256", salt).update(`${type}\u0000${value}`).digest("hex").slice(0, 32);
+}
+
 export class SecretVault {
-  constructor({ max = 2000 } = {}) {
+  constructor({ max = 20000, salt = null, env = process.env } = {}) {
+    // The cap bounds memory for values that have LEFT the conversation. It no
+    // longer affects what the upstream sees: an evicted value re-mints under
+    // the same id, so the resent prefix stays byte-identical. The old default
+    // of 2000 was small enough that a long coding session's logs and configs
+    // overflowed it mid-conversation.
     this.max = max;
+    // Resolved lazily: a provider builds its vault before the data directory
+    // is necessarily ready, and reading the salt on first mint keeps that
+    // ordering free. An explicit salt (tests) is used as given; `env` is the
+    // provider's own environment, so a vault built for a test or a second
+    // profile reads that profile's data directory rather than the ambient one.
+    this.salt = salt;
+    this.env = env;
     this.byValue = new Map();
     this.byId = new Map();
+  }
+
+  idFor(type, value) {
+    this.salt ||= redactionSalt(this.env);
+    return placeholderId(this.salt, type, value);
   }
 
   placeholder(value, type = "secret") {
@@ -418,11 +531,16 @@ export class SecretVault {
       this.byValue.set(key, known);
       return known.token;
     }
-    let id;
-    do {
-      id = randomBytes(16).toString("hex");
-    } while (this.byId.has(id));
+    const id = this.idFor(type, text);
     const token = `{{secret:${type}:${id}}}`;
+    // A different value can share an id only through a hash collision, which
+    // 128 bits makes negligible; if one ever did, the newer mapping wins and
+    // the older entry is dropped so restore() is never ambiguous.
+    const clash = this.byId.get(id);
+    if (clash) {
+      const clashKey = `${clash.type}\u0000${clash.value}`;
+      if (this.byValue.get(clashKey) === clash) this.byValue.delete(clashKey);
+    }
     const entry = { id, token, value: text, type };
     this.byValue.set(key, entry);
     this.byId.set(id, entry);
@@ -430,7 +548,7 @@ export class SecretVault {
       const oldestKey = this.byValue.keys().next().value;
       const oldest = this.byValue.get(oldestKey);
       this.byValue.delete(oldestKey);
-      this.byId.delete(oldest.id);
+      if (this.byId.get(oldest.id) === oldest) this.byId.delete(oldest.id);
     }
     return token;
   }
