@@ -5,6 +5,7 @@ import os from "node:os";
 import { readState, writeState, writeTextAtomic } from "./store.js";
 import { gatewayBase } from "../config.js";
 import { ensureAgentKey } from "../agent-keys.js";
+import { modelLabel } from "../models.js";
 
 /**
  * VS Code's own Chat (the Copilot Chat panel built into VS Code Stable since
@@ -200,7 +201,9 @@ function laneGroup(models, gateway, agentKey = LOCAL_TOKEN) {
       const output = Number(model.maxOutputTokens || model.output || model.maxOutput) || Math.min(8192, Math.floor(context / 4));
       const entry = {
         id: modelId(model),
-        name: String(model.name || model.id),
+        // The picker shows this name; the provider suffix is what tells two
+        // same-named upstream models apart.
+        name: modelLabel(model),
         url: `${String(gateway).replace(/\/+$/, "")}/v1/chat/completions`,
         toolCalling: true,
         vision: Boolean(model.image || model.vision),

@@ -90,6 +90,10 @@ export const KNOWN_PATHS = new Map([
   ["/v1/model-token-rates", "OfficeAce billable model list (bundle only)"],
   ["/v1/claw/client-permission-validate", "OfficeAce CLAW permission check (bundle only)"],
   ["/v2/models", "OfficeAce MaaS model registry (bundle only)"],
+  // ---- Kiro ----
+  ["/messages", "chat through the Kiro plugin's Messages loader"],
+  ["/generateAssistantResponse", "Kiro's own chat API, reached by the plugin"],
+  ["/signin/callback", "loopback callback for Kiro's own sign-in page"],
   // ---- OpenAI-shaped loader surface ----
   ["/v1/chat/completions", "chat completion through the plugin loader"],
   ["/v1/models", "model list through the plugin loader"]
@@ -124,7 +128,10 @@ export const CHAT_PATHS = new Set([
   "/v1/chat/completions",
   // CodeArts' signed snap-access chat endpoint. Leaving it out made every
   // sufficiently large CodeArts prompt look like a non-chat payload.
-  "/api/v2/chat/completions"
+  "/api/v2/chat/completions",
+  // Kiro's Anthropic Messages endpoint: the plugin's loader answers nothing
+  // else, so every Kiro chat goes here with the full prompt in the body.
+  "/messages"
 ]);
 
 // A non-chat request body above this many bytes is reported. The real ones are
@@ -183,7 +190,13 @@ const CHAT_FIELDS = new Set([
   "modalities", "prediction", "verbosity",
   // CodeArts' reasoning switch, injected by its plugin on every chat unless
   // the caller already set it. It is part of the request, not a side channel.
-  "thinking"
+  "thinking",
+  // Kiro speaks Anthropic Messages, so its chat body carries Messages' own
+  // field names. Every one of these is a defined part of that request — a
+  // system prompt, the effort, stop sequences, a tool choice — and without
+  // them each Kiro chat read as "unexpected-chat-fields" in the audit.
+  "system", "output_config", "output_format", "stop_sequences", "top_k",
+  "metadata", "service_tier"
 ]);
 
 function chatFields(text) {

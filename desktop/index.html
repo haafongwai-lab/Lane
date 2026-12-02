@@ -372,6 +372,19 @@
                 <button data-site="qoder-cn"><img src="assets/qoder-official-256.png" alt=""><span><b>Qoder CN</b><small>国内版 · qoder.cn</small></span></button>
                 <button data-site="codearts"><img src="assets/codearts-official.svg" alt=""><span><b>CodeArts</b><small>华为云码道 · codearts.huaweicloud.com</small></span></button>
                 <button data-site="codearts-intl"><img src="assets/codearts-official.svg" alt=""><span><b>CodeArts 国际站</b><small>华为云码道 · ap-southeast-1</small></span></button>
+                <!-- Kiro is the one upstream that asks how to sign in before it opens
+                     a page, so its three ways are rows of this same menu rather than
+                     a second one: the question is answered by picking a row. The
+                     IAM Identity Center row asks two more things (the organization's
+                     Start URL and region) in place, under itself. -->
+                <button data-kiro-method="portal"><img src="assets/kiro-official.svg" alt=""><span><b>Kiro</b><small>Kiro 登录页 · Google / GitHub</small></span></button>
+                <button data-kiro-method="builderid"><img src="assets/kiro-official.svg" alt=""><span><b>Kiro · AWS Builder ID</b><small>AWS 个人账号</small></span></button>
+                <button data-kiro-method="enterprise"><img src="assets/kiro-official.svg" alt=""><span><b>Kiro · IAM Identity Center</b><small>组织的 Start URL</small></span></button>
+                <div class="kiro-enterprise" id="kiro-enterprise" hidden>
+                  <label>组织 Start URL<input type="url" id="kiro-start-url" placeholder="https://d-xxxxxxxxxx.awsapps.com/start" autocomplete="off" spellcheck="false"></label>
+                  <label>AWS 区域<input type="text" id="kiro-region" placeholder="us-east-1" autocomplete="off" spellcheck="false"></label>
+                  <button class="primary" id="kiro-enterprise-go">继续登录</button>
+                </div>
               </div>
             </div>
             <button class="ghost" id="refresh-accounts">↻ 刷新</button>
@@ -439,6 +452,7 @@
                 <button type="button" role="menuitemradio" data-value="trae" aria-checked="false"><img src="assets/trae-official-256.png" alt=""><span><b>Trae</b><small>Trae CN / Trae Global</small></span></button>
                 <button type="button" role="menuitemradio" data-value="qoder" aria-checked="false"><img src="assets/qoder-official-256.png" alt=""><span><b>Qoder</b><small>Qoder / Qoder CN</small></span></button>
                 <button type="button" role="menuitemradio" data-value="codearts" aria-checked="false"><img src="assets/codearts-official.svg" alt=""><span><b>CodeArts</b><small>华为云码道</small></span></button>
+                <button type="button" role="menuitemradio" data-value="kiro" aria-checked="false"><img src="assets/kiro-official.svg" alt=""><span><b>Kiro</b><small>kiro.dev</small></span></button>
               </div>
             </span>
             <span class="model-head-filter dsh-select" id="model-context-filter" data-value="900k">
@@ -554,7 +568,7 @@
 
       <section class="view" id="view-plugins">
         <div class="heading-row">
-          <div><div class="eyebrow">插件</div><h1>上游协议插件</h1><p class="sub">查看 WorkBuddy、Trae、Qoder 与 CodeArts 插件版本，检查并更新。</p></div>
+          <div><div class="eyebrow">插件</div><h1>上游协议插件</h1><p class="sub">查看 WorkBuddy、Trae、Qoder、CodeArts 与 Kiro 插件版本，检查并更新。</p></div>
           <div class="heading-actions">
             <label class="switch small" data-tip="自动更新前先做域名和路径审查"><input type="checkbox" id="plugin-auto"><span></span></label>
             <span class="soft-label">自动更新</span>
@@ -781,6 +795,17 @@
           </section>
 
           <section class="sheet-group">
+            <div class="sheet-head"><span class="overline">路由</span><span class="sheet-hint">请求发往哪个模型</span></div>
+            <div class="sheet-row">
+              <div class="sheet-text">
+                <b>额度耗尽时切换模型</b>
+                <span>默认开启。模型额度用尽时，自动换用同供应商的另一个模型，先试其他账号上的同一模型。</span>
+              </div>
+              <label class="switch"><input type="checkbox" id="model-fallback"><span></span></label>
+            </div>
+          </section>
+
+          <section class="sheet-group">
             <div class="sheet-head"><span class="overline">隐私</span><span class="sheet-hint">发给上游的内容</span></div>
             <div class="sheet-row">
               <div class="sheet-text">
@@ -793,14 +818,14 @@
             <div class="sheet-row">
               <div class="sheet-text">
                 <b>请求脱敏</b>
-                <span>密钥、邮箱等发出前会被替换为占位符，云端回复再由 Lane 本地还原。规则与实时流水在「脱敏」页。</span>
+                <span>密钥、邮箱等发出前替换为占位符，回复再由本地还原。</span>
               </div>
               <button type="button" class="text-button" data-goto="redact">前往「脱敏」</button>
             </div>
             <div class="sheet-row">
               <div class="sheet-text">
                 <b>出站域名守卫</b>
-                <span>记录插件访问的上游域名；开启拦截后，非上游域名会被拒绝。默认只记录，不改行为。</span>
+                <span>记录插件访问的上游域名，可拦截非上游域名。默认只记录。</span>
               </div>
               <div class="dsh-select" id="egress-select" data-value="monitor">
                 <button type="button" class="dsh-select-trigger" id="egress-trigger" aria-haspopup="menu" aria-expanded="false">
@@ -841,7 +866,7 @@
           <footer class="sheet-foot">
             <div class="sheet-foot-main">
               <span class="overline">LANE DESKTOP</span>
-              <p>WorkBuddy、Trae、Qoder、CodeArts、Codex、Claude Desktop、ZCode 与 DeepSeek Harness 的本地路由。</p>
+              <p>WorkBuddy、Trae、Qoder、CodeArts、Kiro、Codex、Claude Desktop、ZCode 与 DeepSeek Harness 的本地路由。</p>
             </div>
             <div class="about-side">
               <span class="about-version" id="app-version">—</span>

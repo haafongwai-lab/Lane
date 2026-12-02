@@ -5,7 +5,7 @@ import fss from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
-import { sweepAbandonedTemps, writeJSON, writeTextAtomic } from "../src/agents/store.js";
+import { sweepAbandonedTemps, writeJSON, writeState, writeTextAtomic } from "../src/agents/store.js";
 
 async function tempDir(t, prefix = "lane-store-") {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
@@ -55,6 +55,17 @@ test("a write that cannot be renamed leaves no copy of its payload behind", asyn
   assert.deepEqual(leftovers, [], "the payload copy is removed on failure");
   await assert.rejects(() => writeJSON(blocked, { access: "SECRET" }));
   assert.deepEqual(fss.readdirSync(dir).filter((name) => name.endsWith(".tmp")), []);
+});
+
+test("writeState tightens the wiring file after the rename", async (t) => {
+  const dir = await tempDir(t);
+  const target = path.join(dir, "wiring.json");
+  const state = { codex: { token: "fixture-token" } };
+  await writeState(state, { LANE_DATA_DIR: dir });
+  const source = await fs.readFile(new URL("../src/agents/store.js", import.meta.url), "utf8");
+  const body = source.slice(source.indexOf("export async function writeState"), source.indexOf("export async function archiveCorrupt"));
+  assert.match(body, /restrictToOwner\(target\)/, "writeState must call the same ACL helper as writeTextAtomic");
+  assert.equal(await fs.readFile(target, "utf8"), `${JSON.stringify(state, null, 2)}\n`);
 });
 
 test("a temp left by a dead writer is swept, a live writer's is kept", async (t) => {

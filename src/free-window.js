@@ -57,6 +57,32 @@ function resetParts(match) {
   return null;
 }
 
+/**
+ * When an allowance refusal says the allowance comes back, as epoch ms; 0 when
+ * it names no reset Lane can place, or names one already past.
+ *
+ * The vendor's own words, read rather than guessed: the domestic build says
+ * "将在 2026-11-11 21:48:41 重置", the international one "reset at
+ * 2026-10-20 19:47:41 UTC+8". A reset with no named offset cannot be placed
+ * — guessing one would put it hours from where the vendor meant — so it is
+ * not an answer. The data plane uses the same reading to hold a refused model
+ * until its allowance renews (model-fallback.js).
+ */
+export function resetAtOf(message, now = Date.now()) {
+  const text = String(message || "");
+  const match = RESET_AT.exec(text);
+  if (!match) return 0;
+  const parts = resetParts(match);
+  if (!parts) return 0;
+  const offset = RESET_OFFSET.exec(text);
+  if (!offset) return 0;
+  const minutes = Number(offset[2]) * 60 + Number(offset[3] ?? 0);
+  if (minutes > 14 * 60) return 0;
+  const atMs = Date.UTC(parts[0], parts[1] - 1, parts[2], parts[3], parts[4], parts[5])
+    - (offset[1] === "-" ? -minutes : minutes) * 60_000;
+  return atMs > now ? atMs : 0;
+}
+
 export function freeAllowance(usage, rows = [], { now = Date.now(), accountId = "" } = {}) {
   if (!usage || usage.error) return null;
   if (!FREE_PLAN.test(String(usage.plan || "").trim())) return null;
@@ -122,26 +148,16 @@ export function freeAllowance(usage, rows = [], { now = Date.now(), accountId = 
   //     model that ran out and keeps serving the others ("您也可以切换其他
   //     模型继续使用"). One global "exhausted" mark therefore greyed out the
   //     whole free list, which is not what the upstream said.
+  //
+  // Both are `resetAtOf`, read the same way here and by the data plane.
   const refusedByModel = new Map();
   for (const row of statusRows) {
     // A refusal belongs to the model it names, whether that model is on the
     // free list or a paid one: an allowance can be per model for either. The
     // free-model list is only used to count traffic below.
     if (row?.status !== "error" || !row?.model) continue;
-    const message = String(row?.error || "");
-    const match = RESET_AT.exec(message);
-    if (!match) continue;
-    const parts = resetParts(match);
-    if (!parts) continue;
-    const offset = RESET_OFFSET.exec(message);
-    // A reset with no named offset cannot be placed; guessing one would put
-    // it hours from where the vendor meant, so it is not surfaced.
-    if (!offset) continue;
-    const minutes = Number(offset[2]) * 60 + Number(offset[3] ?? 0);
-    if (minutes > 14 * 60) continue;
-    const atMs = Date.UTC(parts[0], parts[1] - 1, parts[2], parts[3], parts[4], parts[5])
-      - (offset[1] === "-" ? -minutes : minutes) * 60_000;
-    if (!(atMs > now)) continue;
+    const atMs = resetAtOf(row?.error, now);
+    if (!atMs) continue;
     const model = String(row.model);
     const seen = refusedByModel.get(model);
     if (!seen || atMs > seen) refusedByModel.set(model, atMs);

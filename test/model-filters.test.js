@@ -108,19 +108,20 @@ test("both column headers carry a filter control", () => {
 test("the upstream filter uses the same menu as 添加账号", () => {
   const menu = HTML.slice(
     HTML.indexOf('id="model-provider-menu"'),
-    HTML.indexOf("</div>", HTML.indexOf('data-value="codearts" aria-checked="false"'))
+    HTML.indexOf("</div>", HTML.indexOf('data-value="kiro" aria-checked="false"'))
   );
   // Same .add-menu shell, same icon + name + note rows as the account picker.
   assert.match(HTML, /class="add-menu" id="model-provider-menu"/);
-  for (const provider of ["workbuddy", "trae", "qoder", "codearts"]) {
+  for (const provider of ["workbuddy", "trae", "qoder", "codearts", "kiro"]) {
     assert.match(menu, new RegExp(`data-value="${provider}"`));
   }
   assert.match(menu, /assets\/workbuddy-official\.svg/);
   assert.match(menu, /assets\/trae-official-256\.png/);
   assert.match(menu, /assets\/qoder-official-256\.png/);
   assert.match(menu, /assets\/codearts-official\.svg/);
-  assert.equal((menu.match(/<small>/g) || []).length, 5, "全部上游 plus one note per provider");
-  // 全部上游 is a plain label with no mark of its own; only the four upstreams
+  assert.match(menu, /assets\/kiro-official\.svg/);
+  assert.equal((menu.match(/<small>/g) || []).length, 6, "全部上游 plus one note per provider");
+  // 全部上游 is a plain label with no mark of its own; only the five upstreams
   // carry an icon.
   const all = menu.slice(menu.indexOf('data-value="all"'), menu.indexOf("</button>"));
   assert.doesNotMatch(all, /<img|<i\b/, "全部上游 has no icon");

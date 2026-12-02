@@ -4,6 +4,7 @@ import os from "node:os";
 import { readState, writeState, writeTextAtomic } from "./store.js";
 import { gatewayBase } from "../config.js";
 import { ensureAgentKey } from "../agent-keys.js";
+import { modelLabel } from "../models.js";
 
 /**
  * DeepSeek Harness's model providers, as its current release reads them.
@@ -34,6 +35,11 @@ import { ensureAgentKey } from "../agent-keys.js";
  *    `~/.dsh/.credentials.yaml`, not from `~/.dsh/.env` (only the CLI loads
  *    the latter). The key is written to both, so every dsh entry point can
  *    sign gateway requests.
+ *
+ * The block is rewritten on every catalogue change, and dsh's Models page
+ * edits the same rows (input types, thinking levels, a name or a size), so
+ * the rewrite merges each row with what the file holds rather than rebuilding
+ * it: what the user set there is theirs. See `mergedRow`.
  *
  * The patch files are the user's: profiles, comments and the providers they
  * added. They are edited as text at the positions Lane owns rather than
@@ -143,7 +149,11 @@ const YAML_AMBIGUOUS = /^(?:true|false|yes|no|on|off|null|~|\.nan|\.inf|-?0x[0-9
 function yamlScalar(value) {
   const text = String(value ?? "");
   if (text === "") return '""';
-  if (/^[\w][\w.\-/@ ]*$/.test(text) && !/[:#]/.test(text) && !YAML_AMBIGUOUS.test(text)) return text;
+  // The middle dot is what separates a model's name from its provider
+  // (`DeepSeek-V4.1-Flash·workbuddy`). It is an ordinary plain-scalar
+  // character in YAML, so a row keeps the readable spelling instead of
+  // turning every model name into a quoted string.
+  if (/^[\w][\w.\-/@ \u00B7]*$/.test(text) && !/[:#]/.test(text) && !YAML_AMBIGUOUS.test(text)) return text;
   return JSON.stringify(text);
 }
 
@@ -333,13 +343,279 @@ function dshMaxTokens(model) {
   return output > 0 ? Math.min(output, Math.max(1, room)) : 0;
 }
 
+// The fields of one model row dsh's Models page lets the user edit, and so
+// the ones a sync must not undo. Everything else on a row is Lane's.
+const MODEL_FIELDS = ["name", "contextWindow", "maxTokens", "input", "reasoningEfforts"];
+// Row fields that are numbers, which dsh's schema wants bare, not quoted.
+const NUMERIC_FIELDS = new Set(["contextWindow", "maxTokens"]);
+
+/**
+ * The editable fields of the model rows in one provider block, by model id.
+ *
+ * dsh's Models page writes its edits straight into the patch layer — the same
+ * file Lane's block lives in — and rewrites the whole `llm-pi-ai` entry in its
+ * own style as it does: a block sequence where Lane wrote a flow one
+ * (`input:` with `- text` / `- image` under it), and scalars unquoted where
+ * YAML allows. So a row is read by its shape, not by the spelling Lane wrote.
+ */
+function rowFields(blockLines) {
+  const rows = new Map();
+  if (!blockLines) return rows;
+  const skip = blockScalarLines(blockLines);
+  const KEY = /^(\s*)(?:"([^"]*)"|'([^']*)'|([\w-]+))\s*:(.*)$/;
+  // One `key: rest` line of the current row at its field indent.
+  const take = (current, indent, key) => {
+    const name = key[2] ?? key[3] ?? key[4];
+    if (indent !== current.indent + 2) {
+      field = null;
+      return;
+    }
+    if (name === "id") {
+      // Lane and the page write the id first; a hand may move it.
+      current.id = unquote(key[5]);
+      field = null;
+    } else if (MODEL_FIELDS.includes(name)) {
+      field = name;
+      current.fields[name] = key[5].trim();
+    } else {
+      // A field the row does not keep (`compat:` and its children) is skipped.
+      field = null;
+    }
+  };
+  let current = null;
+  let field = null;
+  const items = [];
+  for (let i = 0; i < blockLines.length; i += 1) {
+    if (skip.has(i)) continue;
+    const line = blockLines[i];
+    if (!line.trim()) continue;
+    const indent = indentOf(line);
+    // A line under a kept mapping or list continues it: the levels of a
+    // `reasoningEfforts:`, the modalities of an `input:`.
+    if (current && field && indent > current.indent + 2) {
+      current.fields[field] = `${current.fields[field]}\n${line}`;
+      continue;
+    }
+    const item = /^(\s*)-\s+(\S.*)$/.exec(line);
+    if (item) {
+      current = { id: "", fields: {}, indent: item[1].length };
+      items.push(current);
+      field = null;
+      // A row's first key may sit on the dash line itself (`- id: x`).
+      const first = KEY.exec(`${item[1]}  ${item[2]}`);
+      if (first) take(current, indent + 2, first);
+      continue;
+    }
+    // A line at or left of the row's own indent ends it: the next row, or the
+    // end of the models list.
+    if (!current || indent <= current.indent) {
+      current = null;
+      field = null;
+      continue;
+    }
+    const key = KEY.exec(line);
+    if (!key) {
+      field = null;
+      continue;
+    }
+    take(current, indent, key);
+  }
+  for (const { id, fields } of items) {
+    if (!id) continue;
+    for (const name of MODEL_FIELDS) {
+      const value = rowField(name, fields[name]);
+      if (value === undefined) delete fields[name];
+      else fields[name] = value;
+    }
+    rows.set(id, fields);
+  }
+  return rows;
+}
+
+/** A YAML scalar as dsh's loader reads it, for a key Lane has just matched. */
+function unquote(text) {
+  const value = String(text).trim();
+  if (value.length >= 2 && value[0] === '"' && value[value.length - 1] === '"') {
+    try { return JSON.parse(value); } catch { return value.slice(1, -1); }
+  }
+  if (value.length >= 2 && value[0] === "'" && value[value.length - 1] === "'") return value.slice(1, -1).replace(/''/g, "'");
+  return value.replace(/\s+#.*$/, "").trim();
+}
+
+/**
+ * A model row's field in one canonical shape, the same on all three sides of
+ * a sync: what the file holds, what the catalogue said when Lane last wrote
+ * the row, and what it says now. A scalar is its string, `input` its modality
+ * list, `reasoningEfforts` `false` or a map from dsh's level to the wire sent
+ * for it (null is `off` with no value, which dsh reads as "send nothing").
+ * A spelling Lane does not rewrite — a flow mapping — is kept as `{ raw }`.
+ * `undefined` is a field that says nothing, which is the same as none.
+ */
+function rowField(name, stored) {
+  if (stored === undefined) return undefined;
+  if (name === "input") return inputField(stored);
+  if (name === "reasoningEfforts") return effortsField(stored);
+  const value = unquote(String(stored).split("\n")[0]);
+  return value === "" ? undefined : value;
+}
+
+/**
+ * A stored `input` as its modality list. dsh's page may leave it in either
+ * style: `[text, image]` on the key's line, or one `- text` / `- image` per
+ * line under it. An empty list says nothing (dsh reads it as undeclared);
+ * any other spelling is kept as found.
+ */
+function inputField(stored) {
+  const items = [];
+  for (const raw of String(stored).split("\n")) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#")) continue;
+    const flow = /^\[(.*)\]$/.exec(line);
+    const one = /^-\s+(.+)$/.exec(line);
+    if (flow) {
+      for (const part of flow[1].split(",")) {
+        const modality = unquote(part);
+        if (modality) items.push(modality);
+      }
+    } else if (one) {
+      items.push(unquote(one[1]));
+    } else {
+      return { raw: line };
+    }
+  }
+  return items.length ? [...new Set(items)] : undefined;
+}
+
+/**
+ * A stored `reasoningEfforts`: `false` for a model that does not reason, a
+ * map from dsh's level to the wire sent for it (null for `off` with no
+ * value), or `{ raw }` for a spelling Lane does not rewrite. A valueless
+ * header says nothing: the page leaves `reasoningEfforts:` bare only for dsh
+ * to refuse it, and reads it as undeclared.
+ */
+function effortsField(stored) {
+  const map = {};
+  for (const raw of String(stored).split("\n")) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#")) continue;
+    const entry = /^(?:"([^"]*)"|'([^']*)'|([\w-]+))\s*:\s*(.*)$/.exec(line);
+    if (!entry) return line === "false" ? false : { raw: line };
+    map[entry[1] ?? entry[2] ?? entry[3]] = entry[4].trim() === "" ? null : unquote(entry[4]);
+  }
+  return Object.keys(map).length ? map : undefined;
+}
+
+/**
+ * What Lane declares for a model straight from the catalogue, in the same
+ * shape: the row a sync writes for a model the user has not touched, and
+ * the record of what the catalogue said the last time it did.
+ */
+function catalogueRow(model) {
+  // The row's name is what dsh's model picker shows, and it carries the
+  // provider (`DeepSeek-V4.1-Flash·workbuddy`): two upstreams publish one
+  // model, so the plain name alone would list it twice with no way to tell
+  // which account the turn would spend.
+  const row = { name: modelLabel(model) };
+  const context = Number(model.context) || 0;
+  if (context > 0) row.contextWindow = String(context);
+  const maxTokens = dshMaxTokens(model);
+  if (maxTokens > 0) row.maxTokens = String(maxTokens);
+  if (model.image) row.input = ["text", "image"];
+  const levels = dshLevels(model.efforts);
+  if (levels) row.reasoningEfforts = { ...levels.map };
+  return row;
+}
+
+/** The catalogue's row for every model, as the record a sync keeps. */
+function catalogueRows(models) {
+  return Object.fromEntries(models.filter((model) => model?.id).map((model) => [model.id, catalogueRow(model)]));
+}
+
+/** The record a sync kept, as the map the merge reads. */
+function saidRows(state) {
+  return new Map(Object.entries(state?.catalogue || {}));
+}
+
+/** Whether two canonical field values are the same. */
+function sameField(left, right) {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+/**
+ * The row a sync writes for one model: the catalogue's, field by field,
+ * except where the file's row is the user's.
+ *
+ * magpie inserts its block once and never rewrites it, so whatever the user
+ * sets on a row in dsh's Models page stays set. Lane rewrites its block on
+ * every catalogue change (startup, a model switched on the 模型 page, an
+ * account switch), and a rewrite that rebuilt each row from the catalogue
+ * put back every tick the user had made by hand — a ticked Image box, a
+ * turned-on Reasoning switch — which is why they had to be made again and
+ * again.
+ *
+ * So the file's row and the catalogue's are merged field by field, against
+ * what the catalogue said when Lane last wrote the row (`said`, kept in
+ * wiring.json):
+ *
+ *  - a field the row holds, equal to what the catalogue said then, was not
+ *    touched: it takes the catalogue's now (a plugin update's new level
+ *    still arrives);
+ *  - a field the row holds with another value is the user's, and is kept;
+ *  - a field the row lacks, which Lane had written, was removed by the user
+ *    (the page deletes `reasoningEfforts` when its switch is turned off),
+ *    and stays removed;
+ *  - a field the row lacks and Lane never wrote is the catalogue's to
+ *    declare — on by default, as magpie's are.
+ *
+ * A model new to the block has no row and no record, so it gets the
+ * catalogue's row whole.
+ */
+function mergedRow(have, said, now) {
+  const row = {};
+  for (const name of MODEL_FIELDS) {
+    const value = have?.[name] === undefined
+      ? (said?.[name] === undefined ? now[name] : undefined)
+      : (sameField(have[name], said?.[name]) ? now[name] : have[name]);
+    if (value !== undefined) row[name] = value;
+  }
+  return row;
+}
+
+/** One model row in the block's spelling, from its canonical fields. */
+function rowLines(model, row, item, field, deep) {
+  const lines = [`${item}- id: ${yamlScalar(model.id)}`];
+  for (const name of MODEL_FIELDS) {
+    const value = row[name];
+    if (value === undefined) continue;
+    if (name === "input") {
+      lines.push(`${field}input: ${Array.isArray(value) ? `[${value.join(", ")}]` : value.raw}`);
+    } else if (name === "reasoningEfforts") {
+      if (value === false) lines.push(`${field}reasoningEfforts: false`);
+      else if ("raw" in value) lines.push(`${field}reasoningEfforts: ${value.raw}`);
+      else {
+        lines.push(`${field}reasoningEfforts:`);
+        for (const [level, wire] of Object.entries(value)) {
+          lines.push(`${deep}${level}: ${wire === null ? "" : yamlScalar(wire)}`);
+        }
+      }
+    } else {
+      lines.push(`${field}${name}: ${NUMERIC_FIELDS.has(name) && /^\d+$/.test(String(value)) ? value : yamlScalar(value)}`);
+    }
+  }
+  return lines;
+}
+
 /**
  * The lane provider block, as `llm-pi-ai` reads a custom provider. Every
  * model declares its context window, output limit, input modalities and
  * thinking levels — without them dsh treats every model as a 128K text-only
  * one that takes no effort, which is how vision uploads and reasoning fail.
+ *
+ * Each row is the catalogue's merged with what the file already holds for
+ * the model (`have`), against what the catalogue said when Lane last wrote
+ * it (`said`): a row a sync leaves the user's own is the point of the merge.
  */
-function providerBlock(models, entryIndent, gateway, agentKey) {
+function providerBlock(models, entryIndent, gateway, agentKey, have = new Map(), said = new Map()) {
   const pad = " ".repeat(entryIndent);
   const inner = " ".repeat(entryIndent + 2);
   const item = " ".repeat(entryIndent + 4);
@@ -365,20 +641,8 @@ function providerBlock(models, entryIndent, gateway, agentKey) {
     return lines.join("\n");
   }
   for (const model of models) {
-    lines.push(`${item}- id: ${yamlScalar(model.id)}`);
-    lines.push(`${field}name: ${yamlScalar(model.name || model.id)}`);
-    const context = Number(model.context) || 0;
-    if (context > 0) lines.push(`${field}contextWindow: ${context}`);
-    const maxTokens = dshMaxTokens(model);
-    if (maxTokens > 0) lines.push(`${field}maxTokens: ${maxTokens}`);
-    if (model.image) lines.push(`${field}input: [text, image]`);
-    const levels = dshLevels(model.efforts);
-    if (levels) {
-      lines.push(`${field}reasoningEfforts:`);
-      for (const [level, effort] of Object.entries(levels.map)) {
-        lines.push(`${deep}${level}: ${yamlScalar(effort)}`);
-      }
-    }
+    const row = mergedRow(have.get(model.id), said.get(model.id), catalogueRow(model));
+    lines.push(...rowLines(model, row, item, field, deep));
   }
   return lines.join("\n");
 }
@@ -533,13 +797,22 @@ function freshEntry(header, block, insertDefault) {
   return [...header, ...(header.length ? [""] : []), ...body].join("\n");
 }
 
-/** Rewrites the lane provider in one patch file's text, leaving everything else. */
-function writeProvider(text, gateway, models, agentKey, insertDefault = null) {
+/**
+ * Rewrites the lane provider in one patch file's text, leaving everything else.
+ * `said` is the catalogue as Lane last wrote it, against which the file's rows
+ * are told apart into the user's and the untouched.
+ */
+function writeProvider(text, gateway, models, agentKey, insertDefault = null, said = new Map()) {
   const lines = text ? text.split(/\r?\n/) : [];
   const piRange = locateEntry(lines, PI_AI_ENTRY);
   const providers = locateProviders(lines, piRange);
   const entryIndent = providers?.entryIndent ?? 6;
-  const block = providerBlock(models, entryIndent, gateway, agentKey);
+  // What the file holds on Lane's rows is read from the block being replaced,
+  // before the replacement is built.
+  const have = providers?.entry
+    ? rowFields(lines.slice(providers.entry[0] + 1, providers.entry[1]))
+    : new Map();
+  const block = providerBlock(models, entryIndent, gateway, agentKey, have, said);
   let next;
   if (!text.trim() || isEmptySequence(text)) {
     // A template is not a body to append to: `[]` followed by an entry is two
@@ -791,6 +1064,9 @@ export async function connectDsh({ env = process.env, gateway = gatewayBase(), p
   if (state.dsh?.previousDefaultModel && !Object.keys(previousDefaultModels).length) {
     previousDefaultModels[primary] = state.dsh.previousDefaultModel;
   }
+  // What the catalogue said when Lane last wrote the rows; a first connect
+  // has nothing, so every row is the catalogue's.
+  const said = saidRows(state.dsh);
 
   // Read every file first: the requested model/effort and the user's own
   // default-model entry are collected before any write (the vscode.js lesson:
@@ -825,7 +1101,7 @@ export async function connectDsh({ env = process.env, gateway = gatewayBase(), p
     // The provider first, then the compaction policy: the policy row is a
     // separate top-level entry, so writing it after leaves the provider span
     // this same loop just measured untouched.
-    const withProvider = writeProvider(current.get(file) || "", gateway, models, key, insertDefault);
+    const withProvider = writeProvider(current.get(file) || "", gateway, models, key, insertDefault, said);
     const next = writeCompaction(withProvider);
     const before = current.get(file) || "";
     if (next !== before) await writeTextAtomic(file, next);
@@ -841,6 +1117,8 @@ export async function connectDsh({ env = process.env, gateway = gatewayBase(), p
     key,
     hadFiles,
     previousDefaultModels,
+    // What each row was written from, kept for the next sync's merge.
+    catalogue: models.length ? catalogueRows(models) : (state.dsh?.catalogue || {}),
     // Only the first connect keeps a user key; a reconnect that replaced a
     // refused key keeps the stash from the earlier connect. The `.env` value
     // needs its own stash: it is a different store from the YAML one, and
@@ -870,6 +1148,9 @@ export async function connectDsh({ env = process.env, gateway = gatewayBase(), p
  * file in its own style, and a catalogue that moved on leaves the route
  * listing models dsh no longer offers. Called whenever Lane's model list
  * changes, so a session does not fail with "no such configured model".
+ *
+ * What the user set on a row in dsh's Models page — the input types, the
+ * thinking levels, a name or a size — survives the rewrite; see mergedRow.
  */
 export async function syncDshCatalog({ env = process.env, gateway = gatewayBase(), providerModels } = {}) {
   const state = await readState(env);
@@ -881,6 +1162,7 @@ export async function syncDshCatalog({ env = process.env, gateway = gatewayBase(
     if (!Array.isArray(models)) models = [];
   }
   const key = link.key || await ensureAgentKey("dsh", env);
+  const said = saidRows(link);
   let changed = 0;
   for (const file of link.files) {
     const text = await readText(file);
@@ -888,7 +1170,7 @@ export async function syncDshCatalog({ env = process.env, gateway = gatewayBase(
     const lines = text.split(/\r?\n/);
     const providers = locateProviders(lines, locateEntry(lines, PI_AI_ENTRY));
     if (!providers?.entry) continue; // the user took Lane out: leave it out
-    const next = writeCompaction(writeProvider(text, link.gateway || gateway, models, key));
+    const next = writeCompaction(writeProvider(text, link.gateway || gateway, models, key, null, said));
     if (next !== text) {
       await writeTextAtomic(file, next);
       changed += 1;
@@ -896,6 +1178,11 @@ export async function syncDshCatalog({ env = process.env, gateway = gatewayBase(
   }
   // The store may have been removed while dsh was running; put the key back.
   await putKey(dshHome(env), key, state);
+  // Kept after the writes, as what the rows were written from this time: the
+  // next sync tells the user's fields from the untouched against it. An empty
+  // catalogue is a failed read, not every model losing everything, so it does
+  // not replace the record.
+  link.catalogue = models.length ? catalogueRows(models) : (link.catalogue || {});
   await writeState(state, env);
   return { agent: "dsh", changed: changed > 0, synced: changed };
 }

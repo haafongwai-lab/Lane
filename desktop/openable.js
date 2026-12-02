@@ -8,9 +8,12 @@
  * `https://www.workbuddy.cn/login?...` and `https://www.workbuddy.ai/login?...`,
  * Trae `https://www.trae.cn/authorization?...` and its global twin, Qoder
  * `https://qoder.com/device/selectAccounts?...` and `https://qoder.cn/...`,
- * and CodeArts its portal's authorize page on the mainland
+ * CodeArts its portal's authorize page on the mainland
  * (`codearts.huaweicloud.com`) or, for the international station, Huawei
- * Cloud's international login (`auth.huaweicloud.com`) first.
+ * Cloud's international login (`auth.huaweicloud.com`) first, and Kiro
+ * `https://app.kiro.dev/signin?...` — or, for an AWS sign-in, the
+ * organization's own Start URL under `*.awsapps.com` and the region's OIDC
+ * authorize page under `oidc.<region>.amazonaws.com`.
  * API traffic goes to the providers' own gateways. The check-in card links
  * the project's own repository, so github.com is openable too. Anything else
  * is refused.
@@ -34,15 +37,33 @@ const OPENABLE_HOSTS = new Set([
   "codearts.huaweicloud.com",
   "codearts.ap-southeast-1.huaweicloud.com",
   "auth.huaweicloud.com",
+  // Kiro's own sign-in page. The AWS sign-ins it hands the browser on to are
+  // matched by suffix below, because both the organization's Start URL and
+  // the OIDC endpoint carry a per-account name in front of the domain.
+  "app.kiro.dev",
+  "view.awsapps.com",
   "github.com"
 ]);
+
+/**
+ * Hosts whose whole family Lane may open, matched by suffix: an AWS sign-in
+ * is per organization (`d-xxxxxxxxxx.awsapps.com`) and per region
+ * (`oidc.us-east-1.amazonaws.com`), so neither can be listed by name.
+ */
+const OPENABLE_FAMILIES = ["awsapps.com", "amazonaws.com"];
+
+function openableHost(hostname) {
+  const name = String(hostname || "").toLowerCase();
+  if (OPENABLE_HOSTS.has(name)) return true;
+  return OPENABLE_FAMILIES.some((family) => name === family || name.endsWith(`.${family}`));
+}
 
 export function openableUrl(url) {
   if (typeof url !== "string") return null;
   try {
     const parsed = new URL(url);
     if (parsed.protocol !== "https:") return null;
-    if (!OPENABLE_HOSTS.has(parsed.hostname)) return null;
+    if (!openableHost(parsed.hostname)) return null;
     return parsed.href;
   } catch {
     return null;
@@ -50,3 +71,9 @@ export function openableUrl(url) {
 }
 
 export const openableHosts = [...OPENABLE_HOSTS];
+/**
+ * The suffix-matched families. Exported so the test that pins the allowlist
+ * can hold these too: a family is wider than a host, so an addition here is
+ * the one that most deserves a second look.
+ */
+export const openableFamilies = [...OPENABLE_FAMILIES];

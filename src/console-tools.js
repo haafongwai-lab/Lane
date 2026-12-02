@@ -222,7 +222,9 @@ export function createLocalTools({ control, settings = null } = {}) {
       const lines = models.map((model) => {
         const rate = Number.isFinite(model.rate) ? (model.free ? "免费" : `×${num(model.rate)}${model.rateUnit === "request" ? " 每次请求" : ""}`) : "倍率未知";
         const window = model.context ? `，上下文 ${num(model.context)}` : "";
-        return `- ${model.name || model.id}（${model.provider || "?"}）：${rate}${window}`;
+        // The name already ends in its provider (`Hy3·workbuddy`), so the row
+        // does not repeat it in brackets.
+        return `- ${model.name || model.id}：${rate}${window}`;
       });
       const free = status?.freeAllowance;
       if (free && Array.isArray(free.models) && free.models.length) {
@@ -275,7 +277,8 @@ export function createLocalTools({ control, settings = null } = {}) {
         `端口：${current.port ?? "?"}`,
         `隐藏 DSH 名称：${current.hideDsh === false ? "关闭" : "开启"}`,
         `出站拦截：${egress}`,
-        `请求脱敏：${current.redactSecrets === false ? "关闭" : "开启"}`
+        `请求脱敏：${current.redactSecrets === false ? "关闭" : "开启"}`,
+        `额度耗尽切换模型：${current.modelFallback === false ? "关闭" : "开启"}`
       ].join("\n");
     },
 

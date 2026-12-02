@@ -67,12 +67,12 @@ export function renderAccounts() {
     const tags = [
       account.enterpriseId ? '<em class="tag-soft">企业</em>' : "",
       account.site === "workbuddy-ai" ? '<em class="tag-soft">海外</em>' : "",
-      (account.provider === "trae" || account.provider === "qoder" || account.provider === "codearts") ? `<em class="tag-soft">${upstreamLabel(account)}</em>` : "",
+      (account.provider === "trae" || account.provider === "qoder" || account.provider === "codearts" || account.provider === "kiro") ? `<em class="tag-soft">${upstreamLabel(account)}</em>` : "",
       routable ? "" : '<em class="tag-soft">不供模型</em>'
     ].filter(Boolean).join("");
     return `
     <div class="account-row" data-id="${esc(account.id)}">
-      <div class="account-avatar${account.provider === "qoder" || account.provider === "codearts" ? " tile" : ""}"><img src="${upstreamIcon(account)}" alt=""></div>
+      <div class="account-avatar${account.provider === "qoder" || account.provider === "codearts" || account.provider === "kiro" ? " tile" : ""}"><img src="${upstreamIcon(account)}" alt=""></div>
       <div class="account-main">
         <div class="account-title"><b>${esc(shownName(account))}</b>${tags}</div>
         <div class="account-meta">
@@ -102,8 +102,13 @@ function checkinChip(item) {
     return `<span class="account-chip ok">${item.reward ? `已签到 +${esc(item.reward)}` : "已签到"}</span>`;
   }
   if (item.status === "failed") return '<span class="account-chip warn">签到失败</span>';
-  // No claim exists on this build, so "未签到" would read as a missed task.
-  if (item.status === "unavailable") return '<span class="account-chip idle">积分自动发放</span>';
+  // No daily claim exists on this upstream at all, so "未签到" would read as a
+  // missed task. The wording is the one that fits every such upstream: Kiro
+  // and Trae grant credits with the plan, and WorkBuddy's overseas build does
+  // the same.
+  if (item.status === "unavailable") {
+    return `<span class="account-chip idle" data-tip="${esc(item.message || "该供应商没有签到活动")}">无需签到</span>`;
+  }
   return '<span class="account-chip idle">今日未签到</span>';
 }
 
@@ -231,10 +236,10 @@ async function accountAction(action, id, options = {}) {
   }
 }
 
-async function signIn(site = "workbuddy") {
-  const siteNames = { "workbuddy": "WorkBuddy", "workbuddy-ai": "WorkBuddy AI", "trae-cn": "Trae CN", "trae-global": "Trae Global", "qoder": "Qoder", "qoder-cn": "Qoder CN", "codearts": "CodeArts", "codearts-intl": "CodeArts 国际站" };
+async function signIn(site = "workbuddy", inputs = {}) {
+    const siteNames = { "workbuddy": "WorkBuddy", "workbuddy-ai": "WorkBuddy AI", "trae-cn": "Trae CN", "trae-global": "Trae Global", "qoder": "Qoder", "qoder-cn": "Qoder CN", "codearts": "CodeArts", "codearts-intl": "CodeArts 国际站", "kiro": "Kiro" };
   try {
-    const result = await window.lane.signIn({ site });
+    const result = await window.lane.signIn({ site, ...inputs });
     if (result.url) await window.lane.openURL(result.url);
     toast(`已打开 ${siteNames[site] || site} 登录页，完成后会自动更新状态`);
   } catch (error) {
@@ -242,26 +247,79 @@ async function signIn(site = "workbuddy") {
   }
 }
 
+// Kiro is the one upstream that asks how to sign in before it opens a page.
+// Its three ways are rows of the same 添加账号 menu, so picking a row is the
+// answer; IAM Identity Center asks two more things (the organization's Start
+// URL and region) and opens that form under its own row, in place.
+function closeAddMenu() {
+  $("#add-menu").hidden = true;
+  const enterprise = $("#kiro-enterprise");
+  if (enterprise) enterprise.hidden = true;
+}
+
+function kiroEnterpriseInputs() {
+  const startUrl = String($("#kiro-start-url")?.value || "").trim();
+  const region = String($("#kiro-region")?.value || "").trim();
+  if (!/^https:\/\//i.test(startUrl)) {
+    toast("请填写组织的 HTTPS Start URL", true);
+    return null;
+  }
+  // The plugin refuses a region that is not an AWS region's shape, so the
+  // empty case (its own default) is the only one left alone.
+  if (region && !/^[a-z]{2}-[a-z]+-\d$/.test(region)) {
+    toast("AWS 区域形如 us-east-1", true);
+    return null;
+  }
+  return { loginMethod: "enterprise", startUrl, region };
+}
+
+$("#add-menu").addEventListener("click", (event) => {
+  // The IAM form's own controls must not be read as a way to sign in.
+  if (event.target.closest("#kiro-enterprise")) {
+    if (!event.target.closest("#kiro-enterprise-go")) return;
+    const inputs = kiroEnterpriseInputs();
+    if (!inputs) return;
+    closeAddMenu();
+    signIn("kiro", inputs);
+    return;
+  }
+  const kiro = event.target.closest("button[data-kiro-method]");
+  if (kiro) {
+    if (kiro.dataset.kiroMethod === "enterprise") {
+      // The two questions come first; the sign-in waits for 继续登录.
+      const enterprise = $("#kiro-enterprise");
+      if (enterprise) {
+        enterprise.hidden = false;
+        $("#kiro-start-url")?.focus();
+      }
+      return;
+    }
+    closeAddMenu();
+    signIn("kiro", { loginMethod: kiro.dataset.kiroMethod });
+    return;
+  }
+  const button = event.target.closest("button[data-site]");
+  if (!button) return;
+  closeAddMenu();
+  signIn(button.dataset.site);
+});
+
 $("#quick-signin").addEventListener("click", () => {
   // More than one upstream can sign in now: take the user to the account page
   // and let them pick which one, rather than silently starting WorkBuddy's.
   go("accounts");
   $("#add-menu").hidden = false;
-});
-// Two builds, two sign-in pages: the menu picks which one this account joins.
+});// Two builds, two sign-in pages: the menu picks which one this account joins.
 $("#add-account").addEventListener("click", (event) => {
   event.stopPropagation();
   const menu = $("#add-menu");
   menu.hidden = !menu.hidden;
-});
-$("#add-menu").addEventListener("click", (event) => {
-  const button = event.target.closest("button[data-site]");
-  if (!button) return;
-  $("#add-menu").hidden = true;
-  signIn(button.dataset.site);
+  // A reopened menu starts from the upstream list, never from a half-filled
+  // IAM form left behind by a dismissed one.
+  if (menu.hidden) closeAddMenu();
 });
 document.addEventListener("click", (event) => {
-  if (!event.target.closest(".add-account")) $("#add-menu").hidden = true;
+  if (!event.target.closest(".add-account")) closeAddMenu();
 });
 
 $("#account-list").addEventListener("click", async (event) => {

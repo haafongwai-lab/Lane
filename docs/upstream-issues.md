@@ -2,9 +2,14 @@
 
 Lane 的 vendored 插件来自 <https://github.com/magpie-community/plugins>
 (WorkBuddy、Trae、Qoder 三个在 npm 上发布;CodeArts 只在该仓库里,尚未发布)。
-下面两个问题是在 Lane 侧审查时发现的,无法在 Lane 仓库内修复(vendored 副本
-受完整性校验锁定,改动会破坏来源链),需要在上游修。每份草稿可直接作为 issue
-正文提交;提交前请按上游最新代码核对行号是否漂移。
+下面两个问题是在 Lane 侧审查时发现的,根因仍在上游;Lane 只能对 vendored
+副本做有记录的本地修改，不能替代上游修复。每份草稿可直接作为 issue 正文提交;
+提交前请按上游最新代码核对行号是否漂移。
+
+> 状态更新（2026-12-01）：Trae 的 vendored 副本已在 Lane 内打上 `state` 绑定
+> 和 CORS 收紧补丁，并在 `vendor/trae-auth/NOTICE.md` 记录了本地修改；上游
+> issue 仍需提交。Qoder 的 verifier 仍在 vendored 副本的 URL query 中，Lane
+> 侧仅保证自己的 egress 记录不再保留 query，真正修复仍在上游。
 
 - [ ] Issue 1 — Trae 插件回环回调缺少 state 校验且 CORS 全开(trae-auth 0.2.33)
 - [ ] Issue 2 — Qoder 设备码轮询把 PKCE verifier 放进 URL 查询串(qoder-auth 0.2.65)

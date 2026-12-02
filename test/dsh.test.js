@@ -68,6 +68,13 @@ async function writePatch(env, text = USER_PATCH) {
   await fs.writeFile(dshPatchPath(env), text);
 }
 
+/** Lane's model rows as dsh reads them, by id. */
+async function laneRows(env) {
+  const doc = yaml.load(await fs.readFile(dshPatchPath(env), "utf8"));
+  const lane = doc.find((entry) => entry.id === "llm-pi-ai")?.config?.providers?.lane;
+  return Object.fromEntries((lane?.models || []).map((model) => [model.id, model]));
+}
+
 test("it writes the profile's patch layer, not the inert settings.yaml", async () => {
   const { env } = await temp();
   await writePatch(env);
@@ -193,7 +200,27 @@ test("a model name with YAML punctuation is quoted", async () => {
   await writePatch(env);
   await connectDsh({ env, gateway: "http://127.0.0.1:3427", providerModels: async () => [{ id: "x", name: "A: B # C" }] });
   const text = await fs.readFile(dshPatchPath(env), "utf8");
-  assert.match(text, /name: "A: B # C"/);
+  // The name dsh shows carries the provider, so the punctuation that makes
+  // YAML guess still has to be quoted.
+  assert.match(text, /name: "A: B # C·workbuddy"/);
+});
+
+test("a row's name carries the provider that serves the model", async () => {
+  // Two upstreams publish GLM-5.3, and dsh's picker shows the name alone: the
+  // suffix is the only thing that tells the two rows apart.
+  const { env } = await temp();
+  await writePatch(env);
+  await connectDsh({
+    env,
+    gateway: "http://127.0.0.1:3427",
+    providerModels: async () => [
+      { id: "glm-5.3", name: "GLM-5.3", owned_by: "workbuddy" },
+      { id: "trae:glm-5.3", name: "GLM-5.3", owned_by: "trae" }
+    ]
+  });
+  const rows = await laneRows(env);
+  assert.equal(rows["glm-5.3"].name, "GLM-5.3·workbuddy");
+  assert.equal(rows["trae:glm-5.3"].name, "GLM-5.3·trae");
 });
 
 test("models declare their window, output and vision input", async () => {
@@ -209,7 +236,7 @@ test("models declare their window, output and vision input", async () => {
     ]
   });
   const text = await fs.readFile(dshPatchPath(env), "utf8");
-  assert.match(text, /- id: see\n\s+name: See\n\s+contextWindow: 1000000\n\s+maxTokens: 128000\n\s+input: \[text, image\]\n\s+reasoningEfforts:\n\s+off: none\n\s+low: low\n\s+high: high/);
+  assert.match(text, /- id: see\n\s+name: See·workbuddy\n\s+contextWindow: 1000000\n\s+maxTokens: 128000\n\s+input: \[text, image\]\n\s+reasoningEfforts:\n\s+off: none\n\s+low: low\n\s+high: high/);
 });
 
 test("a vendor output limit near the window leaves room to compact", async () => {
@@ -222,6 +249,135 @@ test("a vendor output limit near the window leaves room to compact", async () =>
   });
   const text = await fs.readFile(dshPatchPath(env), "utf8");
   assert.match(text, /contextWindow: 100000\n\s+maxTokens: 25000/);
+});
+
+/**
+ * What the user sets on one of Lane's rows in dsh's Models page must outlive
+ * a sync. magpie inserts its block once and never rewrites it, so a ticked
+ * Image box or a turned-on Reasoning switch stays; Lane rewrites its block
+ * on every catalogue change (startup, a model toggled on the 模型 page, an
+ * account switch), and a rewrite that rebuilt every row from the catalogue
+ * put each row back the way Lane first wrote it — so the user had to make
+ * the same ticks again and again. The rewrite merges the file's row with the
+ * catalogue's instead, field by field.
+ */
+const TICKED = [
+  { id: "plain", name: "Plain", context: 1000000, output: 64000 },
+  { id: "sees", name: "Sees", context: 1000000, output: 64000, image: true, efforts: ["low", "high", "max"] }
+];
+
+test("a tick the user makes in dsh's Models page survives the next sync", async () => {
+  const { env } = await temp();
+  await writePatch(env);
+  await connectDsh({ env, gateway: "http://127.0.0.1:3427", providerModels: async () => TICKED });
+  // The catalogue says nothing about image or levels for `plain`; the user
+  // does, ticking Image and turning the Reasoning switch on, and the page
+  // writes it in its own style: a block sequence, and a valueless `off`.
+  let text = await fs.readFile(dshPatchPath(env), "utf8");
+  text = text.replace(
+    /(- id: plain\n\s+name: Plain·workbuddy\n)/,
+    "$1            input:\n              - text\n              - image\n            reasoningEfforts:\n              off:\n              low: low\n              medium: medium\n              high: high\n"
+  );
+  await fs.writeFile(dshPatchPath(env), text);
+
+  const result = await syncDshCatalog({ env, gateway: "http://127.0.0.1:3427", providerModels: async () => TICKED });
+  assert.equal(result.changed, true, "the sync rewrote the block");
+  const rows = await laneRows(env);
+  assert.deepEqual(rows.plain.input, ["text", "image"], "the ticked Image box stays");
+  assert.deepEqual(rows.plain.reasoningEfforts, { off: null, low: "low", medium: "medium", high: "high" }, "the levels stay");
+  assert.deepEqual(rows.sees.reasoningEfforts, { low: "low", high: "high", max: "max" }, "an untouched row is as the catalogue says");
+});
+
+test("a switch the user turns off stays off", async () => {
+  // The page deletes `reasoningEfforts` when its switch is turned off, which
+  // is also how a model that never had levels looks; the row is told apart by
+  // what the catalogue said when Lane last wrote it.
+  const { env } = await temp();
+  await writePatch(env);
+  await connectDsh({ env, gateway: "http://127.0.0.1:3427", providerModels: async () => TICKED });
+  let text = await fs.readFile(dshPatchPath(env), "utf8");
+  text = text.replace(/\n\s+reasoningEfforts:\n\s+low: low\n\s+high: high\n\s+max: max/, "");
+  await fs.writeFile(dshPatchPath(env), text);
+  // The user unticks Image on the same row: the page writes the list that is left.
+  await fs.writeFile(dshPatchPath(env), (await fs.readFile(dshPatchPath(env), "utf8")).replace("input: [text, image]", "input: [text]"));
+
+  await syncDshCatalog({ env, gateway: "http://127.0.0.1:3427", providerModels: async () => TICKED });
+  const rows = await laneRows(env);
+  assert.equal(rows.sees.reasoningEfforts, undefined, "reasoning stays off");
+  assert.deepEqual(rows.sees.input, ["text"], "text-only stays text-only");
+});
+
+test("an untouched row still follows the catalogue", async () => {
+  // The merge is not "the file wins": a row the user left alone takes the
+  // catalogue's facts, so a plugin update's new level still arrives.
+  const { env } = await temp();
+  await writePatch(env);
+  await connectDsh({ env, gateway: "http://127.0.0.1:3427", providerModels: async () => TICKED });
+  await syncDshCatalog({
+    env,
+    gateway: "http://127.0.0.1:3427",
+    providerModels: async () => TICKED.map((model) => model.id === "sees"
+      ? { ...model, name: "Sees v2", context: 900000, efforts: ["low", "xhigh", "max"] }
+      : model)
+  });
+  const rows = await laneRows(env);
+  assert.equal(rows.sees.name, "Sees v2·workbuddy");
+  assert.equal(rows.sees.contextWindow, 900000);
+  assert.deepEqual(rows.sees.reasoningEfforts, { low: "low", xhigh: "xhigh", max: "max" }, "the new level arrives");
+});
+
+test("a row dsh's page re-serialized in its own style is still recognised as untouched", async () => {
+  // The page drops the quotes Lane puts around a colon-bearing id and writes
+  // `input:` as a block sequence; that is a save, not an edit.
+  const { env } = await temp();
+  await writePatch(env);
+  const models = [{ id: "trae:x-1", name: "X (One)", context: 1000000, output: 64000, image: true, efforts: ["low", "xhigh"] }];
+  await connectDsh({ env, gateway: "http://127.0.0.1:3427", providerModels: async () => models });
+  const resaved = (await fs.readFile(dshPatchPath(env), "utf8"))
+    .replace('- id: "trae:x-1"', "- id: trae:x-1")
+    .replace("input: [text, image]", "input:\n              - text\n              - image");
+  assert.notEqual(resaved, await fs.readFile(dshPatchPath(env), "utf8"), "the re-save is in the text");
+  await fs.writeFile(dshPatchPath(env), resaved);
+
+  await syncDshCatalog({
+    env,
+    gateway: "http://127.0.0.1:3427",
+    providerModels: async () => [{ ...models[0], name: "X (One) v2" }]
+  });
+  const rows = await laneRows(env);
+  assert.equal(rows["trae:x-1"].name, "X (One) v2·workbuddy", "an untouched field is refreshed");
+  assert.deepEqual(rows["trae:x-1"].input, ["text", "image"], "the block sequence is read as the list it is");
+});
+
+test("a model new to the catalogue is on by default", async () => {
+  const { env } = await temp();
+  await writePatch(env);
+  await connectDsh({ env, gateway: "http://127.0.0.1:3427", providerModels: async () => TICKED });
+  // The user's ticks on one row say nothing about the next model's.
+  await syncDshCatalog({
+    env,
+    gateway: "http://127.0.0.1:3427",
+    providerModels: async () => [...TICKED, { id: "new", name: "New", context: 500000, output: 32000, image: true, efforts: ["high"] }]
+  });
+  const rows = await laneRows(env);
+  assert.deepEqual(rows.new.input, ["text", "image"]);
+  assert.deepEqual(rows.new.reasoningEfforts, { high: "high" });
+});
+
+test("a sync that reads no catalogue keeps the record it merges against", async () => {
+  // An empty catalogue is a failed read, not every model losing everything.
+  // Wiping the record would make the next sync take the user's rows for
+  // Lane's own, and refresh them from the catalogue.
+  const { env } = await temp();
+  await writePatch(env);
+  await connectDsh({ env, gateway: "http://127.0.0.1:3427", providerModels: async () => TICKED });
+  const recorded = JSON.parse(await fs.readFile(path.join(env.LANE_DATA_DIR, "wiring.json"), "utf8")).dsh.catalogue;
+  assert.deepEqual(Object.keys(recorded), ["plain", "sees"]);
+  assert.equal(recorded.sees.reasoningEfforts.max, "max");
+
+  await syncDshCatalog({ env, gateway: "http://127.0.0.1:3427", providerModels: async () => [] });
+  const kept = JSON.parse(await fs.readFile(path.join(env.LANE_DATA_DIR, "wiring.json"), "utf8")).dsh.catalogue;
+  assert.deepEqual(kept, recorded);
 });
 
 test("the key goes into both stores dsh reads, and disconnect restores a user key", async () => {

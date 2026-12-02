@@ -59,6 +59,29 @@ function handleIpc(channel, listener) {
   });
 }
 
+// A renderer is a presentation surface, but several settings panels can ask
+// the main process to start a local command or install code. Treat the
+// highest-risk mutations as explicit user decisions instead of trusting a
+// click that a compromised renderer could synthesize. The dialog is owned by
+// the main process, so an XSS in the page cannot dismiss it by calling IPC.
+async function confirmHighRisk({ title, message, detail = "" }) {
+  if (isSmokeTest) return true;
+  const options = {
+    type: "warning",
+    buttons: ["取消", "继续"],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true,
+    title,
+    message,
+    detail
+  };
+  const result = window
+    ? await dialog.showMessageBox(window, options)
+    : await dialog.showMessageBox(options);
+  return result.response === 1;
+}
+
 // The port is a setting: read before the gateway starts, written by the
 // settings page. Cached here because every fetch in this file addresses it.
 let PORT = 3426;
@@ -906,6 +929,12 @@ handleIpc("lane:plugin-stage", async (_event, { key } = {}) => {
 });
 handleIpc("lane:plugin-apply", async (_event, { key } = {}) => {
   await startGateway();
+  const allowed = await confirmHighRisk({
+    title: "确认安装插件更新",
+    message: "这会替换 Lane 当前加载的第三方插件代码。",
+    detail: `插件：${String(key || "(未指定)")}\n只安装你已审查过来源和变更的版本。`
+  });
+  if (!allowed) throw new Error("已取消插件安装");
   return controlWrite("/lane/plugins/apply", { key: String(key || "") }, () => control.pluginApply(String(key || "")));
 });
 handleIpc("lane:plugin-rollback", async (_event, { key } = {}) => {
@@ -1699,7 +1728,20 @@ handleIpc("lane:clear-model", async (_event, { model, range } = {}) => {
 });
 handleIpc("lane:mcp", async (_event, { server } = {}) => {
   await startGateway();
-  if (server) return controlWrite("/lane/mcp", server, () => control.mcpUpsert(server));
+  if (server) {
+    const command = server.transport === "http"
+      ? String(server.url || "HTTP")
+      : [server.command, ...(Array.isArray(server.args) ? server.args : [])].filter(Boolean).join(" ");
+    const allowed = await confirmHighRisk({
+      title: "确认 MCP 服务",
+      message: "这会把这台机器上的一个服务注册到 Agent 配置中。",
+      detail: command
+        ? `服务：${server.name || "(未命名)"}\n目标：${command}`
+        : "请确认该 MCP 服务来自你信任的来源。"
+    });
+    if (!allowed) throw new Error("已取消 MCP 配置变更");
+    return controlWrite("/lane/mcp", server, () => control.mcpUpsert(server));
+  }
   return { servers: await control.mcpServers(), targets: await control.mcpTargets() };
 });
 handleIpc("lane:mcp-remove", async (_event, { name } = {}) => {
@@ -1722,6 +1764,12 @@ handleIpc("lane:mcp-agents", async (_event, { name, agents } = {}) => {
 handleIpc("lane:mcp-test", async (_event, { name } = {}) => {
   await startGateway();
   const wanted = String(name || "");
+  const allowed = await confirmHighRisk({
+    title: "确认测试 MCP 服务",
+    message: "测试会启动或连接该 MCP 服务，可能执行本机命令。",
+    detail: `服务：${wanted || "(未命名)"}`
+  });
+  if (!allowed) throw new Error("已取消 MCP 测试");
   // A live spawn/HTTP handshake can take 30s; the local path has its own
   // timeout, so the forwarded one must not cut it short.
   return controlWrite("/lane/mcp/test", { name: wanted }, () => control.mcpTest(wanted), 40_000);
@@ -1789,7 +1837,15 @@ handleIpc("lane:command", async (_event, { command, agent, enabled }) => {
 });
 handleIpc("lane:signin", async (_event, options) => {
   await startGateway();
-  return control.signIn({ site: options?.site });
+  // Kiro asks how to sign in before it opens a page, and an IAM Identity
+  // Center sign-in asks for the organization's Start URL and region too.
+  // Those answers travel with the request; the other upstreams ignore them.
+  return control.signIn({
+    site: options?.site,
+    ...(options?.loginMethod ? { loginMethod: options.loginMethod } : {}),
+    ...(options?.startUrl ? { startUrl: options.startUrl } : {}),
+    ...(options?.region ? { region: options.region } : {})
+  });
 });
 // Account actions run against whichever Lane owns the gateway, so the list
 // stays the same whether this window started it or joined one.

@@ -12,6 +12,7 @@
  * (src/workbuddy.js `modelDetails`), so the mapping is unit-testable without
  * a file or a client.
  */
+import { modelLabel } from "../models.js";
 
 export const PROVIDER_ID = "lane";
 export const PROVIDER_NAME = "Lane";
@@ -156,7 +157,9 @@ export function zcodeCatalog(models = [], keptByModel = {}) {
     const output = keptByModel[model.id]?.output ?? zcodeOutput(model);
     if (output > 0) limit.output = output;
     const entry = {
-      name: model.name || model.id,
+      // ZCode lists this name; the provider suffix keeps two same-named
+      // upstream models apart in its picker.
+      name: modelLabel(model),
       limit,
       modalities: { input: zcodeInputs(model), output: ["text"] }
     };

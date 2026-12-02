@@ -861,6 +861,11 @@ async function signedIn(q, device, site, { enterprise = false } = {}) {
 async function browserSignIn(site, { enterprise = false } = {}) {
   const device = newDevice(site)
   const trace = randomUUID()
+  // A callback URL is a local HTTP endpoint. Bind it to this one sign-in so a
+  // page that guesses the ephemeral port cannot complete the flow with tokens
+  // of its own choosing. The value rides in auth_callback_url and is checked
+  // before signedIn() is allowed to consume any token.
+  const state = randomBytes(16).toString("hex")
   let over = false
   let settle
   const done = new Promise((r) => (settle = r))
@@ -870,19 +875,21 @@ async function browserSignIn(site, { enterprise = false } = {}) {
     settle(result)
   }
   const server = createServer(async (req, res) => {
-    // the site's page may call the callback from script as well as open it
-    const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, OPTIONS", "Access-Control-Allow-Headers": "Content-Type" }
-    if (req.method === "OPTIONS") return res.writeHead(204, cors).end()
     const url = new URL(req.url ?? "/", "http://127.0.0.1")
     const html = (body) => {
-      res.writeHead(200, { ...cors, "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" })
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" })
       res.end(body)
     }
-    if (url.pathname !== "/authorize") return res.writeHead(404, cors).end()
+    if (url.pathname !== "/authorize") return res.writeHead(404).end()
     const q = url.searchParams
     if (over) return html(page(false, "This sign-in is over", "Start it again in magpie."))
     if (q.get("error")) {
       const msg = q.get("error_description") || q.get("error")
+      finish({ type: "failed", error: msg })
+      return html(page(false, "Sign-in didn't finish", msg))
+    }
+    if (q.get("state") !== state) {
+      const msg = "The sign-in callback did not match this sign-in attempt."
       finish({ type: "failed", error: msg })
       return html(page(false, "Sign-in didn't finish", msg))
     }
@@ -900,7 +907,7 @@ async function browserSignIn(site, { enterprise = false } = {}) {
     server.once("error", reject)
     server.listen(0, "127.0.0.1", resolve)
   })
-  const callback = `http://127.0.0.1:${server.address().port}/authorize`
+  const callback = `http://127.0.0.1:${server.address().port}/authorize?state=${state}`
   const timer = setTimeout(() => finish({ type: "failed", error: "the sign-in timed out" }), SIGN_IN_TIMEOUT)
   done.then(() => {
     clearTimeout(timer)

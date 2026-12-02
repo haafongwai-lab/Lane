@@ -30,7 +30,7 @@
   },
   "devDependencies": {
     "electron": "^45.2.3",
-    "electron-builder": "26.15.3"
+    "electron-builder": "26.18.0"
   },
   "build": {
     "appId": "local.lane.desktop",
@@ -88,5 +88,9 @@
   },
   "dependencies": {
     "pptxgenjs": "^4.0.1"
+  },
+  "overrides": {
+    "cross-spawn": "7.1.2",
+    "image-size": "2.3.0"
   }
 }

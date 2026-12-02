@@ -31,6 +31,9 @@ export const state = {
   usageAccountId: "",
   hideDshLoaded: false,
   hideDshPending: false,
+  // The model-fallback switch on the settings page: the same read-once,
+  // never-while-flipping rule as the DSH switch beside it.
+  modelFallbackPending: false,
   egressLoaded: false,
   redactLoaded: false,
   redactPending: false,

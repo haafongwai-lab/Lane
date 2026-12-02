@@ -5,6 +5,7 @@ import { codexConfigPath } from "./paths.js";
 import { readState, writeState, writeTextAtomic } from "./store.js";
 import { gatewayBase } from "../config.js";
 import { ensureAgentKey } from "../agent-keys.js";
+import { modelLabel } from "../models.js";
 import {
   getTop,
   unquote,
@@ -103,8 +104,10 @@ function catalog(models) {
       );
       return {
         slug: model.id,
-        display_name: model.name || model.id,
-        description: `${model.name || model.id} via Lane`,
+        // Codex's picker reads `display_name`: the provider suffix is what
+        // separates two upstreams publishing one model.
+        display_name: modelLabel(model),
+        description: `${modelLabel(model)} via Lane`,
         base_instructions: BASE_INSTRUCTIONS,
         default_reasoning_level: efforts.length ? defaultEffort(efforts) : null,
         supported_reasoning_levels: efforts.map((effort) => ({

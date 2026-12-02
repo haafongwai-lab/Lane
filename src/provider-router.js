@@ -8,7 +8,9 @@ import { WorkBuddyProvider } from "./workbuddy.js";
 import { TraeProvider } from "./trae.js";
 import { QoderProvider } from "./qoder.js";
 import { CodeArtsProvider } from "./codearts.js";
+import { KiroProvider } from "./kiro.js";
 import { restrictModels, PROVIDER_PREFIXES } from "./model-gate.js";
+import { modelLabel } from "./models.js";
 
 /** The upstream a site belongs to. One provider can serve several sites. */
 export const SITE_PROVIDER = {
@@ -19,7 +21,8 @@ export const SITE_PROVIDER = {
   qoder: "qoder",
   "qoder-cn": "qoder",
   codearts: "codearts",
-  "codearts-intl": "codearts"
+  "codearts-intl": "codearts",
+  kiro: "kiro"
 };
 
 export function providerOfSiteName(site) {
@@ -81,19 +84,21 @@ function uniqueSuffix(modelId, accountId, used) {
 }
 
 export class ProviderRouter {
-  constructor({ env = process.env, workbuddy = null, trae = null, qoder = null, codearts = null } = {}) {
+  constructor({ env = process.env, workbuddy = null, trae = null, qoder = null, codearts = null, kiro = null } = {}) {
     this.env = env;
     this.providers = {
       workbuddy: workbuddy || new WorkBuddyProvider({ env }),
       trae: trae || new TraeProvider({ env }),
       qoder: qoder || new QoderProvider({ env }),
-      codearts: codearts || new CodeArtsProvider({ env })
+      codearts: codearts || new CodeArtsProvider({ env }),
+      kiro: kiro || new KiroProvider({ env })
     };
     // Named handles kept for callers that already reach for one provider.
     this.workbuddy = this.providers.workbuddy;
     this.trae = this.providers.trae;
     this.qoder = this.providers.qoder;
     this.codearts = this.providers.codearts;
+    this.kiro = this.providers.kiro;
     this.routeFile = path.join(dataDir(env), "provider-route.json");
     this.ready = false;
     this.route = null;
@@ -111,13 +116,14 @@ export class ProviderRouter {
   async init() {
     if (this.ready) return this;
     // A broken optional upstream must not take the primary one down: a
-    // truncated Trae, Qoder or CodeArts account file is that provider's
+    // truncated Trae, Qoder, CodeArts or Kiro account file is that provider's
     // problem, not a WorkBuddy outage.
     await Promise.all([
       this.workbuddy.init(),
       this.trae.init().catch(() => null),
       this.qoder.init().catch(() => null),
-      this.codearts.init().catch(() => null)
+      this.codearts.init().catch(() => null),
+      this.kiro.init().catch(() => null)
     ]);
     this.route = await this.readRoute();
     this.ready = true;
@@ -392,6 +398,11 @@ export class ProviderRouter {
         id: qualified,
         bareId,
         provider: account.provider,
+        // The name a person reads carries the provider too (`Hy3·workbuddy`):
+        // one id can come from several upstreams, and a list of plain names
+        // gave two identical rows with no way to tell whose quota a turn
+        // would spend. The id above is what routing and the allowlist use.
+        name: modelLabel({ ...model, provider: account.provider }),
         ownerAccountId: account.id,
         ownerLabel: account.label || "",
         // Two accounts of the SAME provider can serve one id too (a domestic
@@ -677,9 +688,16 @@ export class ProviderRouter {
     });
   }
 
-  async authorize(site) {
+  /**
+   * Opens a sign-in on the provider a site belongs to.
+   *
+   * `inputs` is what a provider's sign-in asks before it opens a page — Kiro's
+   * method and, for an IAM Identity Center account, the organization's Start
+   * URL and region. A provider whose sign-in asks nothing ignores it.
+   */
+  async authorize(site, inputs = {}) {
     const provider = this.providerNamed(providerOfSiteName(site));
-    return provider.authorize(site);
+    return provider.authorize(site, inputs);
   }
 
   async finishSignIn(result, site, auth = null) {

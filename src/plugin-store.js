@@ -110,6 +110,12 @@ export const PLUGINS = {
     // tarball to verify. The vendored copy is the only source; saying so is
     // better than a row that reports "检查失败" every time it is asked.
     published: false
+  },
+  "kiro-auth": {
+    title: "Kiro Auth",
+    packageName: "@magpie-community/opencode-kiro-auth",
+    builtin: "kiro-auth",
+    description: "Kiro 订阅（Free / Pro / Pro+ / Power）的登录、模型与请求适配"
   }
 };
 

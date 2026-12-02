@@ -127,7 +127,15 @@ export const VENDOR_FAMILIES = [
   "myhuaweicloud.com",
   "huaweicloud.com",
   "huaweicloud-agentarts.com",
-  "modelarts-maas.com"
+  "modelarts-maas.com",
+  // Kiro's own service. A Kiro sign-in is one AWS region's, and the runtime
+  // host is built from it (`runtime.<region>.kiro.dev`), so the family is what
+  // keeps an account in a region Lane has never seen from reading as a third
+  // party. `kiro.dev` is Amazon's Kiro product, not an unrelated collector.
+  "kiro.dev",
+  // AWS's own endpoints a Builder ID or Identity Center sign-in and its token
+  // renewal reach: the OIDC service and the SSO cache the IDE writes.
+  "amazonaws.com"
 ];
 
 /** True when `host` equals, or is a subdomain of, one of `families`. */

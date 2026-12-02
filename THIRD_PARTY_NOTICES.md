@@ -83,7 +83,7 @@ Trae Global sign-in, model discovery, usage and chat requests.
   `C79B0792CBB9235F96AE4A40BB42F112C6112C3448D5373B86314A492887017C`; the copy
   Lane ships (same file plus the `needsSubscription` patch recorded in
   `vendor/trae-auth/NOTICE.md`) has SHA-256
-  `D78A5CEBE5186B561570103F6F9AF1C92D2252B1B45835C30FC677A0FC08A0F8`
+  `86ADD4C0E1DF832157C8251DE3945DDDA1B08786005C5D8ECCC286D6F65B295A`
 - License: MIT — see `vendor/trae-auth/LICENSE`
   (Copyright (c) 2026 magpie-community contributors)
 - Upstream: <https://github.com/magpie-community/plugins/tree/main/packages/trae>

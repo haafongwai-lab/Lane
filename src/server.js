@@ -26,7 +26,8 @@ import { withAliases, resolveModel, nearestEffort, isLaneAlias } from "./aliases
 import { projectOf } from "./project.js";
 import { conversationOf } from "./conversation.js";
 import { proxyChat, proxyProtocol, projectFields, isStreamRequest } from "./relay.js";
-import { cooldowns, nextCandidate } from "./failover.js";
+import { cooldowns, nextCandidate, isCooling, isModelCooling, modelCooldowns } from "./failover.js";
+import { fallbackCandidates, wantsImage } from "./model-fallback.js";
 import { redactForLog } from "./redact.js";
 import { isLoopbackHost } from "./config.js";
 import {
@@ -248,16 +249,13 @@ export function createApp({ provider = new FallbackProvider(), control = null, e
           console.error(`chat request from ${req.socket.remoteAddress}: ${redactForLog(JSON.stringify(body)).slice(0, 2000)}`);
         }
         const meta = await modelMeta(servingProvider, body.model, resolved?.accountId);
-        // The failover callback for relay's loop: the next same-provider
+        // The failover callbacks for relay's loop: the next same-provider
         // account serving the same model, skipping accounts still cooling
-        // down from a failure this session already saw. Built here, after the
-        // gate — the allowlist refusal comes first, always.
-        const failover = resolved?.known
-          ? async (failedAccountId) => nextCandidate(
-              cooldowns,
-              ((await provider.failoverAccounts?.(failedAccountId, resolved.id)) || []).map((account) => account?.id).filter(Boolean)
-            )
-          : null;
+        // down from a failure this session already saw; then, once no account
+        // is left, another model of the same provider the user added. Built
+        // here, after the gate — the allowlist refusal comes first, always.
+        const failover = resolved?.known ? accountFailover(provider, resolved.id) : null;
+        const fallbackModel = modelFallback({ provider, resolved, chat: body, env });
         await proxyChat(res, servingProvider, body, {
           control,
           agent: isLaneConsole(req) ? "lane" : isDsh(req) ? "dsh" : isVscode(req) ? "vscode" : "openai",
@@ -271,6 +269,7 @@ export function createApp({ provider = new FallbackProvider(), control = null, e
           contextWindow: meta.contextWindow,
           conversation: conversationOf(body, req.headers),
           failover,
+          fallbackModel,
           ...projectFields(projectOf(body, req.headers))
         });
         return;
@@ -327,12 +326,7 @@ export function createApp({ provider = new FallbackProvider(), control = null, e
           : null;
         const servingCodex = servedCodex?.known ? servedCodex.providerInstance : provider;
         if (servedCodex?.known) body.model = servedCodex.id;
-        const failover = servedCodex?.known
-          ? async (failedAccountId) => nextCandidate(
-              cooldowns,
-              ((await provider.failoverAccounts?.(failedAccountId, servedCodex.id)) || []).map((account) => account?.id).filter(Boolean)
-            )
-          : null;
+        const failover = servedCodex?.known ? accountFailover(provider, servedCodex.id) : null;
         const chat = responsesToChat(body);
         const id = randomUUID().replaceAll("-", "");
         const meta = await modelMeta(servingCodex, body.model, servedCodex?.accountId);
@@ -347,19 +341,25 @@ export function createApp({ provider = new FallbackProvider(), control = null, e
           conversation: conversationOf(body, req.headers),
           ...projectFields(projectOf(body, req.headers))
         });
+        // The model the client's answer names: the one asked for, until a
+        // fallback model takes the request over.
+        const answered = { model: body.model };
         await proxyProtocol(res, servingCodex, chat, {
           id,
           record,
           control,
+          requested,
+          served: answered,
           failover,
+          fallbackModel: modelFallback({ provider, resolved: servedCodex, chat, env }),
           accountId: servedCodex?.accountId || "",
           model: body.model,
           stream: isStreamRequest(body),
-          convert: (payload) => chatToResponses(payload, body.model, `resp_${id}`),
-          gather: (text, state) => responsesObjectFromStream(text, state, body.model),
-          streamConvert: (text, state) => responsesStreamFromChat(text, state, body.model),
+          convert: (payload) => chatToResponses(payload, answered.model, `resp_${id}`),
+          gather: (text, state) => responsesObjectFromStream(text, state, answered.model),
+          streamConvert: (text, state) => responsesStreamFromChat(text, state, answered.model),
           streamError: responsesStreamError,
-          finish: (state) => responsesStreamEnd(state, body.model)
+          finish: (state) => responsesStreamEnd(state, answered.model)
         });
         return;
       }
@@ -443,12 +443,7 @@ export function createApp({ provider = new FallbackProvider(), control = null, e
           : null;
         const servingProvider = served?.known ? served.providerInstance : provider;
         if (served?.known) body.model = served.id;
-        const failover = served?.known
-          ? async (failedAccountId) => nextCandidate(
-              cooldowns,
-              ((await provider.failoverAccounts?.(failedAccountId, served.id)) || []).map((account) => account?.id).filter(Boolean)
-            )
-          : null;
+        const failover = served?.known ? accountFailover(provider, served.id) : null;
         const chat = anthropicToChat(body);
         const id = randomUUID().replaceAll("-", "");
         const meta = await modelMeta(servingProvider, body.model, served?.accountId);
@@ -463,22 +458,28 @@ export function createApp({ provider = new FallbackProvider(), control = null, e
           conversation: conversationOf(body, req.headers),
           ...projectFields(projectOf(body, req.headers))
         });
+        // The model the client's answer names: the one asked for, until a
+        // fallback model takes the request over.
+        const answered = { model: body.model };
         await proxyProtocol(res, servingProvider, chat, {
           id,
           record,
           control,
+          requested,
+          served: answered,
           failover,
+          fallbackModel: modelFallback({ provider, resolved: served, chat, env }),
           accountId: served?.accountId || "",
           model: body.model,
           stream: isStreamRequest(body),
           // A thinking model can stay silent for tens of seconds before its
           // first token; open the Anthropic stream at once and ping while it
           // works, or Claude Desktop hangs up mid-generation.
-          open: (state) => anthropicStreamOpen(state, body.model),
+          open: (state) => anthropicStreamOpen(state, answered.model),
           ping: anthropicStreamPing,
-          convert: (payload) => chatToAnthropic(payload, body.model, `msg_${id}`),
-          gather: (text, state) => anthropicMessageFromStream(text, state, body.model),
-          streamConvert: (text, state) => anthropicStreamFromChat(text, state, body.model),
+          convert: (payload) => chatToAnthropic(payload, answered.model, `msg_${id}`),
+          gather: (text, state) => anthropicMessageFromStream(text, state, answered.model),
+          streamConvert: (text, state) => anthropicStreamFromChat(text, state, answered.model),
           streamError: anthropicStreamError,
           finish: (state) => anthropicStreamEnd(state)
         });
@@ -579,6 +580,82 @@ async function activeAccountId(provider) {
   } catch {
     return "";
   }
+}
+
+/**
+ * The account-failover callback for relay's loop: the next same-provider
+ * account serving the model the request is on now, skipping accounts still
+ * cooling down from a failure this session already saw. The model travels
+ * with the call — once a fallback model has taken over, it is the one to
+ * move — and `bareId` is the fallback for a caller built before the loop
+ * knew that.
+ */
+function accountFailover(provider, bareId) {
+  return async (failedAccountId, model) => nextCandidate(
+    cooldowns,
+    ((await provider.failoverAccounts?.(failedAccountId, model || bareId)) || []).map((account) => account?.id).filter(Boolean)
+  );
+}
+
+/**
+ * The model-fallback callback for relay's loop (model-fallback.js), or null
+ * when the provider has no catalogue to choose from or the request was not
+ * resolved through the router. Nothing is read until a quota failure has left
+ * no account to take the model: the setting, the served catalogue and a
+ * resolution per candidate are all read then, so an ordinary request pays
+ * nothing for this.
+ *
+ * A candidate is served on the account that was refused where that account
+ * serves it — the charge stays where the user routed it — and otherwise on
+ * the account that owns it. An account cooling from a failure of its own,
+ * or a model on an account cooling from a refusal of its allowance, is
+ * passed over for the next candidate.
+ */
+function modelFallback({ provider, resolved, chat, env = process.env }) {
+  if (typeof provider?.resolveModel !== "function" || !resolved?.known) return null;
+  const refusedId = resolved.model?.id || resolved.id;
+  return async ({ accountId, model }) => {
+    if ((await readSettings(env).catch(() => ({}))).modelFallback === false) return null;
+    const models = await provider.listModels().catch(() => []);
+    const candidates = fallbackCandidates({
+      models,
+      provider: resolved.provider,
+      refusedModel: { id: refusedId, bareId: model },
+      accountId,
+      promptTokens: estimateTokens(chat),
+      image: wantsImage(chat)
+    });
+    for (const row of candidates) {
+      const twins = (row.sharedWith || []).filter((entry) => entry && entry.id);
+      const asked = [
+        ...(row.ownerAccountId === accountId ? [row.id] : []),
+        ...twins.filter((entry) => entry.ownerAccountId === accountId).map((entry) => entry.id),
+        row.id,
+        ...twins.map((entry) => entry.id)
+      ];
+      const seen = new Set();
+      for (const wanted of asked) {
+        if (seen.has(wanted)) continue;
+        seen.add(wanted);
+        const pick = await provider.resolveModel(wanted).catch(() => null);
+        if (!pick?.known) continue;
+        if (isCooling(cooldowns, pick.accountId)) continue;
+        if (isModelCooling(modelCooldowns, pick.accountId, pick.id)) continue;
+        const meta = await modelMeta(pick.providerInstance, pick.id, pick.accountId);
+        return {
+          id: pick.id,
+          accountId: pick.accountId,
+          provider: pick.providerInstance,
+          efforts: Array.isArray(row.efforts) ? row.efforts : [],
+          // The served id, as the catalogue lists it and the 模型 page shows it.
+          clientId: row.id,
+          rate: meta.rate,
+          contextWindow: meta.contextWindow
+        };
+      }
+    }
+    return null;
+  };
 }
 
 // Claude Desktop asks how hard to think in output_config.effort; fit the

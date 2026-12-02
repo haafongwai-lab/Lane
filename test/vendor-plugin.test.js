@@ -103,6 +103,13 @@ test("the Trae copy is traceable, and any local change is recorded", () => {
   assert.match(notice, /0\.2\.61/);
 });
 
+test("the Trae browser callback binds state and does not grant wildcard CORS", () => {
+  const source = read(path.join(TRAE_VENDOR, "index.mjs"));
+  assert.match(source, /authorize\?state=\$\{state\}/);
+  assert.match(source, /q\.get\("state"\) !== state/);
+  assert.doesNotMatch(source, /Access-Control-Allow-Origin/);
+});
+
 
 test("the Qoder copy is traceable, and any local change is recorded", async () => {
   const copy = fs.readFileSync(path.join(QODER_VENDOR, "index.mjs"));

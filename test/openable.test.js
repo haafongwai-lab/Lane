@@ -1,16 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { openableUrl, openableHosts } from "../desktop/openable.js";
+import { openableUrl, openableHosts, openableFamilies } from "../desktop/openable.js";
 
 /**
  * The shell's one security decision, held by a test.
  *
  * The hosts below are measured, not guessed: the plugins' authorize() calls
  * return WorkBuddy's two sign-in pages, Trae's two authorization pages,
- * Qoder's two device pages and CodeArts' Huawei Cloud portal pages, while API
- * traffic goes to the providers' own gateways. A host added here without a
- * reason, or a loosened comparison, would widen what a compromised renderer
- * can make the shell open.
+ * Qoder's two device pages, CodeArts' Huawei Cloud portal pages, and Kiro's
+ * own sign-in page — with AWS's per-organization Start URL and per-region
+ * OIDC endpoint behind it, which are matched by suffix because neither can be
+ * listed by name. API traffic goes to the providers' own gateways. A host or
+ * family added here without a reason, or a loosened comparison, would widen
+ * what a compromised renderer can make the shell open.
  */
 
 test("the sign-in pages the plugins actually return are openable", () => {
@@ -77,10 +79,11 @@ test("junk input is refused rather than thrown on", () => {
   }
 });
 
-test("the allowlist is exactly the eleven hosts", () => {
+test("the allowlist is exactly the named hosts and the two families", () => {
   assert.deepEqual(
     [...openableHosts].sort(),
     [
+      "app.kiro.dev",
       "auth.huaweicloud.com",
       "codearts.ap-southeast-1.huaweicloud.com",
       "codearts.huaweicloud.com",
@@ -88,10 +91,13 @@ test("the allowlist is exactly the eleven hosts", () => {
       "github.com",
       "qoder.cn",
       "qoder.com",
+      "view.awsapps.com",
       "www.trae.ai",
       "www.trae.cn",
       "www.workbuddy.ai",
       "www.workbuddy.cn"
     ]
   );
+  // Suffix-matched, so each of these reaches every organization and region.
+  assert.deepEqual([...openableFamilies].sort(), ["amazonaws.com", "awsapps.com"]);
 });

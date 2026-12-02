@@ -1207,14 +1207,30 @@ h1 {
 .sheet-head > .text-button { margin-left: auto; white-space: nowrap; }
 .sheet-row {
   display: flex;
-  align-items: center;
+  /* The control sits on the row's first line, level with the label, instead of
+     floating in the middle of a tall note: a switch centred against four lines
+     of explanation reads as belonging to the paragraph rather than the row. */
+  align-items: flex-start;
   justify-content: space-between;
   gap: 32px;
   padding: 10px 0;
 }
+/* The control keeps the label's own line height so its centre lands on the
+   label's centre, not above or below it. */
+.sheet-row > .switch,
+.sheet-row > .text-button,
+.sheet-row > .dsh-select { margin-top: 1px; flex: 0 0 auto; }
 .sheet-text { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .sheet-text b { font: 600 12.5px/1.4 var(--font-sans); color: var(--ink); }
-.sheet-text span { max-width: 60ch; color: var(--faint); font-size: 11px; line-height: 1.6; }
+/* The note only. It was capped at 60ch, so it wrapped into three or four lines
+   in a column that had room to spare, on tight leading — which is what read as
+   crowded. Letting it use the row's width and opening the leading gives the
+   same words fewer, airier lines. Nothing else in the sheet moves. */
+.sheet-text span { max-width: 84ch; color: var(--faint); font-size: 11.5px; line-height: 1.75; }
+/* A row's action is a label, not a paragraph. This is the one rule that had to
+   come with the note's: widening the note would otherwise leave the button
+   squeezed and wrapped onto two lines. */
+.sheet-row > .text-button { flex: 0 0 auto; white-space: nowrap; }
 .sheet-row > .switch { flex: 0 0 auto; }
 /* Theme picker: a small segmented pill, matching the range control on the
    usage page rather than inventing another control language. */
@@ -2148,6 +2164,11 @@ h1 {
   right: 0;
   z-index: 20;
   min-width: 228px;
+  /* Sized to its longest row, so a note stays on one line instead of wrapping
+     into a second one and making every row a different height. The cap keeps
+     a runaway label from turning the menu into a banner. */
+  width: max-content;
+  max-width: 360px;
   padding: 6px;
   border: 1px solid var(--line);
   border-radius: 10px;
@@ -2155,6 +2176,52 @@ h1 {
   box-shadow: 0 10px 26px rgba(40, 42, 36, .12);
 }
 .add-menu[hidden] { display: none; }
+/* Kiro's IAM Identity Center row asks two more things before the browser
+   opens. The form belongs to that row, so it sits inside the same menu under
+   it rather than in a second popup: the question "which way" is answered by
+   picking a row, and this is that row's own follow-up. */
+.add-menu .kiro-enterprise {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  /* The menu is sized to its longest row, and the form's placeholder is longer
+     than any of them: give the form its own measure so the field is not cut
+     off at the menu's edge. */
+  min-width: 268px;
+  margin: 2px 2px 4px;
+  padding: 10px 10px 12px;
+  border-top: 1px solid var(--line);
+}
+.add-menu .kiro-enterprise[hidden] { display: none; }
+.add-menu .kiro-enterprise label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--faint);
+  font-size: 11px;
+}
+.add-menu .kiro-enterprise input {
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12px;
+}
+/* The generic row rule below makes every menu button transparent, which also
+   flattened the form's submit button into looking disabled. It keeps the
+   app's own primary fill instead. */
+.add-menu .kiro-enterprise button {
+  justify-content: center;
+  padding: 8px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--primary-bg);
+  color: var(--primary-ink);
+  font-size: 12px;
+  font-weight: 650;
+}
+.add-menu .kiro-enterprise button:hover { background: var(--primary-hover); }
 .add-menu button {
   width: 100%;
   display: flex;
@@ -2170,7 +2237,19 @@ h1 {
 .add-menu button span { min-width: 0; }
 .add-menu button:hover { background: var(--hover-bg); }
 .add-menu b { display: block; color: var(--ink); font-size: 12px; font-weight: 650; }
-.add-menu small { display: block; margin-top: 2px; color: var(--faint); font-size: 11px; }
+/* One line per note. The menu is sized to the longest row rather than letting
+   a note wrap onto a second line, which made every row a different height and
+   the list read as ragged. `nowrap` is the rule; the width below is what keeps
+   it from being cut off. */
+.add-menu small {
+  display: block;
+  margin-top: 2px;
+  color: var(--faint);
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .accounts-panel .soft-label:empty { display: none; }
 .accounts-foot:empty { display: none; }
 .accounts-foot {
@@ -2551,12 +2630,6 @@ h1 {
 /* A model served by more than one provider carries Lane's namespaced id
    beside its display name: the prefix is what makes `trae:glm-5.3` and
    `glm-5.3` tell apart in the list. */
-.model-qualified {
-  margin-left: 6px;
-  color: var(--faint);
-  font: 10px/1.4 var(--font-mono);
-  white-space: nowrap;
-}
 .skill-card.builtin {
   border-color: var(--green-bg);
   background: linear-gradient(180deg, var(--green-bg), var(--glass));

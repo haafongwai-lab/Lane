@@ -104,6 +104,11 @@ export async function readSettings(env = process.env) {
   // caller decides whether to grant one. Inventing it here made every read of
   // an old settings file open a brand-new seven-day window, forever.
   const dataPlaneLegacyUntil = toDeadline(stored.dataPlaneLegacyUntil);
+  // On unless explicitly turned off. When a model's own work allowance is
+  // used up and the vendor says so (a 429 with "switch to the other models"),
+  // the request goes on to another model of the same provider that the user
+  // added, the way magpie's routing groups do; off, the refusal is the answer.
+  const modelFallback = stored.modelFallback !== false;
   return {
     port: fromEnv || saved,
     dataPlaneLegacyUntil,
@@ -114,6 +119,7 @@ export async function readSettings(env = process.env) {
     redactAllowlist,
     redactCustom,
     egressMode,
+    modelFallback,
     pluginAutoUpdate: stored.pluginAutoUpdate === true
   };
 }
@@ -129,6 +135,7 @@ function applyRedactPatch(next, patch = {}) {
   if (Array.isArray(patch.redactAllowlist)) next.redactAllowlist = normalizeList(patch.redactAllowlist);
   if (Array.isArray(patch.redactCustom)) next.redactCustom = normalizeList(patch.redactCustom);
   if (typeof patch.egressMode === "string") next.egressMode = normalizeEgressMode(patch.egressMode);
+  if (typeof patch.modelFallback === "boolean") next.modelFallback = patch.modelFallback;
   if (typeof patch.pluginAutoUpdate === "boolean") next.pluginAutoUpdate = patch.pluginAutoUpdate;
   // A number means "grant until this epoch-ms"; a boolean true renews one full
   // window from now, so a switch in the settings page needs no clock math.

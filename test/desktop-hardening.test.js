@@ -170,6 +170,18 @@ test("the one remaining external path is throttled", () => {
   assert.equal(calls.length, 1, "one call site, inside lane:open-url");
 });
 
+test("high-risk MCP IPC asks the main process for confirmation", () => {
+  const MAIN = read("desktop/main.js");
+  assert.match(MAIN, /async function confirmHighRisk\(/);
+  assert.match(MAIN, /dialog\.showMessageBox\(/, "the confirmation is native, not renderer-controlled");
+  const mcp = MAIN.slice(MAIN.indexOf('handleIpc("lane:mcp"'), MAIN.indexOf('handleIpc("lane:mcp-remove"'));
+  assert.match(mcp, /confirmHighRisk\(/, "saving an MCP server is confirmed");
+  const testMcp = MAIN.slice(MAIN.indexOf('handleIpc("lane:mcp-test"'), MAIN.indexOf('handleIpc("lane:skills"'));
+  assert.match(testMcp, /confirmHighRisk\(/, "starting/connecting an MCP server is confirmed");
+  const pluginApply = MAIN.slice(MAIN.indexOf('handleIpc("lane:plugin-apply"'), MAIN.indexOf('handleIpc("lane:plugin-rollback"'));
+  assert.match(pluginApply, /confirmHighRisk\(/, "installing plugin code is confirmed");
+});
+
 // ---------------------------------------------------------------------------
 // 5. the camera page's wake sampler is torn down
 // ---------------------------------------------------------------------------

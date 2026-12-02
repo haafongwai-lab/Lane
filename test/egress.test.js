@@ -53,6 +53,18 @@ test("monitor mode records every host and blocks nothing", async () => {
   assert.equal(seen[1].verdict, "allowed");
 });
 
+test("recorded URLs drop query secrets", async () => {
+  const seen = [];
+  const guard = createEgressGuard({
+    mode: "monitor",
+    record: (entry) => seen.push(entry),
+    realFetch: async () => new Response("ok")
+  });
+  await guard("https://api.trae.cn/deviceToken/poll?verifier=SECRET-VERIFIER&nonce=SECRET-NONCE#fragment");
+  assert.equal(seen[0].url, "https://api.trae.cn/deviceToken/poll");
+  assert.doesNotMatch(JSON.stringify(seen), /SECRET-VERIFIER|SECRET-NONCE/);
+});
+
 test("enforce mode refuses a third party and lets an upstream through", async () => {
   const seen = [];
   const guard = createEgressGuard({

@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { cooldowns, isQuotaFailure, markCooldown } from "./failover.js";
+import {
+  cooldowns, isQuotaFailure, isModelAllowance, markCooldown, markModelCooldown,
+  modelCooldownMs, modelCooldowns
+} from "./failover.js";
+import { fitFallbackBody } from "./model-fallback.js";
 import { json, errorJSON, publicMessage } from "./errors.js";
 import { SSEDecoder } from "./translate/stream.js";
 import { parseSSEData } from "./translate/common.js";
@@ -155,40 +159,95 @@ async function chatWithRetry(provider, body, init, { record, journal } = {}) {
  * the attempt, so switching is not a hidden charge — the old "never retry on
  * another account" rule only ever covered billed failures, which stay put.
  *
- * The journal record follows the request: accountId is noted forward, the
- * attempt counter grows, and a `failover` note names from → to and the
- * upstream's own reason, so the activity list shows the switch as what it
- * was. The caller's cooldown registry (failover.js) remembers the account
- * that failed, and the failover callback consults it when picking.
+ * Once no account is left to take the same model, and the caller offers one,
+ * the request goes on to another model of the same provider
+ * (`fallbackModel`, model-fallback.js) — the vendor's own advice, "you can
+ * switch to the other models" — with the effort fitted to the model that
+ * takes it. This is the level magpie's routing groups add, and the order is
+ * magpie's: the other accounts, then the fallbacks.
  *
- * Returns the final upstream Response and the account it actually went out
- * on — the caller must pass THAT account to the usage tail, or the billing
- * read lands on the account that never served the request. `failoverText`
- * carries the drained error body for the final failure, because the body
- * was already read here and a Response's stream locks on read.
+ * The journal record follows the request: accountId and the model are noted
+ * forward, the attempt counter grows, and a `failover` or `fallbackModel`
+ * note names from → to and the upstream's own reason, so the activity list
+ * shows the switch as what it was. The caller's cooldown registries
+ * (failover.js) remember what failed — the account, or the one model when
+ * the refusal was its allowance alone — and the callbacks consult them.
+ *
+ * Returns the final upstream Response, the account and the model it actually
+ * went out on — the caller must pass THOSE to the usage tail and name in the
+ * answer, or the billing read lands on the account or model that never
+ * served the request. `switched` is set when a fallback model took over, and
+ * carries the model as the client names it. `failoverText` carries the
+ * drained error body for the final failure, because the body was already
+ * read here and a Response's stream locks on read.
  */
 const FAILOVER_MAX_ATTEMPTS = 4;
 
-export async function chatWithFailover(provider, body, init, { accountId, record, journal, failover }) {
+export async function chatWithFailover(provider, body, init, { accountId, record, journal, failover, fallbackModel }) {
   let current = accountId;
+  let currentProvider = provider;
+  let currentBody = body;
+  let switched = null;
   for (let attempt = 1; ; attempt += 1) {
-    const upstream = await chatWithRetry(provider, body, { ...init, accountId: current }, { record, journal });
-    if (upstream?.ok) return { upstream, accountId: current };
+    const upstream = await chatWithRetry(currentProvider, currentBody, { ...init, accountId: current }, { record, journal });
+    if (upstream?.ok) return { upstream, accountId: current, model: currentBody.model, switched };
     const text = await upstream.text().catch(() => "");
-    const canFailover = typeof failover === "function"
-      && attempt < FAILOVER_MAX_ATTEMPTS
-      && isQuotaFailure(upstream?.status, text);
-    if (!canFailover) return { upstream, accountId: current, failoverText: text };
-    markCooldown(cooldowns, current);
-    const next = await failover(current);
-    if (!next) return { upstream, accountId: current, failoverText: text };
+    const canMove = attempt < FAILOVER_MAX_ATTEMPTS
+      && isQuotaFailure(upstream?.status, text)
+      && (typeof failover === "function" || typeof fallbackModel === "function");
+    if (!canMove) return { upstream, accountId: current, model: currentBody.model, switched, failoverText: text };
+    // A model's own allowance keeps the account serving: cool the model, for
+    // as long as the vendor says it is out. Anything else is the account's,
+    // and cools the account as before.
+    if (isModelAllowance(text)) markModelCooldown(modelCooldowns, current, currentBody.model, Date.now(), modelCooldownMs(text));
+    else markCooldown(cooldowns, current);
+    // First the accounts: the next same-provider account serving this model,
+    // skipping accounts still cooling down from a failure this session saw.
+    const next = typeof failover === "function" ? await failover(current, currentBody.model) : null;
+    if (next) {
+      journal?.note(record?.id, {
+        accountId: next,
+        attempt: attempt + 1,
+        failover: { from: current, to: next, reason: text.slice(0, 200) }
+      });
+      current = next;
+      continue;
+    }
+    // Then the models: another model of the same provider, served on this
+    // account where it can be, so the charge stays where the user put it.
+    const alt = typeof fallbackModel === "function"
+      ? await fallbackModel({ accountId: current, model: currentBody.model, reason: text, body: currentBody })
+      : null;
+    if (!alt?.id) return { upstream, accountId: current, model: currentBody.model, switched, failoverText: text };
+    const reason = text.slice(0, 200);
+    // The head names the model the client asked for; the journal names the one
+    // this refusal turned the request away from, which is the one the reason
+    // is about — the same one unless a fallback was itself refused in turn.
+    switched = { from: body.model, to: alt.clientId || alt.id, reason };
+    const refusedModel = currentBody.model;
+    currentBody = fitFallbackBody({ ...currentBody, model: alt.id }, alt.efforts);
+    current = alt.accountId || current;
+    currentProvider = alt.provider || currentProvider;
     journal?.note(record?.id, {
-      accountId: next,
+      model: alt.id,
+      accountId: current,
+      ...(alt.rate !== undefined ? { rate: alt.rate } : {}),
+      ...(alt.contextWindow !== undefined ? { contextWindow: alt.contextWindow } : {}),
       attempt: attempt + 1,
-      failover: { from: current, to: next, reason: text.slice(0, 200) }
+      fallbackModel: { from: refusedModel, to: alt.id, reason }
     });
-    current = next;
   }
+}
+
+/**
+ * Tells the client which model was asked for and which answered, when they
+ * differ. Set before any head is written, so both the streamed and the plain
+ * answer carry them.
+ */
+function noteSwitchedModel(res, requested, switched) {
+  if (!switched || typeof res.setHeader !== "function") return;
+  res.setHeader("X-Lane-Model-Requested", String(requested || switched.from));
+  res.setHeader("X-Lane-Model-Served", String(switched.to));
 }
 
 
@@ -228,12 +287,14 @@ export async function proxyChat(res, provider, body, options = {}) {
     // router resolved, not on whichever account happens to be the route.
     const init = { signal: abort.signal };
     if (options.accountId) init.accountId = options.accountId;
-    const { upstream, accountId, failoverText } = await chatWithFailover(provider, body, init, {
+    const { upstream, accountId, model, switched, failoverText } = await chatWithFailover(provider, body, init, {
       accountId: options.accountId,
       record,
       journal: options.control?.journal,
-      failover: options.failover
+      failover: options.failover,
+      fallbackModel: options.fallbackModel
     });
+    noteSwitchedModel(res, options.requested, switched);
     // The upstream status is the request's outcome: a chat WorkBuddy refuses
     // arrives here as a Response with ok === false, and recording it as
     // "complete" hid the refusal from the journal and the activity list.
@@ -257,7 +318,8 @@ export async function proxyChat(res, provider, body, options = {}) {
     await relayChat(res, upstream, body, {
       control: options.control,
       record,
-      model: options.model,
+      // A fallback model's own id when one answered; otherwise what was asked.
+      model: switched ? model : options.model,
       // The account this chat billed — the resolved one, or the account the
       // failover loop moved it to. Without it the relay tail invalidates
       // usage for EVERY account, and the next status poll puts a billing
@@ -501,13 +563,18 @@ export async function proxyProtocol(res, provider, chat, options) {
     // the call, or every request would go out on the route account.
     const init = { signal: abort.signal };
     if (options.accountId) init.accountId = options.accountId;
-    const { upstream, accountId, failoverText } = await chatWithFailover(provider, { ...chat, stream: true }, init, {
+    const { upstream, accountId, model, switched, failoverText } = await chatWithFailover(provider, { ...chat, stream: true }, init, {
       accountId: options.accountId,
       record: options.record,
       journal: options.control?.journal,
-      failover: options.failover
+      failover: options.failover,
+      fallbackModel: options.fallbackModel
     });
     options = { ...options, accountId };
+    noteSwitchedModel(res, options.requested, switched);
+    // The converters name the model in the client's own answer; a fallback
+    // that took over is the one that answered, and the answer says so.
+    if (switched && options.served) options.served.model = model;
     if (!upstream.ok) {
       const text = failoverText || (await upstream.text().catch(() => "")) || "upstream request failed";
       options.control?.journal.finish(options.record?.id, {

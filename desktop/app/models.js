@@ -85,9 +85,9 @@ export function renderModels(models, freeAllowance = null, gate = null) {
     const ownerTip = model.sharedWith?.length
       ? `同一模型还来自：${model.sharedWith.map((item) => ownerName(item.ownerLabel)).join("、")}`
       : "";
-    // The plain name is what the upstream calls the model; the namespaced id
-    // is Lane's, and only worth showing when it differs.
-    const qualified = model.bareId && model.id !== model.bareId ? model.id : "";
+    // The plain name is what the upstream calls the model, and it carries the
+    // provider that serves it (`Hy3·workbuddy`) — the catalogue writes that
+    // suffix, so the row itself never has to spell the namespace out again.
     // WorkBuddy's own modelTiers badge tells a Pro-only model from a
     // subscription-priority one. Keep it beside the name, not in the status
     // column: the badge is an access label, not a usable/occupied verdict.
@@ -96,7 +96,7 @@ export function renderModels(models, freeAllowance = null, gate = null) {
       : "";
     return `
     <div class="model-row">
-      <div class="model-name"><span class="model-label">${esc(model.name || model.id)}</span>${qualified ? `<code class="model-qualified" data-tip="Trae 等上游与 WorkBuddy 有同名模型，用前缀区分">${esc(qualified)}</code>` : ""}${tier}</div>
+      <div class="model-name"><span class="model-label">${esc(model.name || model.id)}</span>${tier}</div>
       <span>${model.context ? `${compact(model.context)} tokens` : "—"}</span>
       <span class="credit-rate">${creditRate(model)}</span>
       <code${ownerTip ? ` data-tip="${esc(ownerTip)}"` : ""}>${esc(owner)}</code>
@@ -163,7 +163,8 @@ const MODEL_FILTERS = [
       workbuddy: "模型：WorkBuddy",
       trae: "模型：Trae",
       qoder: "模型：Qoder",
-      codearts: "模型：CodeArts"
+      codearts: "模型：CodeArts",
+      kiro: "模型：Kiro"
     }
   },
   {

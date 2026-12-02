@@ -5,7 +5,7 @@ index.mjs, opencode.mjs and README.md in this directory are a copy of
 published `index.mjs` SHA-256 was
 `C79B0792CBB9235F96AE4A40BB42F112C6112C3448D5373B86314A492887017C`; the copy
 Lane ships — the same file plus the local patch recorded below — has SHA-256
-`D78A5CEBE5186B561570103F6F9AF1C92D2252B1B45835C30FC677A0FC08A0F8`.
+`86ADD4C0E1DF832157C8251DE3945DDDA1B08786005C5D8ECCC286D6F65B295A`.
 
 - Upstream source: <https://github.com/magpie-community/plugins/tree/main/packages/trae>
 - Version: `0.2.61`
@@ -25,6 +25,11 @@ dependency. The directory's own `package.json` only identifies the copy.
   Re-applied on 0.2.60 and again on 0.2.61; the three anchors (`seesOf`'s
   block, `modelOf`'s tail after `...traeRateOf(m)`, and the `_internal`
   export) are unchanged from 0.2.57.
+- The browser callback binds a random `state` into `auth_callback_url` and
+  refuses a callback that does not carry the same value. The callback no longer
+  answers `Access-Control-Allow-Origin: *`; a top-level browser navigation does
+  not need CORS, and a page that could read the callback response could also
+  drive a sign-in with tokens it chose.
 
 The patch still earns its place on 0.2.61 even though upstream now filters
 some models by plan: that filter is **Trae CN only** (`site.plans` exists for

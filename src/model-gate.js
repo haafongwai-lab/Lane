@@ -26,7 +26,7 @@ const FILE = "models.json";
 // router's id builder and the migration of old entries must agree on it: two
 // copies drift, and a provider missing from one of them either stacks its
 // prefix or serves a model nobody added.
-export const PROVIDER_PREFIXES = ["workbuddy", "trae", "qoder", "codearts"];
+export const PROVIDER_PREFIXES = ["workbuddy", "trae", "qoder", "codearts", "kiro"];
 // Last successfully parsed selection per data directory. A transient read or
 // parse failure (an antivirus rename, a half-written hand edit) must not
 // silently disable every model until the next successful write.

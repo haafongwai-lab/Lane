@@ -26,6 +26,12 @@ export async function writeState(state, env = process.env) {
     await fs.rm(temp, { force: true }).catch(() => {});
     throw error;
   }
+  // wiring.json carries the agent keys Lane wrote into the clients' own
+  // configuration, plus the previous values a disconnect restores. POSIX mode
+  // bits are not an ACL on Windows, so tighten the target after the rename as
+  // well. Best-effort, like writeTextAtomic: a platform without icacls must
+  // not turn a successful wiring write into a failure.
+  await restrictToOwner(target).catch(() => {});
 }
 
 /**

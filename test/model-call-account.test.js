@@ -261,9 +261,11 @@ test("every protocol path converts the model AFTER resolving its account", async
 test("the Anthropic and Responses routes resolve the account too", async () => {
   const server = await fs.readFile(new URL("../src/server.js", import.meta.url), "utf8");
   // Three request paths reach a provider: OpenAI chat, Anthropic messages and
-  // OpenAI responses. Each must resolve which account owns the model.
+  // OpenAI responses. Each must resolve which account owns the model. The
+  // fourth is the model fallback (model-fallback.js) resolving, on a quota
+  // refusal, which account serves the model it moves the request to.
   const calls = server.match(/await provider\.resolveModel\(/g) || [];
-  assert.equal(calls.length, 3, "the OpenAI, Anthropic and Responses paths each resolve the model");
+  assert.equal(calls.length, 4, "the OpenAI, Anthropic and Responses paths each resolve the model, and so does a fallback");
   assert.doesNotMatch(
     server,
     /await proxyProtocol\(res, provider, chat,/,

@@ -25,8 +25,8 @@ test("the account page and status chrome speak of an upstream, not one vendor", 
   assert.doesNotMatch(html, /登录 WorkBuddy/);
 });
 
-test("every upstream choice carries an icon, Qoder and CodeArts included", () => {
-  const menu = html.slice(html.indexOf('id="add-menu"'), html.indexOf("</div>", html.indexOf('id="add-menu"')));
+test("every upstream choice carries an icon, Qoder, CodeArts and Kiro included", () => {
+  const menu = html.slice(html.indexOf('id="add-menu"'), html.indexOf('id="kiro-enterprise"'));
   assert.equal((menu.match(/data-site=/g) || []).length, 8, "WorkBuddy CN/AI, Trae CN/Global, Qoder CN/International and CodeArts mainland/International");
   assert.match(menu, /data-site="trae-cn"[^>]*>[\s\S]*?trae-official-256\.png/);
   assert.match(menu, /data-site="trae-global"[^>]*>[\s\S]*?trae-official-256\.png/);
@@ -39,6 +39,32 @@ test("every upstream choice carries an icon, Qoder and CodeArts included", () =>
   assert.match(html, /id="provider-logo"/);
   assert.match(app, /#provider-logo"\)\.src/);
   assert.match(app, /trae-official-256\.png/);
+});
+
+test("Kiro's three sign-in ways are rows of the same 添加账号 menu", () => {
+  const styles = fs.readFileSync(path.join(HERE, "..", "desktop", "styles.css"), "utf8");
+  // Kiro asks which way to sign in before it opens a page. The answer belongs
+  // in the menu the user already has open, so its three ways are rows of it —
+  // one per way, each with the upstream's mark — and the IAM Identity Center
+  // row opens its two questions under itself rather than in a second popup.
+  const menu = html.slice(html.indexOf('id="add-menu"'), html.indexOf("</div>", html.indexOf('id="kiro-enterprise"')));
+  for (const method of ["portal", "builderid", "enterprise"]) {
+    assert.match(menu, new RegExp(`data-kiro-method="${method}"`), method);
+  }
+  assert.equal((menu.match(/data-kiro-method=/g) || []).length, 3, "exactly the plugin's three browser ways");
+  assert.equal((menu.match(/kiro-official\.svg/g) || []).length, 3, "each row carries the upstream's own mark");
+  assert.doesNotMatch(html, /id="kiro-menu"/, "no second popup");
+  // The IAM form is that row's follow-up: inside the menu, hidden until asked.
+  const enterprise = html.slice(html.indexOf('id="kiro-enterprise"'), html.indexOf("</div>", html.indexOf('id="kiro-enterprise"')));
+  assert.match(enterprise, /id="kiro-start-url"/);
+  assert.match(enterprise, /id="kiro-region"/);
+  assert.match(enterprise, /id="kiro-enterprise-go"/);
+  assert.match(html, /id="kiro-enterprise" hidden/);
+  // Every note stays on one line: the menu is sized to its longest row.
+  assert.match(styles, /\.add-menu small \{[^}]*white-space: nowrap/);
+  assert.match(styles, /\.add-menu \{[^}]*width: max-content/);
+  assert.match(app, /closeAddMenu\(\)/);
+  assert.doesNotMatch(app, /showKiroMenu/);
 });
 
 test("the quick sign-in button opens the upstream picker", () => {
@@ -113,4 +139,18 @@ test("the run-now check-in action is quiet chrome, not a second primary button",
   assert.match(block, /\.checkin-now:hover:not\(\[disabled\]\)[\s\S]*?background: var\(--green-bg\)/);
   // The override must come after .mini, or the base button wins on order.
   assert.ok(css.indexOf(".checkin-now {") > css.indexOf(".mini {"), "the override follows .mini");
+});
+
+test("the settings page carries the model-fallback switch, wired to the setting", () => {
+  // magpie's allow_fallbacks: a request goes on to another model of the same
+  // provider when the one it asked for has used up its work allowance, unless
+  // the user turns that off. The switch must say what it does, be read from
+  // the gateway's settings, and write the one key the data plane reads.
+  const row = html.slice(html.indexOf('id="model-fallback"') - 600, html.indexOf('id="model-fallback"') + 80);
+  assert.match(row, /额度耗尽时切换模型/);
+  assert.match(row, /同供应商/);
+  assert.match(row, /默认开启/);
+  assert.match(app, /fallbackBox\.checked = settings\.modelFallback !== false/, "read once with the other switches");
+  assert.match(app, /window\.lane\.redactSettings\(\{ modelFallback: wanted \}\)/, "written through the settings write");
+  assert.match(app, /state\.modelFallbackPending/, "and not re-read while the user is flipping it");
 });

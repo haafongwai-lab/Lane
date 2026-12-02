@@ -475,6 +475,16 @@ async function claimFor(provider, account, { env, fetchImpl, now = new Date() })
       const gained = before != null && after != null ? Math.round((after - before) * 100) / 100 : 0;
       return { ...mapped, reward: gained > 0 ? String(gained) : "" };
     }
+    // No hook, and not a WorkBuddy account: this upstream has no daily claim
+    // at all (Kiro). The two paths below are WorkBuddy's own billing meter, so
+    // asking them on another provider's tokens is a 404 every time — which
+    // used to be recorded as "签到失败" for an account that has nothing to
+    // check in. That is a state, not a failure: say so, and stop retrying.
+    // Only a provider that says it has no claim (`checkinFallback: false`) is
+    // turned away; a provider that says nothing keeps the old behaviour.
+    if (provider.checkinFallback === false) {
+      return { ok: false, skip: true, message: "该供应商没有签到活动" };
+    }
     const baseURL = await provider.baseURL(account.id);
     const options = { auth: session.auth, baseURL, fetchImpl };
     let status = null;

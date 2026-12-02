@@ -48,9 +48,9 @@ function fakeProvider(name, accounts, models) {
   };
 }
 
-test("the router knows four providers and maps both CodeArts sites to one", () => {
+test("the router knows five providers and maps both CodeArts sites to one", () => {
   assert.deepEqual(Object.keys(SITE_PROVIDER).sort(), [
-    "codearts", "codearts-intl", "qoder", "qoder-cn", "trae-cn", "trae-global", "workbuddy", "workbuddy-ai"
+    "codearts", "codearts-intl", "kiro", "qoder", "qoder-cn", "trae-cn", "trae-global", "workbuddy", "workbuddy-ai"
   ]);
   assert.equal(providerOfSiteName("codearts"), "codearts");
   assert.equal(providerOfSiteName("codearts-intl"), "codearts");
@@ -77,8 +77,8 @@ test("CodeArts models are namespaced once, and a bare id resolves", async (t) =>
   const catalogue = await r.catalogue();
   assert.deepEqual(catalogue.map((m) => m.id), ["codearts:deepseek-v4.1-flash", "codearts:glm-5.3"]);
   assert.equal(catalogue.some((m) => /codearts:codearts:/.test(m.id)), false, "the prefix is not stacked");
-  // The router serves four providers, in the order the UI lists them.
-  assert.deepEqual(Object.keys(r.providers), ["workbuddy", "trae", "qoder", "codearts"]);
+  // The router serves five providers, in the order the UI lists them.
+  assert.deepEqual(Object.keys(r.providers), ["workbuddy", "trae", "qoder", "codearts", "kiro"]);
 
   // Resolution applies the allowlist; name the model the reads below resolve.
   await setModelEnabled("codearts:deepseek-v4.1-flash", true, env, "codearts");

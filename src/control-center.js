@@ -669,9 +669,20 @@ export function createControlCenter({
      * one joins the list. It becomes the route only when nothing else is.
      */
     async signIn(options = {}) {
-      const site = ["workbuddy-ai", "trae-cn", "trae-global", "qoder", "qoder-cn", "codearts", "codearts-intl"].includes(options.site)
+      const site = ["workbuddy-ai", "trae-cn", "trae-global", "qoder", "qoder-cn", "codearts", "codearts-intl", "kiro"].includes(options.site)
         ? options.site
         : "workbuddy";
+      // Kiro asks which way to sign in before it opens a page, and an IAM
+      // Identity Center sign-in asks for the organization's Start URL and
+      // region too. The answers travel with the request; a caller that sends
+      // none gets Kiro's own portal, which needs none.
+      const inputs = site === "kiro"
+        ? {
+          loginMethod: options.loginMethod || options.method || "",
+          startUrl: options.startUrl || "",
+          region: options.region || ""
+        }
+        : {};
       // One sign-in per site, and the slot is taken before the first await:
       // the old check-then-set let two clicks start two browser flows, and the
       // first flow's finally then cleared the slot while the second was still
@@ -704,7 +715,7 @@ export function createControlCenter({
       let result;
       try {
         instance = await getProvider();
-        result = await instance.authorize(site);
+        result = await instance.authorize(site, inputs);
       } catch (error) {
         settle(null);
         clearTimeout(pendingTimeout);

@@ -78,6 +78,24 @@ function hostOf(input) {
 }
 
 /**
+ * The URL shape safe to retain in the in-memory audit trail.
+ *
+ * Query strings are where the plugins carry device codes, OAuth codes, PKCE
+ * verifiers and one-off tokens. The host and path are useful for an egress
+ * review; the query is not, and a record that keeps it turns the settings
+ * page's bounded ring into a secret store. Drop both query and fragment at
+ * the recording boundary rather than relying on every caller to sanitize.
+ */
+function recordableUrl(value) {
+  try {
+    const url = new URL(String(value));
+    return `${url.protocol}//${url.host}${url.pathname}`.slice(0, 300);
+  } catch {
+    return String(value || "").split(/[?#]/, 1)[0].slice(0, 300);
+  }
+}
+
+/**
  * Why an enforce-mode request may not leave, or null when it may.
  *
  * The host check is the allowlist; the scheme check closes the hole where an
@@ -166,7 +184,7 @@ export function createEgressGuard({
           verdict,
           mode: active,
           blocked,
-          url: url.slice(0, 300),
+          url: recordableUrl(url),
           ...(hop ? { redirect: hop } : {}),
           ...audit
         });

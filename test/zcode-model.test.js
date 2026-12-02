@@ -105,7 +105,9 @@ test("the legacy catalogue carries the same facts in OpenCode's shape", () => {
     { id: "plain" }
   ]);
   assert.deepEqual(catalog.hy3, {
-    name: "Hy3",
+    // The name carries the provider, so two upstreams publishing one model
+    // stay apart in ZCode's picker.
+    name: "Hy3·workbuddy",
     limit: { context: 192000, output: 64000 },
     modalities: { input: ["text", "image"], output: ["text"] },
     reasoning: { enabled: true, levels: ["disabled", "low", "high"], defaultLevel: "high" }
@@ -113,7 +115,7 @@ test("the legacy catalogue carries the same facts in OpenCode's shape", () => {
   // Without a context Lane still writes one: ZCode reads a missing window as
   // zero rather than as unknown, and would truncate everything.
   assert.deepEqual(catalog.plain, {
-    name: "plain",
+    name: "plain·workbuddy",
     limit: { context: ZCODE_DEFAULT_CONTEXT },
     modalities: { input: ["text"], output: ["text"] }
   });

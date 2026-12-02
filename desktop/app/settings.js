@@ -177,6 +177,28 @@ $("#hide-dsh").addEventListener("change", async (event) => {
   }
 });
 
+// The routing switch: whether a request goes on to another model of the same
+// provider when the one it asked for has used up its work allowance. A
+// settings write like the outbound guard's, and in effect on the next
+// request; the gateway reads the setting when a refusal has left no account.
+$("#model-fallback").addEventListener("change", async (event) => {
+  const box = event.target;
+  const wanted = box.checked;
+  state.modelFallbackPending = true;
+  box.disabled = true;
+  try {
+    await window.lane.redactSettings({ modelFallback: wanted });
+    box.checked = wanted;
+    toast(wanted ? "额度耗尽时将改用同供应商的其他模型" : "额度耗尽时直接返回上游的 429");
+  } catch (error) {
+    box.checked = !wanted;
+    toast(error.message || "设置失败", true);
+  } finally {
+    box.disabled = false;
+    state.modelFallbackPending = false;
+  }
+});
+
 // Request redaction used to write both switches and the rule details here.
 // Those controls now live on the 脱敏 page; this one function remains for the
 // outbound guard, which shares the same settings call but stays in 设置.
