@@ -10,6 +10,7 @@ api.modelarts-maas.com
 api.trae.cn
 api3.qoder.sh
 api5-normal.mchost.guru
+app.kiro.dev
 auth.huaweicloud.com
 codearts.ap-southeast-1.huaweicloud.com
 codearts.huaweicloud.com
@@ -19,6 +20,9 @@ console.enterprise.trae.cn
 copilot.tencent.com
 coresg-normal.trae.ai
 coreva-normal.trae.ai
+d-xxxxxxxxxx.awsapps.com
+docs.qoder.cn
+docs.qoder.com
 gateway.qoder.com.cn
 gateway.qwenwork.cn
 growsg-normal.trae.ai
@@ -27,13 +31,16 @@ officeace.cn-southwest-2.huaweicloud-agentarts.com
 openapi.qoder.com.cn
 openapi.qoder.sh
 opengw.developer.huaweicloud.com
+prod.us-east-1.auth.desktop.kiro.dev
 qoder.cn
 qoder.com
 qoder.com.cn
+runtime.us-east-1.kiro.dev
 snap-access.ap-southeast-1.myhuaweicloud.com
 snap-access.cn-north-4.myhuaweicloud.com
 sts.cn-north-4.myhuaweicloud.com
 trae-api-cn.mchost.guru
+view.awsapps.com
 www.trae.ai
 www.trae.cn
 www.workbuddy.ai

@@ -1,11 +1,11 @@
 # Vendored Qoder auth plugin
 
 index.mjs, opencode.mjs and README.md in this directory are a copy of
-`@magpie-community/opencode-qoder-auth@0.2.84`, as published on npm.
-SHA-256: `83AF82AB1EA6CC3551F44E94C6D35845720903B7D82B7BF6729183173968DFD9`.
+`@magpie-community/opencode-qoder-auth@0.2.89`, as published on npm.
+SHA-256: `D70BD7F710FF2A203D8C422C14B064650967BF37FD865A6E596EBD9AADBC5A34`.
 
 - Upstream source: <https://github.com/magpie-community/plugins/tree/main/packages/qoder>
-- Version: `0.2.84`
+- Version: `0.2.89`
 - License: MIT. The package ships `LICENSE-CLIProxyAPI`, copied here as
   `LICENSE` (Copyright (c) 2025-2005.9 Luis Pater; 2025.9-present
   Router-For.ME).
@@ -18,58 +18,51 @@ dependency. The directory's own `package.json` only identifies the copy.
 
 None.
 
-## What 0.2.82 — 0.2.84 add
+## What 0.2.85 — 0.2.89 add
 
-Three releases, all about how a refusal is reported. None touches sign-in,
-refresh, token exchange or seat handling.
+Five releases: a wallet batch that ends first, structured output, a renewal
+that fails to save, the free plan's daily credits, and the plan's name.
 
-- **0.2.82 — a content refusal is told apart from an ordinary error**
-  (`SENSITIVE`): Qoder's content safety check refuses a conversation with code
-  406, or an HTTP 406 whose body names no other code of Qoder's ("Session
-  blocked, Please clear context try again"). Qwen Code, Qoder's own CLI on the
-  same backend, reads exactly that as content filtered
-  (QwenLM/qwen-code#16915). It now goes to magpie as its content_filter
-  convention — a 400 whose error `type` is `content_filter`, Qoder's 406 kept
-  as `code` — so magpie's routing decides whether another candidate is asked,
-  and rests no account. As a plain 400 or 406 the whole group ended there.
-- **0.2.83 — 0.2.84** keep the refusal's wire fields through the two places
-  that rebuild an error: the queued answer (the queue already sent HTTP 200,
-  so the refusal arrives in the body) and the already-started-stream path.
-  `errorResponse` gained `type`/`code` arguments for the same reason.
+- **0.2.85 — when the next batch of credits ends** (`nextLapse`, `runsOutAt`,
+  `runsOut`, plugins#1784): a personal account's quota has `total` and `used`
+  null, only `remaining`, so the card is a balance. It now also says which
+  batch ends first and how much of what is left goes then, from each live
+  wallet's `valid_to` in `active_wallets` (`/api/v1/adapter/user/wallets`).
+  A wallet with nothing left or past its date is skipped; one whose date is
+  missing or unreadable leaves the next batch unknown. An account with a total
+  keeps its used / total window.
+- **0.2.86 — structured output reaches the model** (`FORMAT_TOOL`,
+  `formatted`, `formatLine`, `formatAnswer`, plugins#1854): Qoder's request
+  has no field for `response_format`, so its own CLI asks for a schema with a
+  `StructuredOutput` tool the model must call once. A `json_schema` of an
+  object, on a request with no tools of its own, now goes as that one tool,
+  required, and its call's arguments come back as the answer's text, finished
+  `stop`. With tools of the caller's own, a schema that isn't an object's, or
+  `json_object`, the format is said at the end of the system prompt instead.
+- **0.2.87 — a renewal that fails to save is retried and kept**
+  (`SETTLE_MS`, `storedNewer`, `save`, `withUnsaved`, `theirs`, plugins#1909):
+  Qoder spends the refresh token a renewal replaces, so one that never reaches
+  the store signs the account out at the next start. `save` tries three times,
+  logs a failure, and keeps the renewal by the token it spent; `fresh` and
+  `relogin` save it again at the next use, and a refused token is waited on
+  (250/500/750 ms) for another process of magpie's to save what it got. A
+  refused device-token refresh is marked `refused` so that wait is used.
+- **0.2.88 — the free plan gets no daily credits** (`FREE_PLAN`, `freePlan`,
+  `freeNoCredits`, `onFreePlan`, `unclaimed`, `site.freeCredits`,
+  plugins#1926): from 2026-11-19 10:00 (Beijing) neither site gives the daily
+  credits to a `personal_standard` account. A check-in that finds nothing to
+  claim reads the account's usage and, if it is that plan, answers
+  `ineligible` for the day with a message naming the site's own page, instead
+  of saying to install Qoder or that Qoder decides per device. The plan never
+  stops a claim: a `CLAIMABLE` list is claimed whatever the plan.
+- **0.2.89 — the free plan's name** (`parseUsage`): `personal_standard` is
+  reported as `Free`, so the account card names the plan the way Qoder's own
+  page does.
 
-The plugin still asks Qoder once per request and the sign-in is untouched: the
-change is what it says about a refusal, not what it sends. The host set is
-unchanged (10) and the path set unchanged (15); no baseline entry moves.
-
-## What 0.2.75 — 0.2.81 add
-
-Seven releases: a new site, a protocol-version move and two prompt fixes.
-
-- **Qoder Teams** (arrives in this range; the README names no release for it):
-  a third Qoder site, `qoder-team`, and with it `QoderTeamAuthPlugin`. Teams
-  seats sign in on `qoder.com.cn` — the domain an organization is managed on
-  and where its invitation and SSO links point; it serves the same app as
-  `qoder.cn` (same hosts, same device-flow client id), so the only difference
-  is the sign-in page. The organization a user info names
-  (`organization_id` / `organization_name`, or a nested `organization`) is kept
-  on the credential as `orgId` / `orgName` and is part of the account's label,
-  so the same person's personal `qoder-cn` account stays a row of its own.
-- **0.2.75 — the client build the requests imitate** moves to `1.1.96-hotfix.8`
-  (Qoder's app 0.5.20), from `1.1.69`; `COSY_VERSION` follows, and it is what
-  the request envelope and the `Cosy-Version` header carry.
-- **0.2.79 — another agent's name before a comma** (ZCode's `You are ZCode, an
-  interactive agent`, Codex's `You are Codex, based on GPT-5.`) goes as two
-  sentences, because Qoder CN parks a request with the name and comma as
-  written in the same queue (#1667).
-- **0.2.81 — Kimi Code's identity line** (`You are Kimi Code, an interactive
-  general AI agent running on a user's computer.`) is rewritten to
-  `You are a coding agent, …`, which Qoder CN otherwise parks in the
-  10605 / p2 / `RESOURCE_LIMIT` queue. The rest of the prompt goes as written.
-
-No path is added or removed. One host is added to the source —
-`qoder.com.cn`, the Teams sign-in page — and it is inside the `qoder.com.cn`
-family `src/egress-hosts.js` already allows; it is now also recorded in
-`docs/egress-baseline.txt` and listed in `src/egress-hosts.js`.
+The path set is unchanged (15). The host set is now 12: the two new literals
+are `docs.qoder.com` and `docs.qoder.cn`, the `freeCredits.page` documentation
+links in the check-in message. They are never fetched; they are recorded in
+`docs/egress-baseline.txt` because the audit reads every URL literal.
 
 ## Scope used by Lane
 

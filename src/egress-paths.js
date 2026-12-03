@@ -96,7 +96,10 @@ export const KNOWN_PATHS = new Map([
   ["/signin/callback", "loopback callback for Kiro's own sign-in page"],
   // ---- OpenAI-shaped loader surface ----
   ["/v1/chat/completions", "chat completion through the plugin loader"],
-  ["/v1/models", "model list through the plugin loader"]
+  ["/v1/models", "model list through the plugin loader"],
+  // The Responses API: Codex and dsh call it on Lane's own server, and Kiro's
+  // plugin posts its CreateResponse arm to it (runtime.<region>.kiro.dev).
+  ["/v1/responses", "Responses API chat (Codex/dsh inbound, Kiro CreateResponse arm)"]
 ]);
 
 // Prefix rules, for the endpoints whose tail is an id or a signed segment.
@@ -131,7 +134,10 @@ export const CHAT_PATHS = new Set([
   "/api/v2/chat/completions",
   // Kiro's Anthropic Messages endpoint: the plugin's loader answers nothing
   // else, so every Kiro chat goes here with the full prompt in the body.
-  "/messages"
+  "/messages",
+  // Kiro's CreateResponse arm posts the same conversation here (SSE), and
+  // Codex/dsh speak the Responses API to Lane; either way the body is a chat.
+  "/v1/responses"
 ]);
 
 // A non-chat request body above this many bytes is reported. The real ones are

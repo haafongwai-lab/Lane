@@ -26,7 +26,8 @@ const PLUGINS = [
   path.join(ROOT, "vendor/workbuddy-auth/index.mjs"),
   path.join(ROOT, "vendor/trae-auth/index.mjs"),
   path.join(ROOT, "vendor/qoder-auth/index.mjs"),
-  path.join(ROOT, "vendor/codearts-auth/index.mjs")
+  path.join(ROOT, "vendor/codearts-auth/index.mjs"),
+  path.join(ROOT, "vendor/kiro-auth/index.mjs")
 ];
 
 export function pluginPaths(files = PLUGINS) {

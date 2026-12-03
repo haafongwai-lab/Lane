@@ -1,13 +1,13 @@
 # Vendored Kiro auth plugin
 
 index.mjs, opencode.mjs, opencode2.mjs, package.json and README.md in this
-directory are a copy of `@magpie-community/opencode-kiro-auth@0.1.49`.
+directory are a copy of `@magpie-community/opencode-kiro-auth@0.1.51`.
 
 - Upstream source: <https://github.com/magpie-community/plugins/tree/main/packages/kiro>
-- Version: `0.1.49`
-- npm tarball: `opencode-kiro-auth-0.1.49.tgz`, shasum
-  `14a38ad17a5b9b5c19252222a5251a56884ab784`, integrity
-  `sha512-xOVcX2W9eft5CRb6DTKRo2W0BhruAu1M4XCoSFFhDHaPdc/ZkNb9Q9MfiFOoZjY091+onL1VUH+9kTHRNOfjzw==`
+- Version: `0.1.51`
+- npm tarball: `opencode-kiro-auth-0.1.51.tgz`, shasum
+  `f27c35b8d589715b57c794ba6b847b1406567f7d`, integrity
+  `sha512-wWeqkz798Jj0sGTanCLPxmrDeytu3Rf1G9U3Is1FZ0Ief85oAJj0SUFnbsHx7/1jvNy2PBjTAm9TUImVRbmCSQ==`
 - License: MIT, as `package.json` declares. The published tarball carries no
   LICENSE file of its own — this is the upstream package's own statement, and
   Lane keeps it with the copy rather than inventing a text.
@@ -29,6 +29,33 @@ only: its loader declares `baseURL` and a `fetch` that refuses any path but
 `/messages`. Lane therefore converts on the way in and on the way out — see
 `src/translate/kiro.js` — rather than teaching the relay a second wire format.
 
+## Local modifications
+
+None. This copy is the published 0.1.51 tarball's five files unchanged. The
+tarball is archived at `../originals/opencode-kiro-auth-0.1.51.tgz`, and
+`test/vendor-plugin.test.js` compares every file byte for byte.
+
+## What 0.1.50 — 0.1.51 add
+
+Two releases, neither touching the sign-in, the Messages shape, the refusal
+semantics or the account naming Lane depends on.
+
+- **0.1.50 — one counted region's windows aren't shown twice**
+  (`regionsUsage`, `ownOf`, #1845): with one region counted (the other not
+  enabled, or a pin) the sum is that region's month, and its own plan/overage
+  windows were pushed beside it, so the card showed 积分 and Credits
+  (us-east-1) with the same numbers. They are now shown only when more than
+  one region is counted.
+- **0.1.51 — a renewal that fails to save is retried and kept**
+  (`SETTLE_MS`, `storedNewer`, `keep`, `unsaved`, `creds.reading`,
+  plugins#1909): Kiro may have spent the refresh token a renewal replaces, so
+  one that never reaches the store signs the account out at the next start.
+  `keep` tries three times and logs a failure; `creds` saves it again at the
+  next use, and a refresh token Kiro turned away is waited on (250/500/750 ms)
+  for another process of magpie's to save what it got before the account is
+  taken as gone. The request and usage hooks pass their `getAuth` through
+  `creds.reading` for that wait.
+
 ## Upstream behaviour worth knowing
 
 Taken from this version's README, and true of this copy:
@@ -43,3 +70,5 @@ Taken from this version's README, and true of this copy:
   those the same way it reads the other upstreams'.
 - Kiro reports credits, not token counts, so the plugin estimates the input
   from the prompt it sent. `usage.credit` is Kiro's own metered figure.
+- The plugin declares no `auth.checkin`: Kiro has no daily claim, and Lane's
+  `KiroProvider` sets `checkinFallback = false` for that reason.

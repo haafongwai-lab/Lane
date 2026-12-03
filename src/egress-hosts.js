@@ -135,7 +135,13 @@ export const VENDOR_FAMILIES = [
   "kiro.dev",
   // AWS's own endpoints a Builder ID or Identity Center sign-in and its token
   // renewal reach: the OIDC service and the SSO cache the IDE writes.
-  "amazonaws.com"
+  "amazonaws.com",
+  // AWS IAM Identity Center's own portal. A Kiro sign-in with an organization
+  // Start URL lands on the organization's `d-<id>.awsapps.com` instance (and
+  // its `view.awsapps.com` console), whose id is only known after the Start URL
+  // is typed. AWS's own domain, so the family keeps a valid instance from
+  // reading as a third party.
+  "awsapps.com"
 ];
 
 /** True when `host` equals, or is a subdomain of, one of `families`. */

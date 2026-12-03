@@ -9,11 +9,11 @@ with them.
 Lane uses a copy of `@magpie-community/opencode-workbuddy-auth` for WorkBuddy
 sign-in, token refresh, model discovery and request handling.
 
-- Version: `0.2.49`. `index.mjs` SHA-256 of the published file:
-  `10A2710BDAFCCCF34EB610748FD88DD100A1CC088C6C80764A46D40E2D65ECDE`; the copy
+- Version: `0.2.52`. `index.mjs` SHA-256 of the published file:
+  `4D0E5BF92F24E58A5BBF783D06C31C3F788C3206AAAD886C30DEEDB99BA1AAB4`; the copy
   Lane ships (same file plus the `modelTiers` → `tier` patch recorded in
   `vendor/workbuddy-auth/NOTICE.md`) has SHA-256
-  `28066E065BF697897E2CD741A3971535253CE905E4609115119BE6A282FBF51B`
+  `59CB8CBD8DDED983E28E2C2C7806B4CB455D51452CFB4DF7F0E28BAEDD7DA570`
 - License: MIT — see `vendor/workbuddy-auth/LICENSE`
   (Copyright (c) 2026 magpie-community contributors)
 - Upstream: <https://github.com/magpie-community/plugins/tree/main/packages/workbuddy>
@@ -79,11 +79,11 @@ The chat panel renders `$...$` and `$$...$$` math through a copy of KaTeX.
 Lane uses a copy of `@magpie-community/opencode-trae-auth` for Trae CN and
 Trae Global sign-in, model discovery, usage and chat requests.
 
-- Version: `0.2.61`. `index.mjs` SHA-256 of the published file:
-  `C79B0792CBB9235F96AE4A40BB42F112C6112C3448D5373B86314A492887017C`; the copy
+- Version: `0.2.64`. `index.mjs` SHA-256 of the published file:
+  `9BA05D1AF839C25717701779549B7CB6F71BB03214EAF9B436939F6BDF4D1092`; the copy
   Lane ships (same file plus the `needsSubscription` patch recorded in
   `vendor/trae-auth/NOTICE.md`) has SHA-256
-  `86ADD4C0E1DF832157C8251DE3945DDDA1B08786005C5D8ECCC286D6F65B295A`
+  `F512FA294469B92DECD08C00E37ABC798B64A15C31CA21B51D6D2EF6BBC82C2E`
 - License: MIT — see `vendor/trae-auth/LICENSE`
   (Copyright (c) 2026 magpie-community contributors)
 - Upstream: <https://github.com/magpie-community/plugins/tree/main/packages/trae>
@@ -97,8 +97,8 @@ Lane uses a copy of `@magpie-community/opencode-qoder-auth` for Qoder and
 Qoder CN sign-in, model discovery, usage, the daily check-in and chat
 requests.
 
-- Version: `0.2.84`. `index.mjs` SHA-256:
-  `83AF82AB1EA6CC3551F44E94C6D35845720903B7D82B7BF6729183173968DFD9`
+- Version: `0.2.89`. `index.mjs` SHA-256:
+  `D70BD7F710FF2A203D8C422C14B064650967BF37FD865A6E596EBD9AADBC5A34`
 - License: MIT. The package ships `LICENSE-CLIProxyAPI`, kept at
   `vendor/qoder-auth/LICENSE` (Copyright (c) 2025-2005.9 Luis Pater;
   2025.9-present Router-For.ME)
@@ -138,6 +138,27 @@ OfficeAce (华为云 AgentArts / MaaS), is present in the file — including its
 and endpoints — but never wired, so no OfficeAce account can be created or
 routed. The plugin is unofficial and not affiliated with Huawei; see the
 upstream README's disclaimer.
+
+## @magpie-community/opencode-kiro-auth (vendored)
+
+Lane uses a copy of `@magpie-community/opencode-kiro-auth` for Kiro (Free, Pro,
+Pro+, Power) sign-in, model discovery, usage and chat requests.
+
+- Version: `0.1.51`. `index.mjs` SHA-256:
+  `9D8160355237229F1C4EC64BC68E480342A0CF24021845881C32465B91DB8251`
+- License: MIT, as `package.json` declares. The published tarball carries no
+  LICENSE file of its own, so `vendor/kiro-auth/NOTICE.md` records that
+  statement rather than inventing a text.
+- Upstream: <https://github.com/magpie-community/plugins/tree/main/packages/kiro>
+- Local copy: `vendor/kiro-auth/` (`index.mjs`, `opencode.mjs`,
+  `opencode2.mjs`, `README.md`, `NOTICE.md`); the original npm tarball and
+  integrity record are in `vendor/originals/opencode-kiro-auth-0.1.51.tgz`
+- Loaded directly by `src/kiro.js`; the MIT notice and permission text ship
+  in the built application through the same `vendor/**/*` rule.
+
+Kiro's plugin answers the Anthropic Messages protocol only. Lane converts on
+the way in and on the way out in `src/translate/kiro.js` rather than teaching
+the relay a second wire format.
 
 ## Trademarks
 

@@ -19,6 +19,58 @@ and `build.files` excludes this directory from the packaged app.
   fetched from Google's model storage; the per-file hashes and model URLs are
   in `../mediapipe/NOTICE.md`.
 
+## `opencode-workbuddy-auth-0.2.52.tgz`
+
+- Package: `@magpie-community/opencode-workbuddy-auth@0.2.52`
+- Downloaded from: `https://registry.npmjs.org/@magpie-community/opencode-workbuddy-auth/-/opencode-workbuddy-auth-0.2.52.tgz`
+- Size: 123,674 bytes
+- npm integrity:
+  `sha512-MjfrDjs1OXIt8KmxlmmdzlxB06kuPRc4/vao89AiYgoMra8ooT0VXmsuJxAE+Cp072LL6nZo3YVXFIgQXXCvDg==`
+- Verified on download: SHA-512 of this file equals the integrity above.
+- License: MIT (upstream `LICENSE` copied to `../workbuddy-auth/LICENSE`)
+- The copy Lane ships: 0.2.50's opt-in `CN_ESTIMATE` window, 0.2.51's model
+  naming fix and 0.2.52's renewal save retry, plus Lane's own `modelTiers` →
+  `tier` patch (see `../workbuddy-auth/NOTICE.md`).
+
+## `opencode-trae-auth-0.2.64.tgz`
+
+- Package: `@magpie-community/opencode-trae-auth@0.2.64`
+- Downloaded from: `https://registry.npmjs.org/@magpie-community/opencode-trae-auth/-/opencode-trae-auth-0.2.64.tgz`
+- Size: 113,621 bytes
+- npm integrity:
+  `sha512-/v7OUUAz4DMMxEd25sRf+SeDrqakyWh8AJfZXTGOegqCRmJHnKyM3KpSWFxwmJxHDc34/ldcsyJrTpUHzZqmVg==`
+- Verified on download: SHA-512 of this file equals the integrity above.
+- License: MIT (upstream `LICENSE` copied to `../trae-auth/LICENSE`)
+- The copy Lane ships: 0.2.62's renewal save retry, 0.2.63's IDE model lists
+  and 0.2.64's failed-read marker, plus Lane's own `needsSubscription` patch
+  (see `../trae-auth/NOTICE.md`).
+
+## `opencode-qoder-auth-0.2.89.tgz`
+
+- Package: `@magpie-community/opencode-qoder-auth@0.2.89`
+- Downloaded from: `https://registry.npmjs.org/@magpie-community/opencode-qoder-auth/-/opencode-qoder-auth-0.2.89.tgz`
+- Size: 101,055 bytes
+- npm integrity:
+  `sha512-WtcGadddZDTbSq9u4Ifyz3FPnS8W0Uk7d/AvaLiPO1i+yLANgriQTvKDqipUjKN6sZ7YaGy2FrDbv4/Dd9jgaQ==`
+- Verified on download: SHA-512 of this file equals the integrity above.
+- License: MIT (`LICENSE-CLIProxyAPI` copied to `../qoder-auth/LICENSE`)
+- The copy Lane ships: 0.2.85's wallet batch expiry, 0.2.86's structured
+  output, 0.2.87's renewal save retry, 0.2.88's free-plan check-in answer and
+  0.2.89's plan label, unmodified.
+
+## `opencode-kiro-auth-0.1.51.tgz`
+
+- Package: `@magpie-community/opencode-kiro-auth@0.1.51`
+- Downloaded from: `https://registry.npmjs.org/@magpie-community/opencode-kiro-auth/-/opencode-kiro-auth-0.1.51.tgz`
+- Size: 79,019 bytes
+- npm integrity:
+  `sha512-wWeqkz798Jj0sGTanCLPxmrDeytu3Rf1G9U3Is1FZ0Ief85oAJj0SUFnbsHx7/1jvNy2PBjTAm9TUImVRbmCSQ==`
+- Verified on download: SHA-512 of this file equals the integrity above.
+- License: MIT, as `package.json` declares. The tarball carries no LICENSE file
+  of its own; `../kiro-auth/NOTICE.md` records that statement rather than
+  inventing a text.
+- The copy Lane ships is this tarball's five files unchanged (no Lane patch).
+
 ## `opencode-workbuddy-auth-0.2.49.tgz`
 
 - Package: `@magpie-community/opencode-workbuddy-auth@0.2.49`
@@ -28,9 +80,10 @@ and `build.files` excludes this directory from the packaged app.
   `sha512-7LaJ2ONJMgtjlW7dsJ+UTzLvMuOXNxPD9IrP3g5nCSVzRGFG2q7Tjyy+FX1hWirNpyqw4uDD5ADS8AFN2KVzFg==`
 - Verified on download: SHA-512 of this file equals the integrity above.
 - License: MIT (upstream `LICENSE` copied to `../workbuddy-auth/LICENSE`)
-- The copy Lane ships: 0.2.48's `outlasts` window split and 0.2.49's
-  `refusedOnly` China windows (the estimate card is gone), plus Lane's own
-  `modelTiers` → `tier` patch (see `../workbuddy-auth/NOTICE.md`).
+- Superseded by `opencode-workbuddy-auth-0.2.52.tgz`. The copy Lane shipped
+  from it was 0.2.48's `outlasts` window split and 0.2.49's `refusedOnly`
+  China windows (the estimate card is gone), plus Lane's own `modelTiers` →
+  `tier` patch (see `../workbuddy-auth/NOTICE.md`).
 
 ## `opencode-trae-auth-0.2.61.tgz`
 
@@ -41,10 +94,10 @@ and `build.files` excludes this directory from the packaged app.
   `sha512-ZJoUY6dwCBDyP2O+XprxLvV0Cdr9MXwp8467/6lSjZryK9OrJPlOrHB7j6MVUR8tt5XsZj9+XbRInssSlOx1Sw==`
 - Verified on download: SHA-512 of this file equals the integrity above.
 - License: MIT (upstream `LICENSE` copied to `../trae-auth/LICENSE`)
-- The copy Lane ships: 0.2.61's per-account plan read (`site.plans`,
-  `identityOf`, `onPlan`) that trims Trae CN's list to the models the account's
-  plan has, plus Lane's own `needsSubscription` patch (see
-  `../trae-auth/NOTICE.md`).
+- Superseded by `opencode-trae-auth-0.2.64.tgz`. The copy Lane shipped from it
+  was 0.2.61's per-account plan read (`site.plans`, `identityOf`, `onPlan`)
+  that trims Trae CN's list to the models the account's plan has, plus Lane's
+  own `needsSubscription` patch (see `../trae-auth/NOTICE.md`).
 
 ## `opencode-qoder-auth-0.2.84.tgz`
 
@@ -55,9 +108,24 @@ and `build.files` excludes this directory from the packaged app.
   `sha512-wmR+fgHGUlf0AXqdstXh5GjnG+acFEiOXfcM45o8yyI31a8Pe3qyLc/ABCr135+HfqkWbtvKok/qhMCNVgjJpg==`
 - Verified on download: SHA-512 of this file equals the integrity above.
 - License: MIT (`LICENSE-CLIProxyAPI` copied to `../qoder-auth/LICENSE`)
-- The copy Lane ships: 0.2.82–0.2.84's content-refusal mapping (code 406 /
-  HTTP 406 → `content_filter`, kept through the queued and mid-stream error
-  paths), unmodified.
+- Superseded by `opencode-qoder-auth-0.2.89.tgz`. The copy Lane shipped from
+  it was 0.2.82–0.2.84's content-refusal mapping (code 406 / HTTP 406 →
+  `content_filter`, kept through the queued and mid-stream error paths),
+  unmodified.
+
+## `opencode-kiro-auth-0.1.49.tgz`
+
+- Package: `@magpie-community/opencode-kiro-auth@0.1.49`
+- Downloaded from: `https://registry.npmjs.org/@magpie-community/opencode-kiro-auth/-/opencode-kiro-auth-0.1.49.tgz`
+- Size: 77,561 bytes
+- npm integrity:
+  `sha512-xOVcX2W9eft5CRb6DTKRo2W0BhruAu1M4XCoSFFhDHaPdc/ZkNb9Q9MfiFOoZjY091+onL1VUH+9kTHRNOfjzw==`
+- Verified on download: SHA-512 of this file equals the integrity above.
+- License: MIT, as `package.json` declares. The tarball carries no LICENSE file
+  of its own; `../kiro-auth/NOTICE.md` records that statement rather than
+  inventing a text.
+- Superseded by `opencode-kiro-auth-0.1.51.tgz`. The copy Lane shipped from it
+  was this tarball's five files unchanged (no Lane patch).
 
 ## `opencode-workbuddy-auth-0.2.47.tgz`
 
@@ -284,5 +352,5 @@ and `build.files` excludes this directory from the packaged app.
 Verify any time with:
 
 ```sh
-node -e "const c=require('crypto'),f=require('fs');for(const p of ['vendor/originals/opencode-workbuddy-auth-0.2.49.tgz','vendor/originals/opencode-trae-auth-0.2.61.tgz','vendor/originals/opencode-qoder-auth-0.2.84.tgz','vendor/originals/opencode-workbuddy-auth-0.2.47.tgz','vendor/originals/opencode-trae-auth-0.2.60.tgz','vendor/originals/opencode-qoder-auth-0.2.81.tgz','vendor/originals/opencode-workbuddy-auth-0.2.42.tgz','vendor/originals/opencode-trae-auth-0.2.57.tgz','vendor/originals/opencode-qoder-auth-0.2.74.tgz','vendor/originals/opencode-workbuddy-auth-0.2.38.tgz','vendor/originals/opencode-qoder-auth-0.2.73.tgz','vendor/originals/opencode-trae-auth-0.2.44.tgz','vendor/originals/opencode-trae-auth-0.2.38.tgz','vendor/originals/opencode-qoder-auth-0.2.68.tgz','vendor/originals/opencode-workbuddy-auth-0.2.35.tgz','vendor/originals/opencode-workbuddy-auth-0.2.34.tgz','vendor/originals/opencode-workbuddy-auth-0.2.27.tgz','vendor/originals/opencode-trae-auth-0.2.33.tgz','vendor/originals/opencode-qoder-auth-0.2.65.tgz'])console.log(p,'sha512-'+c.createHash('sha512').update(f.readFileSync(p)).digest('base64'))"
+node -e "const c=require('crypto'),f=require('fs');for(const p of ['vendor/originals/opencode-workbuddy-auth-0.2.52.tgz','vendor/originals/opencode-trae-auth-0.2.64.tgz','vendor/originals/opencode-qoder-auth-0.2.89.tgz','vendor/originals/opencode-kiro-auth-0.1.51.tgz','vendor/originals/opencode-kiro-auth-0.1.49.tgz','vendor/originals/opencode-workbuddy-auth-0.2.49.tgz','vendor/originals/opencode-trae-auth-0.2.61.tgz','vendor/originals/opencode-qoder-auth-0.2.84.tgz','vendor/originals/opencode-workbuddy-auth-0.2.47.tgz','vendor/originals/opencode-trae-auth-0.2.60.tgz','vendor/originals/opencode-qoder-auth-0.2.81.tgz','vendor/originals/opencode-workbuddy-auth-0.2.42.tgz','vendor/originals/opencode-trae-auth-0.2.57.tgz','vendor/originals/opencode-qoder-auth-0.2.74.tgz','vendor/originals/opencode-workbuddy-auth-0.2.38.tgz','vendor/originals/opencode-qoder-auth-0.2.73.tgz','vendor/originals/opencode-trae-auth-0.2.44.tgz','vendor/originals/opencode-trae-auth-0.2.38.tgz','vendor/originals/opencode-qoder-auth-0.2.68.tgz','vendor/originals/opencode-workbuddy-auth-0.2.35.tgz','vendor/originals/opencode-workbuddy-auth-0.2.34.tgz','vendor/originals/opencode-workbuddy-auth-0.2.27.tgz','vendor/originals/opencode-trae-auth-0.2.33.tgz','vendor/originals/opencode-qoder-auth-0.2.65.tgz'])console.log(p,'sha512-'+c.createHash('sha512').update(f.readFileSync(p)).digest('base64'))"
 ```

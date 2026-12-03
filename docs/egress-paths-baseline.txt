@@ -41,8 +41,10 @@
 /v1/claw/client-permission-validate
 /v1/model-token-rates
 /v1/ops/delivery
+/v1/responses
 /v1/subscription
 /v1/subscription/bonus/claim
+/v1/token
 /v2/billing/meter/checkin-activity-status
 /v2/billing/meter/daily-checkin
 /v2/chat/completions

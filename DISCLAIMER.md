@@ -1,8 +1,8 @@
 # Disclaimer
 
 Lane is an independent, personal open-source project. It is **not affiliated
-with, endorsed by, sponsored by, or approved by Tencent, ByteDance, Anthropic,
-OpenAI, or any other upstream provider**. Product names, logos, and trademarks
+with, endorsed by, sponsored by, or approved by Tencent, ByteDance, Amazon,
+Anthropic, OpenAI, or any other upstream provider**. Product names, logos, and trademarks
 belong to their respective owners; the MIT license does not grant any right to
 use those marks.
 

@@ -1,7 +1,7 @@
 {
   "name": "@lane/qoder-auth",
-  "version": "0.2.84",
-  "description": "Vendored copy of @magpie-community/opencode-qoder-auth 0.2.84 (MIT) for Qoder and Qoder CN",
+  "version": "0.2.89",
+  "description": "Vendored copy of @magpie-community/opencode-qoder-auth 0.2.89 (MIT) for Qoder and Qoder CN",
   "type": "module",
   "main": "./index.mjs",
   "exports": "./index.mjs",
