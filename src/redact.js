@@ -117,7 +117,7 @@ const PEM_LABEL = /^[A-Z0-9 ]*$/;
  * scan monotone. The label (RSA, EC, OPENSSH, …) must match on both ends, as
  * the old pattern did, and the block is passed to `mark` whole.
  */
-function redactPrivateKeys(text, mark) {
+function redactPrivateKeys(text, mark, protectedRanges = []) {
   const endsByLabel = new Map();
   for (let at = text.indexOf(PEM_END); at !== -1; at = text.indexOf(PEM_END, at + 1)) {
     const tailAt = text.indexOf(PEM_TAIL, at + PEM_END.length);
@@ -133,6 +133,10 @@ function redactPrivateKeys(text, mark) {
   let out = "";
   let cursor = 0;
   let search = 0;
+  // `begin` only ever moves forward, so the protected-range pointer does too:
+  // a prompt of many pasted keys stays linear instead of rescanning the
+  // marker list once per block.
+  let protectedFrom = 0;
   for (;;) {
     const begin = text.indexOf(PEM_BEGIN, search);
     if (begin === -1) break;
@@ -156,6 +160,16 @@ function redactPrivateKeys(text, mark) {
     }
     const matchEnd = positions[pointer] + endMarker.length;
     pointers.set(label, pointer + 1);
+    // A block that has a sentinel inside it would swallow a value that is
+    // already settled: the marker is never restored, so an allow-listed term
+    // or an existing placeholder inside a pasted key would come out as this
+    // rule's own marker. Leave such a block as it came — a key whose body
+    // carries a marker is not a key this pass can judge.
+    protectedFrom = firstRangeEndingAfter(protectedRanges, begin, protectedFrom);
+    if (overlapsProtected(begin, matchEnd, protectedRanges, protectedFrom)) {
+      search = matchEnd;
+      continue;
+    }
     out += text.slice(cursor, begin) + mark(text.slice(begin, matchEnd), "private_key");
     cursor = matchEnd;
     search = matchEnd;
@@ -328,7 +342,34 @@ function lineRules(mark, effective) {
   return rules.filter((rule) => rule.enabled);
 }
 
-function collectSpans(window, base, rules, spans) {
+/** The first protected range that ends after `at`, as an index into `ranges`. */
+function firstRangeEndingAfter(ranges, at, from = 0) {
+  let low = from;
+  let high = ranges.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (ranges[middle].end <= at) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
+/**
+ * Whether a match touches a region that is already final.
+ *
+ * `ranges` is sorted and only the ones that can still reach `end` are walked,
+ * so a body with many sentinels costs one pointer per window, not one scan
+ * per match.
+ */
+function overlapsProtected(start, end, ranges, from = 0) {
+  for (let i = from; i < ranges.length && ranges[i].start < end; i += 1) {
+    if (ranges[i].end > start) return true;
+  }
+  return false;
+}
+
+function collectSpans(window, base, rules, spans, protectedRanges = []) {
+  const from = firstRangeEndingAfter(protectedRanges, base);
   for (const rule of rules) {
     rule.pattern.lastIndex = 0;
     let match;
@@ -337,9 +378,19 @@ function collectSpans(window, base, rules, spans) {
         rule.pattern.lastIndex += 1;
         continue;
       }
+      const start = base + match.index;
+      const end = start + match[0].length;
+      // A sentinel stands for a value that is already settled — an existing
+      // placeholder, an allow-listed term, one this call just minted. A rule
+      // that matched into or across one would mask the marker itself, and the
+      // value it stands for would never be restored; worse, the marker
+      // carries the per-call nonce, so the id it produced changed on every
+      // request and the resent prefix stopped matching (see `placeholderId`).
+      // Such a match is not a finding.
+      if (overlapsProtected(start, end, protectedRanges, from)) continue;
       const replacement = rule.handler(match);
       if (replacement != null && replacement !== match[0]) {
-        spans.push({ start: base + match.index, end: base + match.index + match[0].length, text: replacement });
+        spans.push({ start, end, text: replacement });
       }
     }
   }
@@ -353,7 +404,7 @@ function collectSpans(window, base, rules, spans) {
  * bounded, so the cost stays linear in the text length no matter what a
  * client puts in a prompt.
  */
-function scanSpans(text, rules) {
+function scanSpans(text, rules, protectedRanges = []) {
   const spans = [];
   let at = 0;
   while (at < text.length) {
@@ -364,10 +415,30 @@ function scanSpans(text, rules) {
       const newline = text.indexOf("\n", end);
       end = newline === -1 ? text.length : newline + 1;
     }
-    collectSpans(text.slice(at, end), at, rules, spans);
+    collectSpans(text.slice(at, end), at, rules, spans, protectedRanges);
     at = end;
   }
   return spans;
+}
+
+/**
+ * The ranges a sentinel occupies, so no rule can match into one.
+ *
+ * A sentinel is the two `\u0001` bytes around `nonce:index`, and it stands for
+ * a value that is already decided: an existing placeholder, an allow-listed
+ * term, a placeholder this call minted. Nothing may rewrite it.
+ */
+function sentinelRanges(text, nonce) {
+  const ranges = [];
+  const marker = `\u0001${nonce}:`;
+  let at = text.indexOf(marker);
+  while (at >= 0) {
+    const close = text.indexOf("\u0001", at + marker.length);
+    if (close < 0) break;
+    ranges.push({ start: at, end: close + 1 });
+    at = text.indexOf(marker, close + 1);
+  }
+  return ranges;
 }
 
 /**
@@ -622,10 +693,12 @@ export function redactText(text, { vault = null, personal = true, rules = DEFAUL
   // the end markers up front so the scan stays linear even on a prompt full
   // of unterminated BEGIN lines.
   if (effective.privateKey !== false) {
-    out = redactPrivateKeys(out, mark);
+    out = redactPrivateKeys(out, mark, sentinelRanges(out, nonce));
   }
 
-  // User-supplied literal terms are a separate, explicit rule.
+  // User-supplied literal terms are a separate, explicit rule. A term that is
+  // itself a sentinel's text cannot occur here: the sentinels were just
+  // substituted in, and a user term is a plain string from settings.
   for (const term of listOf(custom).sort((a, b) => b.length - a.length)) {
     out = out.split(term).join(mark(term, "custom"));
   }
@@ -636,7 +709,16 @@ export function redactText(text, { vault = null, personal = true, rules = DEFAUL
   out = out.replace(PLACEHOLDER, (match) => sentinel(match));
 
   // Line-local rules through the windowed scan, then one splice of the spans.
-  out = applySpans(out, scanSpans(out, lineRules(mark, effective)));
+  //
+  // The sentinels are handed to the scan as regions no rule may match into.
+  // Without that, `AGY_BRIDGE_TOKEN: {{secret:password:…}}` — a placeholder
+  // standing in a config line — read as an assignment whose VALUE was the
+  // sentinel itself, and the rules minted a placeholder from the nonce. That
+  // id changed on every request, so the same message came out differently
+  // each turn and the upstream could only serve a prefix up to it: the stall
+  // this file's `placeholderId` exists to prevent, reintroduced through the
+  // one path a value-derived id cannot survive.
+  out = applySpans(out, scanSpans(out, lineRules(mark, effective), sentinelRanges(out, nonce)));
 
   return out.replace(new RegExp(`\\u0001${nonce}:(\\d+)\\u0001`, "g"), (match, index) => saved[Number(index)] || match);
 }

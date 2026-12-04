@@ -362,6 +362,48 @@ test("two vaults agree on every id, so concurrent conversations cannot differ", 
   }
 });
 
+test("a placeholder standing in an assignment keeps its id on every turn", () => {
+  // The stall this file exists to prevent, through the one path a
+  // value-derived id cannot survive on its own. A coding session writes a
+  // line like this into a file, the tool result quotes it back, and the
+  // assignment rule reads `AGY_BRIDGE_TOKEN: {{secret:password:…}}` as a
+  // credential whose VALUE is the placeholder itself. Masking that value
+  // minted an id from the per-call sentinel, so the same message came out
+  // differently on every request and the upstream could only serve a prefix
+  // up to it — measured on a real 310k-token turn: `cached_tokens` pinned at
+  // 256,896 while the prompt grew to 310,465 (99% → 82% hit), 118 prefix
+  // breaks over 260 steps, none after this was fixed.
+  const vault = new SecretVault();
+  const line = '    env: { ...process.env, AGY_BRIDGE_CONTROL_PORT: String(port), AGY_BRIDGE_TOKEN: "test-token-11xqk" },';
+  const first = redactText(line, { vault, personal: false });
+  assert.ok(idOf(first), "the real token in the line is masked");
+  // The line as it comes back on the next turn: the token is already a
+  // placeholder, which is what the client resends.
+  const resent = first;
+  const turns = Array.from({ length: 5 }, () => redactText(resent, { vault, personal: false }));
+  for (const turn of turns) {
+    assert.equal(turn, resent, "a message already carrying a placeholder is sent back unchanged");
+  }
+  assert.equal(new Set(turns).size, 1, "and identically on every turn, not just the first");
+});
+
+test("a placeholder inside an allow-listed term or a PEM block is left alone", () => {
+  // The same invariant by the two other paths that write text before the
+  // line-local scan: neither may consume a sentinel.
+  const vault = new SecretVault();
+  const masked = redactText("key sk-proj-AbCdEfGhIjKlMnOpQrStUvWx", { vault, personal: false });
+  const token = masked.slice(masked.indexOf("{{secret:"));
+  // An allow-list entry that contains the placeholder, as a user might add
+  // the line they are debugging.
+  const line = `debug ${token} end`;
+  const kept = redactText(line, { vault, personal: false, allowlist: [line] });
+  assert.equal(kept, line, "an allow-listed line with a placeholder stays as written");
+  // And a pasted key whose body carries a placeholder is not re-masked whole.
+  const pem = `-----BEGIN RSA PRIVATE KEY-----\n${token}\n-----END RSA PRIVATE KEY-----`;
+  assert.equal(redactText(pem, { vault, personal: false }), pem,
+    "a block that carries a settled marker is left as it came");
+});
+
 test("the same value under two types keeps two distinct ids", () => {
   const vault = new SecretVault();
   const shared = "hunter2xyzqzmxnrtvbacyde";

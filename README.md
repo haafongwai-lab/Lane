@@ -215,6 +215,16 @@ marker itself is history and stays for as long as the request is in the
 journal. Cache breakpoints belong to the client and the upstream, so Lane
 reports the pattern rather than rewriting the hit rate.
 
+The flag is a diagnosis, not the cure. Two things Lane itself did have caused
+it, and both are fixed: a placeholder id used to be minted at random, so an
+evicted or restarted value changed the bytes under the prefix; and a
+placeholder standing where a config line puts a credential
+(`TOKEN: {{secret:password:…}}`) was read as a credential whose value was the
+marker itself, so that id changed on every request. Placeholder ids are
+derived from the value under a per-install salt, and no rule may rewrite a
+marker, so a conversation's resent history is byte-identical turn after turn.
+A stall that survives both is the client's or the upstream's to explain.
+
 The **脱敏** view is the live view of request redaction. Every replacement and
 restore is listed with its upstream source, request path, rule and a masked
 preview. **显示原文** asks the process that owns the vault for one value; that
