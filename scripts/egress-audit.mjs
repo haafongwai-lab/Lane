@@ -26,7 +26,12 @@ const PLUGINS = [
   path.join(ROOT, "vendor/trae-auth/index.mjs"),
   path.join(ROOT, "vendor/qoder-auth/index.mjs"),
   path.join(ROOT, "vendor/codearts-auth/index.mjs"),
-  path.join(ROOT, "vendor/kiro-auth/index.mjs")
+  path.join(ROOT, "vendor/kiro-auth/index.mjs"),
+  // agy-cli is many files: its sign-in and installer helpers name hosts the
+  // entry file alone does not.
+  ...fs.readdirSync(path.join(ROOT, "vendor/agy-cli-auth"))
+    .filter((name) => name.endsWith(".mjs"))
+    .map((name) => path.join(ROOT, "vendor/agy-cli-auth", name))
 ];
 
 const URL_RE = /https?:\/\/[a-zA-Z0-9][a-zA-Z0-9._-]*\.[a-zA-Z]{2,}[a-zA-Z0-9._/-]*/g;
@@ -41,6 +46,8 @@ export function hostsInSource(text) {
       // that is not traffic the plugin makes.
       if (host === "github.com" || host.endsWith(".github.com")) continue;
       if (host === "registry.npmjs.org" || host === "www.npmjs.com") continue;
+      // Documentation examples are not traffic.
+      if (host === "example.com" || host.endsWith(".example.com")) continue;
       hosts.add(host);
     } catch {}
   }

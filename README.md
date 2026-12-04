@@ -10,7 +10,8 @@ Lane is a small, Windows-local desktop gateway for multiple upstreams and four a
   a fourth, with its mainland and international stations, via the community
   CodeArts auth plugin; Kiro (Free, Pro, Pro+, Power) as a fifth, with Kiro's
   own page, AWS Builder ID or IAM Identity Center sign-in, via the community
-  Kiro auth plugin
+  Kiro auth plugin; Antigravity through the local `agy` CLI as a sixth, with
+  agy keeping the Google sign-in and making every model request itself
 - Agents: Claude Desktop, Codex, ZCode and VS Code Chat (local)
 
 It is intentionally independent from magpie. It does not read magpie's data
@@ -41,6 +42,21 @@ Messages only, so Lane converts in `src/translate/kiro.js` rather than teaching
 the relay a second wire format. Kiro reports credits rather than token counts,
 and it has no daily check-in.
 
+Antigravity support goes through the **local `agy` CLI**, not Google's API:
+the plugin runs `agy acp` on this machine, so the subscription's sign-in and
+requests belong to agy itself. Lane never stores an Antigravity access or
+refresh token — it keeps only the account key and the Google email agy reports.
+Sign-in opens agy's Google page and takes the code it shows; "add another
+Google account" gives each account its own agy home. A machine without the
+CLI has Google's own build installed into the plugin's folder on the first
+sign-in (the plugin's host hook, the same one Magpie calls), so there is no
+separate installer to run. On Windows Lane also supplies its own small
+`nc.exe` bridge shim (`vendor/lane-nc/`): the plugin normally builds one with
+Bun, which Magpie ships and Lane does not, and agy cannot run the plugin's
+`nc.cmd` fallback. This is the safe replacement for the retired
+`opencode-antigravity-auth` plugin, which called Code Assist as Antigravity's
+own client and got accounts suspended.
+
 ## What is implemented
 
 - Local HTTP gateway on `127.0.0.1:3426`
@@ -63,6 +79,9 @@ and it has no daily check-in.
 - Kiro sign-in (Kiro's page, AWS Builder ID, IAM Identity Center, the CLI/IDE's
   cached sign-in, a `ksk_…` key), model discovery, credit usage and chat
   through the vendored Kiro community plugin
+- Antigravity through the local `agy` CLI: agy's own Google sign-in (and extra
+  accounts in their own homes), model discovery, quota windows and Anthropic
+  Messages chat through the vendored agy-cli community plugin
 - Reversible Claude Desktop, Codex, ZCode and VS Code Chat wiring
 
 The desktop app keeps the scope intentionally small. It does not implement a
@@ -327,7 +346,8 @@ src/
   relay.js        upstream -> client: the three protocols' relay paths
   control-center.js  the window's API (accounts, wiring, usage, extensions)
   workbuddy.js    the provider boundary over the auth plugin (trae.js,
-                  qoder.js, codearts.js, kiro.js follow the same shape)
+                  qoder.js, codearts.js, kiro.js, agy-cli.js follow the same
+                  shape)
   request-journal.js the append-only request log
   translate/      protocol converters, pure and separately tested
   agents/         Claude Desktop, Codex and ZCode wiring
@@ -463,13 +483,22 @@ discovery, credit usage and Anthropic Messages request handling live in that
 file; Lane imports it directly by path from `src/kiro.js` and converts between
 Messages and the client protocols in `src/translate/kiro.js`.
 
-All five copies are vendored, so a fresh clone builds and runs without the npm
+The Antigravity (agy CLI) adapter uses a vendored copy of
+`@magpie-community/opencode-agy-cli-auth` `0.1.205` (MIT), kept at
+`vendor/agy-cli-auth/`. It runs the local `agy` CLI through ACP, so agy keeps
+the Google sign-in and makes every model request; Lane imports it directly by
+path from `src/agy-cli.js` and reuses `src/translate/kiro.js` for its
+Anthropic Messages answer.
+
+All six copies are vendored, so a fresh clone builds and runs without the npm
 registry. Qoder, Kiro and CodeArts are byte-identical to their upstream
-sources; WorkBuddy and Trae carry the small local patches recorded in their
-`NOTICE.md`. The four published ones have their original tarballs and
-integrity records archived in `vendor/originals/`; CodeArts is not published
-on npm, so its copy is pinned to the upstream commit and per-file SHA-256s in
-`vendor/codearts-auth/NOTICE.md`. The upstream MIT licenses are at
+sources; WorkBuddy, Trae and agy-cli carry the small local patches recorded in
+their `NOTICE.md`. agy-cli's patch only adds the `AGY_BRIDGE_NC_EXE` hook that
+lets Lane supply its own `nc.exe` (see `vendor/lane-nc/`) instead of requiring
+a Bun plugin host. The four published ones have their original tarballs and
+integrity records archived in `vendor/originals/`; CodeArts and agy-cli are not
+published on npm, so their copies are pinned to the upstream commit and
+per-file SHA-256s in their `NOTICE.md`. The upstream MIT licenses are at
 `vendor/*/LICENSE` — Kiro's package ships no LICENSE file, so
 `vendor/kiro-auth/NOTICE.md` records the MIT declaration instead — and any
 local changes are recorded in `vendor/*/NOTICE.md`. See
@@ -485,8 +514,8 @@ release's SHA-512 integrity, and unpacked into
 and the vendored one is newer, so a leftover external directory that the
 vendored baseline has since passed cannot keep running older code; an
 unreadable or failed update falls back instead of leaving Lane without a
-plugin. A package the registry does not carry (CodeArts) is reported as
-**源码内置** rather than checked, so the page never claims a comparison it
+plugin. A package the registry does not carry (CodeArts, agy-cli) is reported
+as **源码内置** rather than checked, so the page never claims a comparison it
 could not make.
 
 Before anything is replaced, the page shows the hosts and paths the new

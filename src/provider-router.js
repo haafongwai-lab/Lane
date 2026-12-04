@@ -9,6 +9,7 @@ import { TraeProvider } from "./trae.js";
 import { QoderProvider } from "./qoder.js";
 import { CodeArtsProvider } from "./codearts.js";
 import { KiroProvider } from "./kiro.js";
+import { AgyCliProvider } from "./agy-cli.js";
 import { restrictModels, PROVIDER_PREFIXES } from "./model-gate.js";
 import { modelLabel } from "./models.js";
 
@@ -22,7 +23,8 @@ export const SITE_PROVIDER = {
   "qoder-cn": "qoder",
   codearts: "codearts",
   "codearts-intl": "codearts",
-  kiro: "kiro"
+  kiro: "kiro",
+  "agy-cli": "agy-cli"
 };
 
 export function providerOfSiteName(site) {
@@ -84,14 +86,15 @@ function uniqueSuffix(modelId, accountId, used) {
 }
 
 export class ProviderRouter {
-  constructor({ env = process.env, workbuddy = null, trae = null, qoder = null, codearts = null, kiro = null } = {}) {
+  constructor({ env = process.env, workbuddy = null, trae = null, qoder = null, codearts = null, kiro = null, agyCli = null } = {}) {
     this.env = env;
     this.providers = {
       workbuddy: workbuddy || new WorkBuddyProvider({ env }),
       trae: trae || new TraeProvider({ env }),
       qoder: qoder || new QoderProvider({ env }),
       codearts: codearts || new CodeArtsProvider({ env }),
-      kiro: kiro || new KiroProvider({ env })
+      kiro: kiro || new KiroProvider({ env }),
+      "agy-cli": agyCli || new AgyCliProvider({ env })
     };
     // Named handles kept for callers that already reach for one provider.
     this.workbuddy = this.providers.workbuddy;
@@ -99,6 +102,7 @@ export class ProviderRouter {
     this.qoder = this.providers.qoder;
     this.codearts = this.providers.codearts;
     this.kiro = this.providers.kiro;
+    this.agyCli = this.providers["agy-cli"];
     this.routeFile = path.join(dataDir(env), "provider-route.json");
     this.ready = false;
     this.route = null;
@@ -123,7 +127,8 @@ export class ProviderRouter {
       this.trae.init().catch(() => null),
       this.qoder.init().catch(() => null),
       this.codearts.init().catch(() => null),
-      this.kiro.init().catch(() => null)
+      this.kiro.init().catch(() => null),
+      this.agyCli.init().catch(() => null)
     ]);
     this.route = await this.readRoute();
     this.ready = true;

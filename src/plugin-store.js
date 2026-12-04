@@ -116,6 +116,16 @@ export const PLUGINS = {
     packageName: "@magpie-community/opencode-kiro-auth",
     builtin: "kiro-auth",
     description: "Kiro 订阅（Free / Pro / Pro+ / Power）的登录、模型与请求适配"
+  },
+  "agy-cli-auth": {
+    title: "Antigravity (local agy CLI)",
+    packageName: "@magpie-community/opencode-agy-cli-auth",
+    builtin: "agy-cli-auth",
+    description: "通过本机 agy CLI 使用 Antigravity 订阅模型（agy 自己登录、自己发请求）",
+    // The package lives in the upstream repository but is not on npm (both
+    // registries answer 404), so there is no release to check for and no
+    // tarball to verify. The vendored copy is the only source.
+    published: false
   }
 };
 

@@ -160,11 +160,52 @@ Kiro's plugin answers the Anthropic Messages protocol only. Lane converts on
 the way in and on the way out in `src/translate/kiro.js` rather than teaching
 the relay a second wire format.
 
+## @magpie-community/opencode-agy-cli-auth (vendored)
+
+Lane uses a copy of `@magpie-community/opencode-agy-cli-auth` for Antigravity
+through the local `agy` CLI: agy's own Google sign-in, model and quota
+discovery, and Anthropic Messages chat.
+
+- Version: `0.1.205`. `index.mjs` SHA-256:
+  `387FC8C587BD7F137C9815EDCB14C31C4623E965B707AEDE3997C67B078AC062`
+- License: MIT — see `vendor/agy-cli-auth/LICENSE` (Copyright (c) 2026
+  DylanLIiii; Copyright (c) 2026 gitxm; Copyright (c) 2026 yce). The package's
+  own provenance notice is kept as `vendor/agy-cli-auth/NOTICE.upstream.md`.
+- Upstream: <https://github.com/magpie-community/plugins/tree/main/packages/agy-cli>
+- Upstream commit: `5176678054ea5ad4c5d074063583f84748b4f733`; the package is
+  not published on npm (404 in both registries), so the commit and per-file
+  SHA-256s in `vendor/agy-cli-auth/NOTICE.md` are its provenance.
+- Local copy: `vendor/agy-cli-auth/` (the plugin's full `files` set)
+- Loaded directly by `src/agy-cli.js`; the MIT notice and permission text ship
+  in the built application through the same `vendor/**/*` rule.
+
+The plugin runs `agy acp` on this machine, so the Google sign-in and every
+model request are agy's own. Lane stores only the account key and the email
+the plugin reports, never an Antigravity access or refresh token. On a machine
+without the CLI, Lane calls the plugin's `auth.cli` hook on the first sign-in:
+the plugin downloads Google's build for this platform and checks the release
+manifest's SHA-512, keeping it in the plugin's own folder rather than over an
+agy the user installed. The retired
+`antigravity` plugin called Code Assist as Antigravity's client and its
+upstream withdraws it for new users because Google suspends accounts seen
+doing that.
+
+## Lane nc.exe shim (vendor/lane-nc)
+
+Lane's own MIT-licensed Windows helper, not third-party code. The agy-cli
+plugin starts `agy` with a private `nc` first on PATH and expects the bridge's
+MCP server on stdio; on Windows agy cannot execute the plugin's `nc.cmd`
+fallback and the plugin builds `nc.exe` with Bun, which Magpie has and Lane
+does not. `vendor/lane-nc/nc.exe` is a small .NET Framework build of
+`nc-shim.cs` with the same JSON-RPC surface as the plugin's `mcp-server.mjs`.
+The vendored plugin has one local patch (recorded in its `NOTICE.md`) that
+makes `windowsNcDir()` use `AGY_BRIDGE_NC_EXE` when Lane provides it.
+
 ## Trademarks
 
 Lane is an independent project and is not affiliated with, endorsed by, or
-sponsored by Tencent, ByteDance, Alibaba, Huawei, Anthropic, OpenAI, or any
-upstream provider.
+sponsored by Tencent, ByteDance, Alibaba, Huawei, Amazon, Google, Anthropic,
+OpenAI, or any upstream provider.
 All product names and logos remain the trademarks of their respective owners;
 the MIT license does not grant any right to use those marks.
 

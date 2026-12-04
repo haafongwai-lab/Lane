@@ -1839,12 +1839,15 @@ handleIpc("lane:signin", async (_event, options) => {
   await startGateway();
   // Kiro asks how to sign in before it opens a page, and an IAM Identity
   // Center sign-in asks for the organization's Start URL and region too.
-  // Those answers travel with the request; the other upstreams ignore them.
+  // agy-cli's Google sign-in returns a code the page shows, which the window
+  // sends back in a second call. Those answers travel with the request.
   return control.signIn({
     site: options?.site,
     ...(options?.loginMethod ? { loginMethod: options.loginMethod } : {}),
     ...(options?.startUrl ? { startUrl: options.startUrl } : {}),
-    ...(options?.region ? { region: options.region } : {})
+    ...(options?.region ? { region: options.region } : {}),
+    ...(options?.addAccount ? { addAccount: true } : {}),
+    ...(options?.code ? { code: options.code } : {})
   });
 });
 // Account actions run against whichever Lane owns the gateway, so the list

@@ -92,7 +92,16 @@ export const ALLOW_HOSTS = new Map([
   ["api.modelarts-maas.com", "OfficeAce MaaS model catalogue and chat (not wired)"],
   // ---- Trae sign-in callback ----
   ["127.0.0.1", "loopback callback for the browser sign-in"],
-  ["localhost", "loopback callback for the browser sign-in"]
+  ["localhost", "loopback callback for the browser sign-in"],
+  // ---- agy-cli (Antigravity through the local CLI) ----
+  // The plugin itself talks to Google to read the signed-in account's email
+  // and, on a machine without the CLI, to download Google's own agy build;
+  // the model requests are made by the local `agy` process. The install and
+  // update links are Google's own Antigravity pages.
+  ["www.googleapis.com", "Google userinfo (the signed-in account's email)"],
+  ["storage.googleapis.com", "agy CLI binary download (release manifest)"],
+  ["antigravity.google", "Antigravity install page and install scripts"],
+  ["antigravity-cli-auto-updater-974169037036.us-central1.run.app", "agy CLI update manifest"]
 ]);
 
 // Domain families each provider owns. A host under one of these is treated as
@@ -141,7 +150,10 @@ export const VENDOR_FAMILIES = [
   // its `view.awsapps.com` console), whose id is only known after the Start URL
   // is typed. AWS's own domain, so the family keeps a valid instance from
   // reading as a third party.
-  "awsapps.com"
+  "awsapps.com",
+  // Google's API domain used for the account email read at sign-in. The agy
+  // binary runs outside Lane's fetch, so its own traffic is not in this scope.
+  "googleapis.com"
 ];
 
 /** True when `host` equals, or is a subdomain of, one of `families`. */

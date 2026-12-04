@@ -385,6 +385,15 @@
                   <label>AWS 区域<input type="text" id="kiro-region" placeholder="us-east-1" autocomplete="off" spellcheck="false"></label>
                   <button class="primary" id="kiro-enterprise-go">继续登录</button>
                 </div>
+                <!-- Antigravity through the local agy CLI: agy's own Google
+                     sign-in, or another account in its own home. The Google
+                     page shows a code that is pasted back here. -->
+                <button data-agy-method="google"><img src="assets/agy-cli-official-256.png" alt=""><span><b>Antigravity · 本机 agy CLI</b><small>用 agy 自己的 Google 登录</small></span></button>
+                <button data-agy-method="add"><img src="assets/agy-cli-official-256.png" alt=""><span><b>Antigravity · 添加账号</b><small>另一个 Google 账号（独立 agy 目录）</small></span></button>
+                <div class="kiro-enterprise" id="agy-code" hidden>
+                  <label>Google 登录验证码<input type="text" id="agy-code-input" placeholder="粘贴登录页显示的验证码或整段地址" autocomplete="off" spellcheck="false"></label>
+                  <button class="primary" id="agy-code-go">继续登录</button>
+                </div>
               </div>
             </div>
             <button class="ghost" id="refresh-accounts">↻ 刷新</button>
@@ -453,6 +462,7 @@
                 <button type="button" role="menuitemradio" data-value="qoder" aria-checked="false"><img src="assets/qoder-official-256.png" alt=""><span><b>Qoder</b><small>Qoder / Qoder CN</small></span></button>
                 <button type="button" role="menuitemradio" data-value="codearts" aria-checked="false"><img src="assets/codearts-official.svg" alt=""><span><b>CodeArts</b><small>华为云码道</small></span></button>
                 <button type="button" role="menuitemradio" data-value="kiro" aria-checked="false"><img src="assets/kiro-official.svg" alt=""><span><b>Kiro</b><small>kiro.dev</small></span></button>
+                <button type="button" role="menuitemradio" data-value="agy-cli" aria-checked="false"><img src="assets/agy-cli-official-256.png" alt=""><span><b>Antigravity (agy CLI)</b><small>本机 agy</small></span></button>
               </div>
             </span>
             <span class="model-head-filter dsh-select" id="model-context-filter" data-value="900k">
@@ -568,7 +578,7 @@
 
       <section class="view" id="view-plugins">
         <div class="heading-row">
-          <div><div class="eyebrow">插件</div><h1>上游协议插件</h1><p class="sub">查看 WorkBuddy、Trae、Qoder、CodeArts 与 Kiro 插件版本，检查并更新。</p></div>
+          <div><div class="eyebrow">插件</div><h1>上游协议插件</h1><p class="sub">查看 WorkBuddy、Trae、Qoder、CodeArts、Kiro 与 Antigravity（agy CLI）插件版本，检查并更新。</p></div>
           <div class="heading-actions">
             <label class="switch small" data-tip="自动更新前先做域名和路径审查"><input type="checkbox" id="plugin-auto"><span></span></label>
             <span class="soft-label">自动更新</span>
@@ -866,7 +876,7 @@
           <footer class="sheet-foot">
             <div class="sheet-foot-main">
               <span class="overline">LANE DESKTOP</span>
-              <p>WorkBuddy、Trae、Qoder、CodeArts、Kiro、Codex、Claude Desktop、ZCode 与 DeepSeek Harness 的本地路由。</p>
+              <p>WorkBuddy、Trae、Qoder、CodeArts、Kiro、Antigravity（agy CLI）、Codex、Claude Desktop、ZCode 与 DeepSeek Harness 的本地路由。</p>
             </div>
             <div class="about-side">
               <span class="about-version" id="app-version">—</span>

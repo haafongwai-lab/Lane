@@ -67,12 +67,12 @@ export function renderAccounts() {
     const tags = [
       account.enterpriseId ? '<em class="tag-soft">企业</em>' : "",
       account.site === "workbuddy-ai" ? '<em class="tag-soft">海外</em>' : "",
-      (account.provider === "trae" || account.provider === "qoder" || account.provider === "codearts" || account.provider === "kiro") ? `<em class="tag-soft">${upstreamLabel(account)}</em>` : "",
+      (account.provider === "trae" || account.provider === "qoder" || account.provider === "codearts" || account.provider === "kiro" || account.provider === "agy-cli") ? `<em class="tag-soft">${upstreamLabel(account)}</em>` : "",
       routable ? "" : '<em class="tag-soft">不供模型</em>'
     ].filter(Boolean).join("");
     return `
     <div class="account-row" data-id="${esc(account.id)}">
-      <div class="account-avatar${account.provider === "qoder" || account.provider === "codearts" || account.provider === "kiro" ? " tile" : ""}"><img src="${upstreamIcon(account)}" alt=""></div>
+      <div class="account-avatar${account.provider === "qoder" || account.provider === "codearts" || account.provider === "kiro" || account.provider === "agy-cli" ? " tile" : ""}"><img src="${upstreamIcon(account)}" alt=""></div>
       <div class="account-main">
         <div class="account-title"><b>${esc(shownName(account))}</b>${tags}</div>
         <div class="account-meta">
@@ -237,9 +237,24 @@ async function accountAction(action, id, options = {}) {
 }
 
 async function signIn(site = "workbuddy", inputs = {}) {
-    const siteNames = { "workbuddy": "WorkBuddy", "workbuddy-ai": "WorkBuddy AI", "trae-cn": "Trae CN", "trae-global": "Trae Global", "qoder": "Qoder", "qoder-cn": "Qoder CN", "codearts": "CodeArts", "codearts-intl": "CodeArts 国际站", "kiro": "Kiro" };
+    const siteNames = { "workbuddy": "WorkBuddy", "workbuddy-ai": "WorkBuddy AI", "trae-cn": "Trae CN", "trae-global": "Trae Global", "qoder": "Qoder", "qoder-cn": "Qoder CN", "codearts": "CodeArts", "codearts-intl": "CodeArts 国际站", "kiro": "Kiro", "agy-cli": "Antigravity (agy CLI)" };
   try {
+    // agy-cli's host hook installs Google's Antigravity CLI on first use; the
+    // download runs before the Google page opens, so say why the click waits.
+    if (site === "agy-cli" && !inputs.code) toast("正在准备 Antigravity CLI（首次使用会自动安装）…");
     const result = await window.lane.signIn({ site, ...inputs });
+    // agy-cli's Google sign-in opens a page and then waits for its code.
+    if (result.code) {
+      if (result.url) await window.lane.openURL(result.url);
+      const form = $("#agy-code");
+      if (form) {
+        form.hidden = false;
+        $("#agy-code-input")?.focus();
+      }
+      toast("已打开 Google 登录页，请把页面上的验证码粘贴回来");
+      return;
+    }
+    closeAddMenu();
     if (result.url) await window.lane.openURL(result.url);
     toast(`已打开 ${siteNames[site] || site} 登录页，完成后会自动更新状态`);
   } catch (error) {
@@ -255,6 +270,16 @@ function closeAddMenu() {
   $("#add-menu").hidden = true;
   const enterprise = $("#kiro-enterprise");
   if (enterprise) enterprise.hidden = true;
+  const code = $("#agy-code");
+  if (code) code.hidden = true;
+}
+
+async function completeAgyCode(code) {
+  try {
+    await window.lane.signIn({ site: "agy-cli", code });
+  } catch (error) {
+    toast(`登录失败：${error.message}`, true);
+  }
 }
 
 function kiroEnterpriseInputs() {
@@ -281,6 +306,23 @@ $("#add-menu").addEventListener("click", (event) => {
     if (!inputs) return;
     closeAddMenu();
     signIn("kiro", inputs);
+    return;
+  }
+  if (event.target.closest("#agy-code")) {
+    if (!event.target.closest("#agy-code-go")) return;
+    const code = String($("#agy-code-input")?.value || "").trim();
+    if (!code) {
+      toast("请粘贴 Google 登录页上的验证码", true);
+      return;
+    }
+    closeAddMenu();
+    completeAgyCode(code);
+    return;
+  }
+  const agy = event.target.closest("button[data-agy-method]");
+  if (agy) {
+    // Keep the menu open: a first sign-in reveals the code field under its row.
+    signIn("agy-cli", agy.dataset.agyMethod === "add" ? { addAccount: true } : {});
     return;
   }
   const kiro = event.target.closest("button[data-kiro-method]");

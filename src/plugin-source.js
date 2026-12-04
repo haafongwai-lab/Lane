@@ -17,6 +17,9 @@ export function hostsInSource(text) {
       const host = new URL(match[0]).hostname.toLowerCase();
       if (host === "github.com" || host.endsWith(".github.com")) continue;
       if (host === "registry.npmjs.org" || host === "www.npmjs.com") continue;
+      // Documentation examples are not traffic (the agy-cli README uses
+      // example.com in a sample, and its helpers carry the same shape).
+      if (host === "example.com" || host.endsWith(".example.com")) continue;
       hosts.add(host);
     } catch {}
   }

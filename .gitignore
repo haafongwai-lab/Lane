@@ -3,6 +3,7 @@ dist/
 build-tmp/
 # ad-hoc electron-builder output directories used when dist/ was locked
 build-*/
+dist-fix*/
 .electron-dist/
 deliver/
 .lane/

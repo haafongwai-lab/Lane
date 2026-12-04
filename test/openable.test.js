@@ -83,6 +83,7 @@ test("the allowlist is exactly the named hosts and the two families", () => {
   assert.deepEqual(
     [...openableHosts].sort(),
     [
+      "accounts.google.com",
       "app.kiro.dev",
       "auth.huaweicloud.com",
       "codearts.ap-southeast-1.huaweicloud.com",

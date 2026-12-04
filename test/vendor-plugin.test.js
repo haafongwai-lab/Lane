@@ -18,6 +18,7 @@ const ROOT = path.join(HERE, "..");
 const VENDOR = path.join(ROOT, "vendor/workbuddy-auth");
 const TRAE_VENDOR = path.join(ROOT, "vendor/trae-auth");
 const QODER_VENDOR = path.join(ROOT, "vendor/qoder-auth");
+const AGY_CLI_VENDOR = path.join(ROOT, "vendor/agy-cli-auth");
 const ORIGINALS = path.join(ROOT, "vendor/originals");
 const read = (p) => fs.readFileSync(p, "utf8");
 const sha256 = (b) => crypto.createHash("sha256").update(b).digest("hex");
@@ -137,6 +138,53 @@ test("the Qoder copy exports the two factories Lane registers", async () => {
   // QwenWork's factories are in the bundle but Lane must not register them.
   const qoder = read(path.join(ROOT, "src/qoder.js"));
   assert.doesNotMatch(qoder, /QwenWorkAuthPlugin|QwenWorkEnterpriseAuthPlugin/);
+});
+
+test("the agy-cli copy is traceable to its upstream commit and records its one local patch", () => {
+  const vendor = AGY_CLI_VENDOR;
+  const notice = read(path.join(vendor, "NOTICE.md"));
+  // Not on npm (404 in both registries), so the provenance is the commit and
+  // the per-file SHA-256s, the same rule the CodeArts copy follows.
+  assert.match(notice, /0\.1\.205/);
+  assert.match(notice, /5176678054ea5ad4c5d074063583f84748b4f733/);
+  assert.match(notice, /not published on npm/);
+  assert.match(notice, /Local modifications/);
+  // The one local change: honor Lane's prebuilt nc.exe instead of requiring a
+  // Bun host. The notice records it as a bullet, not "None."
+  assert.doesNotMatch(notice, /^None\.\s*$/m);
+  assert.match(notice, /`index\.mjs`.*AGY_BRIDGE_NC_EXE/);
+  for (const name of ["index.mjs", "package.json", "opencode.mjs", "LICENSE"]) {
+    const sha = sha256(fs.readFileSync(path.join(vendor, name)));
+    assert.ok(notice.includes(sha), `${name}'s SHA-256 is recorded in NOTICE.md`);
+  }
+  assert.ok(fs.existsSync(path.join(vendor, "NOTICE.upstream.md")), "the upstream notice is kept");
+  const pkg = JSON.parse(read(path.join(vendor, "package.json")));
+  assert.equal(pkg.version, "0.1.205");
+  assert.equal(pkg.license, "MIT");
+  assert.match(read(path.join(ROOT, "THIRD_PARTY_NOTICES.md")), /opencode-agy-cli-auth/);
+});
+
+test("Lane ships the nc.exe shim that the agy-cli plugin uses on Windows", () => {
+  const shim = path.join(ROOT, "vendor/lane-nc");
+  assert.ok(fs.statSync(path.join(shim, "nc.exe")).size > 0, "nc.exe is present");
+  const notice = read(path.join(shim, "NOTICE.md"));
+  assert.match(notice, /nc\.exe/);
+  assert.match(notice, /csc\.exe/);
+  assert.ok(notice.includes(sha256(fs.readFileSync(path.join(shim, "nc.exe")))), "nc.exe's SHA-256 is recorded");
+  assert.match(read(path.join(ROOT, "src/agy-cli.js")), /AGY_BRIDGE_NC_EXE/);
+  // The vendored plugin must actually read the override.
+  assert.match(read(path.join(AGY_CLI_VENDOR, "index.mjs")), /process\.env\.AGY_BRIDGE_NC_EXE/);
+});
+
+test("the agy-cli copy exports the plugin Lane registers, and Lane loads it by path", async () => {
+  const mod = await import(pathToFileURL(path.join(AGY_CLI_VENDOR, "index.mjs")).href);
+  assert.equal(typeof mod.AntigravityBridgePlugin, "function");
+  const source = read(path.join(ROOT, "src/agy-cli.js"));
+  assert.match(source, /pluginEntryUrl\("agy-cli-auth", this\.env\)/);
+  assert.match(source, /AntigravityBridgePlugin/);
+  assert.doesNotMatch(source, /@magpie-community\/opencode-agy-cli-auth/);
+  // The plugin answers Anthropic Messages, so Lane reuses the Kiro seam.
+  assert.match(read(path.join(ROOT, "src/agy-cli.js")), /chatToMessages/);
 });
 
 test("the CodeArts copy is traceable to its upstream commit", () => {

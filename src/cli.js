@@ -1,3 +1,4 @@
+import { createInterface } from "node:readline/promises";
 import { createServer } from "./server.js";
 import { DEFAULT_HOST, DEFAULT_PORT, assertLoopbackHost, dataDir, gatewayBase, parseAddress } from "./config.js";
 import { claimOwnership, releaseOwnership } from "./owner.js";
@@ -25,8 +26,9 @@ function usage() {
   lane disconnect zcode
   lane autostart install [--addr 127.0.0.1:3426]
   lane autostart uninstall
-  lane login [--site workbuddy|workbuddy-ai|trae-cn|trae-global|qoder|qoder-cn|codearts|codearts-intl|kiro]
+  lane login [--site workbuddy|workbuddy-ai|trae-cn|trae-global|qoder|qoder-cn|codearts|codearts-intl|kiro|agy-cli]
     [--method portal|builderid|enterprise] [--start-url <url>] [--region <region>]
+    [--code <code>] [--add]
   lane logout
   lane accounts
   lane use <account>
@@ -144,24 +146,44 @@ async function doctor() {
 }
 
 async function login(options = {}) {
-  const site = ["workbuddy-ai", "trae-cn", "trae-global", "qoder", "qoder-cn", "codearts", "codearts-intl", "kiro"].includes(options.site) ? options.site : "workbuddy";
+  const site = ["workbuddy-ai", "trae-cn", "trae-global", "qoder", "qoder-cn", "codearts", "codearts-intl", "kiro", "agy-cli"].includes(options.site) ? options.site : "workbuddy";
   const provider = new ProviderRouter();
   await provider.init();
   // Kiro asks which way to sign in before it opens a page: its portal (Google,
   // GitHub and the other Kiro methods), AWS Builder ID, or an organization's
   // IAM Identity Center — and the last needs the organization's Start URL and
   // region. The flags answer those; a login with none gets Kiro's portal.
+  // agy-cli asks nothing before it starts: its Google sign-in opens a link and
+  // then waits for the code that page shows, read here.
   const inputs = site === "kiro"
     ? {
       loginMethod: options.method || "",
       startUrl: options.startUrl || "",
       region: options.region || ""
     }
-    : {};
+    : site === "agy-cli"
+      ? { addAccount: options.add === true || options.method === "add" }
+      : {};
   const result = await provider.authorize(site, inputs);
-  console.log(`Open this URL and sign in:\n${result.url}\n`);
+  if (result.url) console.log(`Open this URL and sign in:\n${result.url}\n`);
   console.log(result.instructions || "Waiting for sign-in...");
-  const auth = await provider.finishSignIn(result, site);
+  let auth;
+  if (result.method === "code") {
+    let code = options.code || "";
+    if (!code) {
+      const rl = createInterface({ input: process.stdin, output: process.stdout });
+      try {
+        code = (await rl.question("Paste the code the sign-in page shows: ")).trim();
+      } finally {
+        rl.close();
+      }
+    }
+    auth = await result.callback(code);
+    if (auth?.type !== "success") throw new Error(auth?.error || "sign-in failed");
+    auth = await provider.finishSignIn(result, site, auth);
+  } else {
+    auth = await provider.finishSignIn(result, site);
+  }
   console.log(JSON.stringify({
     ok: true,
     account: auth.accountId,
@@ -324,7 +346,9 @@ async function main() {
       site: argValue(args, "--site"),
       method: argValue(args, "--method"),
       startUrl: argValue(args, "--start-url"),
-      region: argValue(args, "--region")
+      region: argValue(args, "--region"),
+      code: argValue(args, "--code"),
+      add: args.includes("--add")
     });
   }
   if (command === "logout") return logout();

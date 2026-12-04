@@ -164,7 +164,8 @@ const MODEL_FILTERS = [
       trae: "模型：Trae",
       qoder: "模型：Qoder",
       codearts: "模型：CodeArts",
-      kiro: "模型：Kiro"
+      kiro: "模型：Kiro",
+      "agy-cli": "模型：Antigravity (agy CLI)"
     }
   },
   {

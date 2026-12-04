@@ -477,6 +477,7 @@ export function providerOfSite(site) {
   if (value.startsWith("qoder")) return "qoder";
   if (value.startsWith("codearts")) return "codearts";
   if (value === "kiro") return "kiro";
+  if (value === "agy-cli") return "agy-cli";
   return "workbuddy";
 }
 
@@ -538,8 +539,9 @@ export function publicAccount(account) {
  * Each provider keeps its realm in the site field. WorkBuddy ships as two
  * builds (domestic and international); Trae likewise has trae-cn and
  * trae-global; CodeArts has a mainland station and an international one;
- * Kiro is one upstream with no stations, so its site names the provider.
- * Anything written before this existed is domestic WorkBuddy.
+ * Kiro is one upstream with no stations, so its site names the provider;
+ * agy-cli likewise names its provider. Anything written before this existed
+ * is domestic WorkBuddy.
  */
 export const SITES = [
   "workbuddy",
@@ -550,7 +552,8 @@ export const SITES = [
   "qoder-cn",
   "codearts",
   "codearts-intl",
-  "kiro"
+  "kiro",
+  "agy-cli"
 ];
 
 export function normalizeSite(site) {

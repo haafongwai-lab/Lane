@@ -669,20 +669,40 @@ export function createControlCenter({
      * one joins the list. It becomes the route only when nothing else is.
      */
     async signIn(options = {}) {
-      const site = ["workbuddy-ai", "trae-cn", "trae-global", "qoder", "qoder-cn", "codearts", "codearts-intl", "kiro"].includes(options.site)
+      const site = ["workbuddy-ai", "trae-cn", "trae-global", "qoder", "qoder-cn", "codearts", "codearts-intl", "kiro", "agy-cli"].includes(options.site)
         ? options.site
         : "workbuddy";
       // Kiro asks which way to sign in before it opens a page, and an IAM
       // Identity Center sign-in asks for the organization's Start URL and
       // region too. The answers travel with the request; a caller that sends
-      // none gets Kiro's own portal, which needs none.
+      // none gets Kiro's own portal, which needs none. agy-cli asks nothing
+      // before its Google sign-in; its second method adds another account.
       const inputs = site === "kiro"
         ? {
           loginMethod: options.loginMethod || options.method || "",
           startUrl: options.startUrl || "",
           region: options.region || ""
         }
-        : {};
+        : site === "agy-cli"
+          ? { addAccount: options.addAccount === true || options.method === "add" }
+          : {};
+      // agy-cli's Google sign-in is a code flow: the first call returns the
+      // URL and leaves the plugin waiting; the window sends the code back
+      // here in a second call. The pending entry keeps the live result.
+      if (options.code && site === "agy-cli") {
+        const waiting = signInPending.get(site);
+        if (!waiting?.result) throw new Error("没有等待验证码的 agy 登录");
+        const auth = await waiting.result.callback(String(options.code));
+        if (auth?.type !== "success") {
+          signInError = auth?.error || "agy-cli sign-in failed";
+          throw new Error(signInError);
+        }
+        const account = await waiting.instance.finishSignIn(waiting.result, site, auth);
+        clearTimeout(waiting.pendingTimeout);
+        if (signInPending.get(site) === waiting) signInPending.delete(site);
+        onSignIn(null, null);
+        return { pending: true, done: true, url: "", site, account: account?.id || "" };
+      }
       // One sign-in per site, and the slot is taken before the first await:
       // the old check-then-set let two clicks start two browser flows, and the
       // first flow's finally then cleared the slot while the second was still
@@ -715,6 +735,7 @@ export function createControlCenter({
       let result;
       try {
         instance = await getProvider();
+        entry.instance = instance;
         result = await instance.authorize(site, inputs);
       } catch (error) {
         settle(null);
@@ -734,6 +755,13 @@ export function createControlCenter({
       }
       settle(result);
       signInError = "";
+      entry.pendingTimeout = pendingTimeout;
+      // agy-cli's Google sign-in waits for a code the page shows; the window
+      // sends it back through signIn({site:"agy-cli", code}). Do not start the
+      // callback here: it would reject with no code and end agy's login.
+      if (result.method === "code") {
+        return { pending: true, url: result.url || "", site, instructions: result.instructions || "", code: true };
+      }
       // No event is sent for the start: the window that asked for the sign-in
       // already opens the URL from this call's return value, and an event
       // here would read as "signed in" before the browser is even open.

@@ -36,6 +36,9 @@
     "appId": "local.lane.desktop",
     "productName": "Lane",
     "asar": true,
+    "asarUnpack": [
+      "vendor/lane-nc/**"
+    ],
     "electronFuses": {
       "runAsNode": false,
       "enableNodeOptionsEnvironmentVariable": false,

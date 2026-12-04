@@ -186,7 +186,7 @@ function render() {
   // flat logo on a transparent square, and Kiro's is its own "K" on a square,
   // so both want the same square slot.
   $("#provider-logo").parentElement?.classList.toggle("tile",
-    shownMark?.provider === "qoder" || shownMark?.provider === "codearts" || shownMark?.provider === "kiro");
+    shownMark?.provider === "qoder" || shownMark?.provider === "codearts" || shownMark?.provider === "kiro" || shownMark?.provider === "agy-cli");
   // The subtitle names the account being shown, never the gateway. Falling
   // back to `state.snapshot.domain` printed the ROUTE account's host under a
   // different account's name — a CodeArts account was drawn as

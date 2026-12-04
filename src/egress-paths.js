@@ -91,9 +91,11 @@ export const KNOWN_PATHS = new Map([
   ["/v1/claw/client-permission-validate", "OfficeAce CLAW permission check (bundle only)"],
   ["/v2/models", "OfficeAce MaaS model registry (bundle only)"],
   // ---- Kiro ----
-  ["/messages", "chat through the Kiro plugin's Messages loader"],
+  ["/messages", "chat through Kiro's or agy-cli's Anthropic Messages loader"],
   ["/generateAssistantResponse", "Kiro's own chat API, reached by the plugin"],
   ["/signin/callback", "loopback callback for Kiro's own sign-in page"],
+  // ---- agy-cli ----
+  ["/oauth2/v2/userinfo", "Google account email (read once at sign-in)"],
   // ---- OpenAI-shaped loader surface ----
   ["/v1/chat/completions", "chat completion through the plugin loader"],
   ["/v1/models", "model list through the plugin loader"],

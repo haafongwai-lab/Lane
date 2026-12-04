@@ -13,7 +13,8 @@
  * Cloud's international login (`auth.huaweicloud.com`) first, and Kiro
  * `https://app.kiro.dev/signin?...` — or, for an AWS sign-in, the
  * organization's own Start URL under `*.awsapps.com` and the region's OIDC
- * authorize page under `oidc.<region>.amazonaws.com`.
+ * authorize page under `oidc.<region>.amazonaws.com`. agy-cli opens Google's
+ * own consent page (`accounts.google.com`) for agy's sign-in.
  * API traffic goes to the providers' own gateways. The check-in card links
  * the project's own repository, so github.com is openable too. Anything else
  * is refused.
@@ -42,6 +43,8 @@ const OPENABLE_HOSTS = new Set([
   // the OIDC endpoint carry a per-account name in front of the domain.
   "app.kiro.dev",
   "view.awsapps.com",
+  // agy-cli's sign-in opens Google's consent page.
+  "accounts.google.com",
   "github.com"
 ]);
 
