@@ -83,7 +83,7 @@ test("the router creates the agy-cli provider", async (t) => {
   const env = await envFor(t);
   const stub = { accounts: async () => [], init: async () => {} };
   const r = new ProviderRouter({ env, workbuddy: stub, trae: stub, qoder: stub, codearts: stub, kiro: stub });
-  assert.deepEqual(Object.keys(r.providers), ["workbuddy", "trae", "qoder", "codearts", "kiro", "agy-cli"]);
+  assert.deepEqual(Object.keys(r.providers), ["workbuddy", "trae", "qoder", "codearts", "kiro", "agy-cli", "raccoon"]);
   assert.equal(r.providerNamed("agy-cli"), r.providers["agy-cli"]);
 });
 

@@ -86,6 +86,15 @@ export function resetAtOf(message, now = Date.now()) {
 export function freeAllowance(usage, rows = [], { now = Date.now(), accountId = "" } = {}) {
   if (!usage || usage.error) return null;
   if (!FREE_PLAN.test(String(usage.plan || "").trim())) return null;
+  // This card describes WorkBuddy's Free plan, and WorkBuddy is the only
+  // upstream whose windows carry the `notModels` list that says which models
+  // are uncharged. Another upstream's plan can also read "Free" — Raccoon's
+  // does, whenever the account holds no Pro entitlement — and accepting that
+  // would draw a WorkBuddy-shaped card (and count every model as free) over a
+  // Raccoon account. The window marker is what tells them apart.
+  const declaresFreeModels = (Array.isArray(usage.windows) ? usage.windows : [])
+    .some((item) => Array.isArray(item?.notModels));
+  if (!declaresFreeModels) return null;
 
   // `accountId` scopes the refusal state, not the traffic totals. A 429 on
   // one account must not mark another account's free models exhausted, but

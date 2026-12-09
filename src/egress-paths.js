@@ -96,6 +96,20 @@ export const KNOWN_PATHS = new Map([
   ["/signin/callback", "loopback callback for Kiro's own sign-in page"],
   // ---- agy-cli ----
   ["/oauth2/v2/userinfo", "Google account email (read once at sign-in)"],
+  // ---- Raccoon (商汤小浣熊) ----
+  // One service host; the doors below are the plugin's whole surface.
+  ["/api/web/llm/v2/chat/completions", "chat completion"],
+  ["/api/web/llm/v2/model_catalog", "model catalogue (context, limits, thinking levels, rate)"],
+  ["/api/web/auth/v1/user_info", "account phone number, read once for the card's name"],
+  ["/api/web/auth/v1/login_with_authorization_code", "browser sign-in code exchange"],
+  ["/api/web/auth/v1/entitlement_info", "plan (Pro / Free) and its end date"],
+  ["/api/web/points/v1/balance", "credits balance"],
+  ["/api/web/points/v1/bills", "credit income bills (v1, only behind v2)"],
+  ["/api/web/points/v2/bills", "credit income bills the card's daily pool is read from"],
+  ["/api/web/office/v3/setting_info", "the vendor's own daily-grant trigger (opening the client calls it)"],
+  ["/api/web/desktop/v1/login/points/grant", "one-time desktop onboarding grant"],
+  ["/code/authorize", "browser sign-in page"],
+  ["/auth/callback", "loopback callback for the browser sign-in"],
   // ---- OpenAI-shaped loader surface ----
   ["/v1/chat/completions", "chat completion through the plugin loader"],
   ["/v1/models", "model list through the plugin loader"],

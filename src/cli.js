@@ -26,9 +26,9 @@ function usage() {
   lane disconnect zcode
   lane autostart install [--addr 127.0.0.1:3426]
   lane autostart uninstall
-  lane login [--site workbuddy|workbuddy-ai|trae-cn|trae-global|qoder|qoder-cn|codearts|codearts-intl|kiro|agy-cli]
+  lane login [--site workbuddy|workbuddy-ai|trae-cn|trae-global|qoder|qoder-cn|codearts|codearts-intl|kiro|agy-cli|raccoon]
     [--method portal|builderid|enterprise] [--start-url <url>] [--region <region>]
-    [--code <code>] [--add]
+    [--code <code>] [--add] [--desktop]
   lane logout
   lane accounts
   lane use <account>
@@ -146,7 +146,7 @@ async function doctor() {
 }
 
 async function login(options = {}) {
-  const site = ["workbuddy-ai", "trae-cn", "trae-global", "qoder", "qoder-cn", "codearts", "codearts-intl", "kiro", "agy-cli"].includes(options.site) ? options.site : "workbuddy";
+  const site = ["workbuddy-ai", "trae-cn", "trae-global", "qoder", "qoder-cn", "codearts", "codearts-intl", "kiro", "agy-cli", "raccoon"].includes(options.site) ? options.site : "workbuddy";
   const provider = new ProviderRouter();
   await provider.init();
   // Kiro asks which way to sign in before it opens a page: its portal (Google,
@@ -154,7 +154,8 @@ async function login(options = {}) {
   // IAM Identity Center — and the last needs the organization's Start URL and
   // region. The flags answer those; a login with none gets Kiro's portal.
   // agy-cli asks nothing before it starts: its Google sign-in opens a link and
-  // then waits for the code that page shows, read here.
+  // then waits for the code that page shows, read here. Raccoon's second
+  // method reads the local Raccoon client's own sign-in and opens no page.
   const inputs = site === "kiro"
     ? {
       loginMethod: options.method || "",
@@ -163,7 +164,9 @@ async function login(options = {}) {
     }
     : site === "agy-cli"
       ? { addAccount: options.add === true || options.method === "add" }
-      : {};
+      : site === "raccoon"
+        ? { desktop: options.desktop === true || options.method === "desktop" }
+        : {};
   const result = await provider.authorize(site, inputs);
   if (result.url) console.log(`Open this URL and sign in:\n${result.url}\n`);
   console.log(result.instructions || "Waiting for sign-in...");
@@ -348,7 +351,10 @@ async function main() {
       startUrl: argValue(args, "--start-url"),
       region: argValue(args, "--region"),
       code: argValue(args, "--code"),
-      add: args.includes("--add")
+      add: args.includes("--add"),
+      // Raccoon's second method reads the local client's own sign-in instead
+      // of opening a page; `--method desktop` is the same answer.
+      desktop: args.includes("--desktop")
     });
   }
   if (command === "logout") return logout();

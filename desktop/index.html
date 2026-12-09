@@ -394,6 +394,11 @@
                   <label>Google 登录验证码<input type="text" id="agy-code-input" placeholder="粘贴登录页显示的验证码或整段地址" autocomplete="off" spellcheck="false"></label>
                   <button class="primary" id="agy-code-go">继续登录</button>
                 </div>
+                <!-- SenseTime Raccoon (商汤小浣熊) has one service, so one row
+                     for the browser flow and one for the desktop app's own
+                     live session, which opens no page at all. -->
+                <button data-site="raccoon"><img src="assets/raccoon-official.svg" alt=""><span><b>商汤小浣熊</b><small>Raccoon · xiaohuanxiong.com</small></span></button>
+                <button data-raccoon-desktop="1"><img src="assets/raccoon-official.svg" alt=""><span><b>商汤小浣熊 · 本机客户端</b><small>读取本机小浣熊的登录态</small></span></button>
               </div>
             </div>
             <button class="ghost" id="refresh-accounts">↻ 刷新</button>
@@ -463,6 +468,7 @@
                 <button type="button" role="menuitemradio" data-value="codearts" aria-checked="false"><img src="assets/codearts-official.svg" alt=""><span><b>CodeArts</b><small>华为云码道</small></span></button>
                 <button type="button" role="menuitemradio" data-value="kiro" aria-checked="false"><img src="assets/kiro-official.svg" alt=""><span><b>Kiro</b><small>kiro.dev</small></span></button>
                 <button type="button" role="menuitemradio" data-value="agy-cli" aria-checked="false"><img src="assets/agy-cli-official-256.png" alt=""><span><b>Antigravity (agy CLI)</b><small>本机 agy</small></span></button>
+                <button type="button" role="menuitemradio" data-value="raccoon" aria-checked="false"><img src="assets/raccoon-official.svg" alt=""><span><b>商汤小浣熊</b><small>Raccoon</small></span></button>
               </div>
             </span>
             <span class="model-head-filter dsh-select" id="model-context-filter" data-value="900k">
@@ -578,7 +584,7 @@
 
       <section class="view" id="view-plugins">
         <div class="heading-row">
-          <div><div class="eyebrow">插件</div><h1>上游协议插件</h1><p class="sub">查看 WorkBuddy、Trae、Qoder、CodeArts、Kiro 与 Antigravity（agy CLI）插件版本，检查并更新。</p></div>
+          <div><div class="eyebrow">插件</div><h1>上游协议插件</h1><p class="sub">查看插件版本，检查并更新</p></div>
           <div class="heading-actions">
             <label class="switch small" data-tip="自动更新前先做域名和路径审查"><input type="checkbox" id="plugin-auto"><span></span></label>
             <span class="soft-label">自动更新</span>

@@ -50,7 +50,7 @@ test("a backup of the same version is dropped, not restored", async (t) => {
 
   const info = await rollbackPlugin(key, env);
   assert.equal(info.installed, false, "falls back to the built-in copy");
-  assert.equal(info.version, "0.2.64", "the shipped version, which is older than what was installed");
+  assert.equal(info.version, "0.2.65", "the shipped version, which is older than what was installed");
 
   // The unhelpful backup is gone, so a later rollback is still a real one.
   const leftover = await fs.readdir(path.join(base, ".backup")).catch(() => []);

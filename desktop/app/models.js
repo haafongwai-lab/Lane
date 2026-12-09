@@ -165,7 +165,8 @@ const MODEL_FILTERS = [
       qoder: "模型：Qoder",
       codearts: "模型：CodeArts",
       kiro: "模型：Kiro",
-      "agy-cli": "模型：Antigravity (agy CLI)"
+      "agy-cli": "模型：Antigravity (agy CLI)",
+      raccoon: "模型：商汤小浣熊"
     }
   },
   {

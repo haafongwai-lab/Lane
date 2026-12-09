@@ -183,10 +183,10 @@ function render() {
   // Qoder ships a rounded-square tile; clipping it into the circular slot
   // the other upstreams use would cut its corners off, so the node swaps to
   // the same rounded-square box for that provider. CodeArts' mark is Huawei's
-  // flat logo on a transparent square, and Kiro's is its own "K" on a square,
-  // so both want the same square slot.
+  // flat logo on a transparent square, Kiro's is its own "K" on a square, and
+  // Raccoon's is a bare transparent drawing, so all three want that slot too.
   $("#provider-logo").parentElement?.classList.toggle("tile",
-    shownMark?.provider === "qoder" || shownMark?.provider === "codearts" || shownMark?.provider === "kiro" || shownMark?.provider === "agy-cli");
+    shownMark?.provider === "qoder" || shownMark?.provider === "codearts" || shownMark?.provider === "kiro" || shownMark?.provider === "agy-cli" || shownMark?.provider === "raccoon");
   // The subtitle names the account being shown, never the gateway. Falling
   // back to `state.snapshot.domain` printed the ROUTE account's host under a
   // different account's name — a CodeArts account was drawn as

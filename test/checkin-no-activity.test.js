@@ -123,3 +123,35 @@ test("a genuine failure is still a failure, and still retried", async (t) => {
   assert.equal(results[0].error, "network unreachable");
   assert.ok(results[0].nextTryAt, "a transient failure is retried");
 });
+
+test("credits only a person can claim are neither done nor failed", async (t) => {
+  const env = await envFor(t);
+  // Raccoon 0.1.25 (plugins#2211): the day's credits are claimed by hand
+  // behind a captcha, and the plugin never claims them.
+  const hooks = {
+    auth: {
+      checkin: async () => ({
+        outcome: "captcha",
+        message: "今日每日积分待领取：请到客户端点「每日积分领取」"
+      })
+    }
+  };
+  const trae = stubProvider(TraeProvider, { hooks, site: "trae-cn" });
+  const { results } = await runCheckins({ provider: trae, env, force: true });
+  assert.equal(results[0].status, "manual", "a state of its own, not a failure");
+  assert.equal(results[0].error, "", "nothing went wrong, so there is no error text");
+  assert.match(results[0].message, /每日积分领取/);
+  assert.ok(results[0].nextTryAt, "asked again later, so it reads done once the user claimed");
+});
+
+test("an account that claimed by hand reads done at its next round", async (t) => {
+  const env = await envFor(t);
+  let answer = { outcome: "captcha", message: "今日每日积分待领取" };
+  const hooks = { auth: { checkin: async () => answer } };
+  const trae = stubProvider(TraeProvider, { hooks, site: "trae-cn" });
+  await runCheckins({ provider: trae, env, force: true });
+  answer = { outcome: "claimed", credit: 300, message: "今日积分 +300" };
+  const { results } = await runCheckins({ provider: trae, env, force: true });
+  assert.equal(results[0].status, "done");
+  assert.equal(results[0].reward, "300");
+});

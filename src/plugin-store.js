@@ -126,6 +126,16 @@ export const PLUGINS = {
     // registries answer 404), so there is no release to check for and no
     // tarball to verify. The vendored copy is the only source.
     published: false
+  },
+  "raccoon-auth": {
+    title: "Raccoon Auth",
+    packageName: "@magpie-community/opencode-raccoon-auth",
+    builtin: "raccoon-auth",
+    description: "商汤小浣熊（Raccoon, xiaohuanxiong.com）的登录、模型与请求适配",
+    // Like CodeArts and agy-cli, the package is in the upstream repository but
+    // not on npm (both registries answer 404), so there is no release to check
+    // for and no tarball to verify. The vendored copy is the only source.
+    published: false
   }
 };
 

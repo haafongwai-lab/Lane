@@ -1840,13 +1840,16 @@ handleIpc("lane:signin", async (_event, options) => {
   // Kiro asks how to sign in before it opens a page, and an IAM Identity
   // Center sign-in asks for the organization's Start URL and region too.
   // agy-cli's Google sign-in returns a code the page shows, which the window
-  // sends back in a second call. Those answers travel with the request.
+  // sends back in a second call. Raccoon's second method reads the desktop
+  // client's own sign-in instead of opening a page. Those answers travel with
+  // the request.
   return control.signIn({
     site: options?.site,
     ...(options?.loginMethod ? { loginMethod: options.loginMethod } : {}),
     ...(options?.startUrl ? { startUrl: options.startUrl } : {}),
     ...(options?.region ? { region: options.region } : {}),
     ...(options?.addAccount ? { addAccount: true } : {}),
+    ...(options?.desktop ? { desktop: true } : {}),
     ...(options?.code ? { code: options.code } : {})
   });
 });

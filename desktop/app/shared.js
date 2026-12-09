@@ -164,7 +164,7 @@ export function agentIcon(agent) {
   return AGENT_ICONS[agent] || "";
 }
 
-// Six upstreams now, each with its own sites. The label and the mark live
+// Seven upstreams now, each with its own sites. The label and the mark live
 // here so every card, row and picker names and draws the same account the
 // same way, instead of each call site repeating a two-way branch.
 const UPSTREAM_LABELS = {
@@ -177,7 +177,8 @@ const UPSTREAM_LABELS = {
   codearts: "CodeArts",
   "codearts-intl": "CodeArts 国际站",
   kiro: "Kiro",
-  "agy-cli": "Antigravity (agy CLI)"
+  "agy-cli": "Antigravity (agy CLI)",
+  raccoon: "商汤小浣熊"
 };
 export function upstreamLabel(account) {
   const site = String(account?.site || "");
@@ -188,6 +189,7 @@ export function upstreamLabel(account) {
   if (provider === "codearts") return "CodeArts";
   if (provider === "kiro") return "Kiro";
   if (provider === "agy-cli") return "Antigravity (agy CLI)";
+  if (provider === "raccoon") return "商汤小浣熊";
   return "WorkBuddy";
 }
 export function upstreamIcon(account) {
@@ -197,5 +199,8 @@ export function upstreamIcon(account) {
   if (provider === "codearts") return "assets/codearts-official.svg";
   if (provider === "kiro") return "assets/kiro-official.svg";
   if (provider === "agy-cli") return "assets/agy-cli-official-256.png";
+  // Raccoon's mark is a transparent line drawing, so it is drawn as a bare
+  // mark like CodeArts' and Kiro's rather than on a tile.
+  if (provider === "raccoon") return "assets/raccoon-official.svg";
   return "assets/workbuddy-official.svg";
 }

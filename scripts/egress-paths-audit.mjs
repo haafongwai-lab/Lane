@@ -28,6 +28,7 @@ const PLUGINS = [
   path.join(ROOT, "vendor/qoder-auth/index.mjs"),
   path.join(ROOT, "vendor/codearts-auth/index.mjs"),
   path.join(ROOT, "vendor/kiro-auth/index.mjs"),
+  path.join(ROOT, "vendor/raccoon-auth/index.mjs"),
   // agy-cli is many files; scan them all so a path in a helper is not missed.
   ...fs.readdirSync(path.join(ROOT, "vendor/agy-cli-auth"))
     .filter((name) => name.endsWith(".mjs"))

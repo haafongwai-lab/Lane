@@ -27,6 +27,7 @@ const PLUGINS = [
   path.join(ROOT, "vendor/qoder-auth/index.mjs"),
   path.join(ROOT, "vendor/codearts-auth/index.mjs"),
   path.join(ROOT, "vendor/kiro-auth/index.mjs"),
+  path.join(ROOT, "vendor/raccoon-auth/index.mjs"),
   // agy-cli is many files: its sign-in and installer helpers name hosts the
   // entry file alone does not.
   ...fs.readdirSync(path.join(ROOT, "vendor/agy-cli-auth"))

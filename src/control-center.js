@@ -669,7 +669,7 @@ export function createControlCenter({
      * one joins the list. It becomes the route only when nothing else is.
      */
     async signIn(options = {}) {
-      const site = ["workbuddy-ai", "trae-cn", "trae-global", "qoder", "qoder-cn", "codearts", "codearts-intl", "kiro", "agy-cli"].includes(options.site)
+      const site = ["workbuddy-ai", "trae-cn", "trae-global", "qoder", "qoder-cn", "codearts", "codearts-intl", "kiro", "agy-cli", "raccoon"].includes(options.site)
         ? options.site
         : "workbuddy";
       // Kiro asks which way to sign in before it opens a page, and an IAM
@@ -677,6 +677,7 @@ export function createControlCenter({
       // region too. The answers travel with the request; a caller that sends
       // none gets Kiro's own portal, which needs none. agy-cli asks nothing
       // before its Google sign-in; its second method adds another account.
+      // Raccoon's second method reads the desktop client's own sign-in.
       const inputs = site === "kiro"
         ? {
           loginMethod: options.loginMethod || options.method || "",
@@ -685,7 +686,9 @@ export function createControlCenter({
         }
         : site === "agy-cli"
           ? { addAccount: options.addAccount === true || options.method === "add" }
-          : {};
+          : site === "raccoon"
+            ? { desktop: options.desktop === true || options.method === "desktop" }
+            : {};
       // agy-cli's Google sign-in is a code flow: the first call returns the
       // URL and leaves the plugin waiting; the window sends the code back
       // here in a second call. The pending entry keeps the live result.
@@ -1066,8 +1069,8 @@ export function createControlCenter({
       report.ranges = RANGES.map(({ key, label, days }) => ({ key, label, days }));
       report.at = Date.now();
       // The trend counts requests per account per day. Every request names the
-      // account that served it, so this is exact for all four suppliers and
-      // needs no credit meter — some of them report no per-request charge.
+      // account that served it, so this is exact for every supplier and needs
+      // no credit meter — some of them report no per-request charge.
       const consumptionAccounts = typeof instance.routableAccounts === "function"
         ? await instance.routableAccounts().catch(() => [])
         : (await instance.accounts().catch(() => [])).filter((account) => account.routable === true && account.enabled);

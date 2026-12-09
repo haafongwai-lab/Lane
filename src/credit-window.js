@@ -32,6 +32,12 @@
 // its plan's grant, and the pools that lapse on their own dates.
 export const CREDIT_WINDOW_NAMES = {
   total: ["Total credits", "总积分"],
+  // Raccoon's daily check-in pool: 300 credits a day, each slice good for 7
+  // days, and the only balance there that lapses. It is a *slice* of the
+  // aggregate "Credits" window beside it, not another balance — so the
+  // aggregate is still the account's total, and this is what the card shows
+  // apart as the part about to be lost.
+  daily: ["Daily pool", "每日池"],
   plan: ["Credits", "基础积分包"],
   extra: ["Extra credits", "Add-on credits", "Shared credits", "Dedicated credits", "按需积分包", "赠送积分包"]
 };
@@ -95,6 +101,11 @@ export function creditWindowOf(usage) {
     }
   }
   if (plan) return plan;
+  // A build that reports only the daily pool (Raccoon answers it without an
+  // aggregate when the bills cannot account for the whole balance) still has
+  // a balance to show, and it is the only one there is.
+  const daily = firstOf(CREDIT_WINDOW_NAMES.daily);
+  if (daily) return daily;
   // Trae Global reports a dollar entitlement window rather than credits.
   const dollar = windows.find((item) => item?.unit === "usd" || item?.name === "Dollar Usage");
   if (dollar) return dollar;

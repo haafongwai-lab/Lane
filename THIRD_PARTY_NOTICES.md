@@ -9,11 +9,11 @@ with them.
 Lane uses a copy of `@magpie-community/opencode-workbuddy-auth` for WorkBuddy
 sign-in, token refresh, model discovery and request handling.
 
-- Version: `0.2.52`. `index.mjs` SHA-256 of the published file:
-  `4D0E5BF92F24E58A5BBF783D06C31C3F788C3206AAAD886C30DEEDB99BA1AAB4`; the copy
+- Version: `0.2.64`. `index.mjs` SHA-256 of the published file:
+  `82D8F0354EBF7C36E5FFFF7DAF07B7A9D05D160BB06B72573728BC9CC6C84927`; the copy
   Lane ships (same file plus the `modelTiers` → `tier` patch recorded in
   `vendor/workbuddy-auth/NOTICE.md`) has SHA-256
-  `59CB8CBD8DDED983E28E2C2C7806B4CB455D51452CFB4DF7F0E28BAEDD7DA570`
+  `7ADAB07F7774092D813AAE2C551E47441247460C2034A1F4DB6B5C0F94C37117`
 - License: MIT — see `vendor/workbuddy-auth/LICENSE`
   (Copyright (c) 2026 magpie-community contributors)
 - Upstream: <https://github.com/magpie-community/plugins/tree/main/packages/workbuddy>
@@ -79,11 +79,11 @@ The chat panel renders `$...$` and `$$...$$` math through a copy of KaTeX.
 Lane uses a copy of `@magpie-community/opencode-trae-auth` for Trae CN and
 Trae Global sign-in, model discovery, usage and chat requests.
 
-- Version: `0.2.64`. `index.mjs` SHA-256 of the published file:
-  `9BA05D1AF839C25717701779549B7CB6F71BB03214EAF9B436939F6BDF4D1092`; the copy
+- Version: `0.2.65`. `index.mjs` SHA-256 of the published file:
+  `2CEF4031E2D19C75F1B8D1D1FFD110044D308C6F1F798B4E35D6AC6FAF3B2C3E`; the copy
   Lane ships (same file plus the `needsSubscription` patch recorded in
   `vendor/trae-auth/NOTICE.md`) has SHA-256
-  `F512FA294469B92DECD08C00E37ABC798B64A15C31CA21B51D6D2EF6BBC82C2E`
+  `227D219A56FEB77237284F93D8611C65DC48418EFA5A4D07265D429A39C2BE0F`
 - License: MIT — see `vendor/trae-auth/LICENSE`
   (Copyright (c) 2026 magpie-community contributors)
 - Upstream: <https://github.com/magpie-community/plugins/tree/main/packages/trae>
@@ -97,8 +97,8 @@ Lane uses a copy of `@magpie-community/opencode-qoder-auth` for Qoder and
 Qoder CN sign-in, model discovery, usage, the daily check-in and chat
 requests.
 
-- Version: `0.2.89`. `index.mjs` SHA-256:
-  `D70BD7F710FF2A203D8C422C14B064650967BF37FD865A6E596EBD9AADBC5A34`
+- Version: `0.2.94`. `index.mjs` SHA-256:
+  `B7D8F50149D1A9F224D6A6D48DD8801B2AB9FFB9209BA623CA6311B40B143931`
 - License: MIT. The package ships `LICENSE-CLIProxyAPI`, kept at
   `vendor/qoder-auth/LICENSE` (Copyright (c) 2025-2005.9 Luis Pater;
   2025.9-present Router-For.ME)
@@ -117,14 +117,14 @@ Lane uses a copy of `@magpie-community/opencode-codearts-auth` for Huawei Cloud
 CodeArts (码道) sign-in, model discovery, credit usage, the daily 每日领取 and
 chat requests, on both the mainland and the international station.
 
-- Version: `0.3.22`. `index.mjs` SHA-256:
-  `2694a27fd3c78635d57806786d539610782bc4e63b7d32d1ee62608b2b44042d`
+- Version: `0.3.35`. `index.mjs` SHA-256:
+  `785b7118df375bbaf6a97b7b705244b2fe90b4ebb7589ea17d7d60226cc8e73e`
 - License: MIT — see `vendor/codearts-auth/LICENSE`
   (Copyright (c) 2026 yuweihao17; Copyright (c) 2026 Sakura-Natsu)
 - Upstream: <https://github.com/magpie-community/plugins/tree/main/packages/codearts>
-  at commit `4e0cdabbbae17eaab9d62b2995f90033362b92b9`
-- Local copy: `vendor/codearts-auth/` (`index.mjs`, `opencode.mjs`,
-  `opencode2.mjs`, `README.md`, `LICENSE`, `NOTICE.md`)
+  at commit `c5cc1f07b0be65434d049de601428c7d235bdff6`
+- Local copy: `vendor/codearts-auth/` (`index.mjs`, `client-profile.mjs`,
+  `opencode.mjs`, `opencode2.mjs`, `README.md`, `LICENSE`, `NOTICE.md`)
 - Loaded directly by `src/codearts.js`; the MIT notice and permission text ship
   in the built application through the same `vendor/**/*` rule.
 
@@ -144,15 +144,15 @@ upstream README's disclaimer.
 Lane uses a copy of `@magpie-community/opencode-kiro-auth` for Kiro (Free, Pro,
 Pro+, Power) sign-in, model discovery, usage and chat requests.
 
-- Version: `0.1.51`. `index.mjs` SHA-256:
-  `9D8160355237229F1C4EC64BC68E480342A0CF24021845881C32465B91DB8251`
+- Version: `0.1.55`. `index.mjs` SHA-256:
+  `383CC01861841CE151DC2995ACDA76196AAEBD7D9F84E78D71456CF62E61D1A6`
 - License: MIT, as `package.json` declares. The published tarball carries no
   LICENSE file of its own, so `vendor/kiro-auth/NOTICE.md` records that
   statement rather than inventing a text.
 - Upstream: <https://github.com/magpie-community/plugins/tree/main/packages/kiro>
 - Local copy: `vendor/kiro-auth/` (`index.mjs`, `opencode.mjs`,
   `opencode2.mjs`, `README.md`, `NOTICE.md`); the original npm tarball and
-  integrity record are in `vendor/originals/opencode-kiro-auth-0.1.51.tgz`
+  integrity record are in `vendor/originals/opencode-kiro-auth-0.1.55.tgz`
 - Loaded directly by `src/kiro.js`; the MIT notice and permission text ship
   in the built application through the same `vendor/**/*` rule.
 
@@ -166,13 +166,13 @@ Lane uses a copy of `@magpie-community/opencode-agy-cli-auth` for Antigravity
 through the local `agy` CLI: agy's own Google sign-in, model and quota
 discovery, and Anthropic Messages chat.
 
-- Version: `0.1.205`. `index.mjs` SHA-256:
-  `387FC8C587BD7F137C9815EDCB14C31C4623E965B707AEDE3997C67B078AC062`
+- Version: `0.1.237`. `index.mjs` SHA-256:
+  `CFE26C972D432304877EBCD563693DB3D5108710B5C80CDE87E405B106129A58`
 - License: MIT — see `vendor/agy-cli-auth/LICENSE` (Copyright (c) 2026
   DylanLIiii; Copyright (c) 2026 gitxm; Copyright (c) 2026 yce). The package's
   own provenance notice is kept as `vendor/agy-cli-auth/NOTICE.upstream.md`.
 - Upstream: <https://github.com/magpie-community/plugins/tree/main/packages/agy-cli>
-- Upstream commit: `5176678054ea5ad4c5d074063583f84748b4f733`; the package is
+- Upstream commit: `f3bd894ec9f47701467daba00d5135052b03c1b9`; the package is
   not published on npm (404 in both registries), so the commit and per-file
   SHA-256s in `vendor/agy-cli-auth/NOTICE.md` are its provenance.
 - Local copy: `vendor/agy-cli-auth/` (the plugin's full `files` set)
@@ -190,6 +190,32 @@ agy the user installed. The retired
 upstream withdraws it for new users because Google suspends accounts seen
 doing that.
 
+## @magpie-community/opencode-raccoon-auth (vendored)
+
+Lane uses a copy of `@magpie-community/opencode-raccoon-auth` for SenseTime
+Raccoon (商汤小浣熊, `xiaohuanxiong.com`) sign-in, model discovery, credits, the
+daily grant and chat requests.
+
+- Version: `0.1.25`. `index.mjs` SHA-256:
+  `B724CBFC5A932C1ABB0EB430138C32A14D7327FA2A792FB4C112875AF741B927`
+- License: MIT — see `vendor/raccoon-auth/LICENSE`
+  (Copyright (c) 2026 magpie-community contributors). The package directory
+  carries no license file of its own; the upstream repository's root `LICENSE`
+  is the one that covers it, and it is kept beside the copy.
+- Upstream: <https://github.com/magpie-community/plugins/tree/main/packages/raccoon>
+  at commit `3adbc19e3d6f3d97652bb3b8ed8470c86c26f625`
+- Local copy: `vendor/raccoon-auth/` (`index.mjs`, `opencode.mjs`,
+  `opencode2.mjs`, `README.md`, `package.json`, `LICENSE`, `NOTICE.md`)
+- Loaded directly by `src/raccoon.js`; the MIT notice and permission text ship
+  in the built application through the same `vendor/**/*` rule.
+
+The package is **not published on npm** (both `registry.npmjs.org` and
+`registry.npmmirror.com` answer 404), so there is no tarball or npm integrity to
+archive. The copy is pinned to the upstream commit above, and every shipped file
+is recorded by its own SHA-256 in `vendor/raccoon-auth/NOTICE.md`. The plugin is
+unofficial and not affiliated with SenseTime; see the upstream README's
+disclaimer.
+
 ## Lane nc.exe shim (vendor/lane-nc)
 
 Lane's own MIT-licensed Windows helper, not third-party code. The agy-cli
@@ -201,11 +227,24 @@ does not. `vendor/lane-nc/nc.exe` is a small .NET Framework build of
 The vendored plugin has one local patch (recorded in its `NOTICE.md`) that
 makes `windowsNcDir()` use `AGY_BRIDGE_NC_EXE` when Lane provides it.
 
+## Upstream marks in `desktop/assets/`
+
+The upstream rows, account cards and the route node draw each vendor's own
+mark, so a user can tell two upstreams apart at a glance. They are the
+vendors' trademarks, used only to identify the service an account signs in to;
+see Trademarks below.
+
+- `raccoon-official.svg` — SenseTime Raccoon (商汤小浣熊), the vendor's own
+  `favicon.svg` served by `https://sta-volc.xiaohuanxiong.com/raccoon-website/prod/mime-v1/favicon.svg`
+  and linked as the site icon from `https://xiaohuanxiong.com/`. Kept
+  byte-identical (SHA-256 `dad76a28601f4f632d4975506d48a5618ac82b22819b3590b8a56dbcba6ed2d0`),
+  including its `#192842` ink, which reads on Lane's light and dark surfaces.
+
 ## Trademarks
 
 Lane is an independent project and is not affiliated with, endorsed by, or
-sponsored by Tencent, ByteDance, Alibaba, Huawei, Amazon, Google, Anthropic,
-OpenAI, or any upstream provider.
+sponsored by Tencent, ByteDance, Alibaba, Huawei, SenseTime, Amazon, Google,
+Anthropic, OpenAI, or any upstream provider.
 All product names and logos remain the trademarks of their respective owners;
 the MIT license does not grant any right to use those marks.
 

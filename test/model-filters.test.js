@@ -108,11 +108,11 @@ test("both column headers carry a filter control", () => {
 test("the upstream filter uses the same menu as 添加账号", () => {
   const menu = HTML.slice(
     HTML.indexOf('id="model-provider-menu"'),
-    HTML.indexOf("</div>", HTML.indexOf('data-value="agy-cli" aria-checked="false"'))
+    HTML.indexOf("</div>", HTML.indexOf('data-value="raccoon" aria-checked="false"'))
   );
   // Same .add-menu shell, same icon + name + note rows as the account picker.
   assert.match(HTML, /class="add-menu" id="model-provider-menu"/);
-  for (const provider of ["workbuddy", "trae", "qoder", "codearts", "kiro", "agy-cli"]) {
+  for (const provider of ["workbuddy", "trae", "qoder", "codearts", "kiro", "agy-cli", "raccoon"]) {
     assert.match(menu, new RegExp(`data-value="${provider}"`));
   }
   assert.match(menu, /assets\/workbuddy-official\.svg/);
@@ -121,7 +121,9 @@ test("the upstream filter uses the same menu as 添加账号", () => {
   assert.match(menu, /assets\/codearts-official\.svg/);
   assert.match(menu, /assets\/kiro-official\.svg/);
   assert.match(menu, /assets\/agy-cli-official-256\.png/);
-  assert.equal((menu.match(/<small>/g) || []).length, 7, "全部上游 plus one note per provider");
+  // Raccoon's row carries the vendor's own mark, not a letter or a plate.
+  assert.match(menu, /assets\/raccoon-official\.svg/);
+  assert.equal((menu.match(/<small>/g) || []).length, 8, "全部上游 plus one note per provider");
   // 全部上游 is a plain label with no mark of its own; only the five upstreams
   // carry an icon.
   const all = menu.slice(menu.indexOf('data-value="all"'), menu.indexOf("</button>"));

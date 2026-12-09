@@ -25,20 +25,29 @@ test("the account page and status chrome speak of an upstream, not one vendor", 
   assert.doesNotMatch(html, /登录 WorkBuddy/);
 });
 
-test("every upstream choice carries an icon, Qoder, CodeArts and Kiro included", () => {
-  const menu = html.slice(html.indexOf('id="add-menu"'), html.indexOf('id="kiro-enterprise"'));
-  assert.equal((menu.match(/data-site=/g) || []).length, 8, "WorkBuddy CN/AI, Trae CN/Global, Qoder CN/International and CodeArts mainland/International");
+test("every upstream choice carries an icon, Qoder, CodeArts, Kiro and Raccoon included", () => {
+  // The whole 添加账号 menu, rows added after Kiro's IAM form included: the
+  // slice ends where the menu closes, not at the first form inside it.
+  const menu = html.slice(html.indexOf('id="add-menu"'), html.indexOf('id="refresh-accounts"'));
+  assert.equal((menu.match(/data-site=/g) || []).length, 9, "WorkBuddy CN/AI, Trae CN/Global, Qoder CN/International, CodeArts mainland/International and Raccoon");
   assert.match(menu, /data-site="trae-cn"[^>]*>[\s\S]*?trae-official-256\.png/);
   assert.match(menu, /data-site="trae-global"[^>]*>[\s\S]*?trae-official-256\.png/);
   assert.match(menu, /data-site="qoder"[^>]*>[\s\S]*?qoder-official-256\.png/);
   assert.match(menu, /data-site="qoder-cn"[^>]*>[\s\S]*?qoder-official-256\.png/);
   assert.match(menu, /data-site="codearts"[^>]*>[\s\S]*?codearts-official\.svg/);
   assert.match(menu, /data-site="codearts-intl"[^>]*>[\s\S]*?codearts-official\.svg/);
+  // Raccoon's row carries the vendor's own mark, and its desktop-client row
+  // carries the same one: the two are two ways into one upstream.
+  assert.match(menu, /data-site="raccoon"[^>]*>[\s\S]*?raccoon-official\.svg/);
+  assert.match(menu, /data-raccoon-desktop="1"[^>]*>[\s\S]*?raccoon-official\.svg/);
   // The route node's logo follows the active upstream instead of staying a
   // fixed WorkBuddy mark.
   assert.match(html, /id="provider-logo"/);
   assert.match(app, /#provider-logo"\)\.src/);
   assert.match(app, /trae-official-256\.png/);
+  // A Raccoon account is drawn with the same mark as its sign-in row.
+  assert.match(app, /provider === "raccoon"/);
+  assert.match(app, /assets\/raccoon-official\.svg/);
 });
 
 test("Kiro's three sign-in ways are rows of the same 添加账号 menu", () => {

@@ -8,12 +8,12 @@ import { writeTextAtomic } from "./agents/store.js";
 /**
  * Actual credit consumption per account and local day.
  *
- * WorkBuddy can report a per-request charge, but Trae, Qoder and CodeArts
- * generally cannot: their chat answers carry token counts only. Their account
- * pages do, however, report how much of a credit window has been used. This
- * ledger reads that same window the quota card uses and stores its increase,
- * so every provider is measured in its own real credits rather than estimated
- * from tokens.
+ * WorkBuddy can report a per-request charge, but Trae, Qoder, CodeArts and
+ * Raccoon generally cannot: their chat answers carry token counts only. Their
+ * account pages do, however, report how much of a credit window has been used.
+ * This ledger reads that same window the quota card uses and stores its
+ * increase, so every provider is measured in its own real credits rather than
+ * estimated from tokens.
  *
  * A lower reading than the previous one means the window reset (or the vendor
  * replaced the pool): the current reading is then the consumption since that
@@ -109,7 +109,7 @@ export async function recordConsumption({ env = process.env, accountId, usage, a
  * Daily request counts per account for the trend chart.
  *
  * Every journal row names the account that served it, so this count is exact
- * for all four suppliers — unlike a credit meter, which several of them do not
+ * for every supplier — unlike a credit meter, which several of them do not
  * report per request. A day with no request is a real zero here: the absence of
  * a request is itself the measurement, so nothing has to be left unknown.
  *

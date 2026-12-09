@@ -478,6 +478,7 @@ export function providerOfSite(site) {
   if (value.startsWith("codearts")) return "codearts";
   if (value === "kiro") return "kiro";
   if (value === "agy-cli") return "agy-cli";
+  if (value === "raccoon") return "raccoon";
   return "workbuddy";
 }
 
@@ -553,7 +554,8 @@ export const SITES = [
   "codearts",
   "codearts-intl",
   "kiro",
-  "agy-cli"
+  "agy-cli",
+  "raccoon"
 ];
 
 export function normalizeSite(site) {

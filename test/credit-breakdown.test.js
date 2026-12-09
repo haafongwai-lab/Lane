@@ -172,6 +172,42 @@ test("CodeArts' Chinese window names are recognised", () => {
   assert.equal(isTokenWindow(codeartsUsage().windows[4]), true);
 });
 
+/**
+ * Raccoon's usage shape, from a real account's bills: a 3,000-credit desktop
+ * onboarding reward, a 3,000-credit sign-up reward, a 1,500-credit
+ * invite-a-friend reward and the 300-credit daily grant. The aggregate is
+ * therefore 7,800, and the daily pool is 300 *of* that — the vendor's own
+ * 积分明细 lists them all as one balance.
+ */
+function raccoonUsage({ aggregate = 7800, daily = 300, dailyUsed = 0 } = {}) {
+  return {
+    plan: "Free",
+    windows: [
+      {
+        name: "Daily pool",
+        used: daily > 0 ? (100 * dailyUsed) / daily : 0,
+        display: `${dailyUsed} / ${daily}`,
+        amount: dailyUsed,
+        limit: daily,
+        unit: "credits",
+        // The next slice lapses on the day the soonest grant runs out.
+        runsOutAt: "2026-12-08T00:00:00.000Z",
+        runsOut: Math.max(0, daily - dailyUsed)
+      },
+      {
+        name: "Credits",
+        used: aggregate > 0 ? (100 * dailyUsed) / aggregate : 0,
+        display: `${dailyUsed} / ${aggregate}`,
+        amount: dailyUsed,
+        limit: aggregate,
+        unit: "credits",
+        // Display-only only while the pool is on the card too.
+        aside: true
+      }
+    ]
+  };
+}
+
 test("CodeArts' buckets are listed apart, each with its own lapse date", () => {
   const rows = creditBreakdown(codeartsUsage());
   assert.equal(rows.length, 3, "the plan and both extra pools");
@@ -221,7 +257,7 @@ test("the gateway and the renderer read the same credit rule", async () => {
   // two must answer the same thing for the same input, or the account chip and
   // the usage card would disagree about the balance.
   const gateway = await import("../src/credit-window.js");
-  for (const sample of [usage(), codeartsUsage(), { windows: [{ name: "Credits", amount: 1, limit: 10 }] }]) {
+  for (const sample of [usage(), codeartsUsage(), raccoonUsage(), { windows: [{ name: "Credits", amount: 1, limit: 10 }] }]) {
     const renderer = creditWindowOf(sample);
     const server = gateway.creditWindowOf(sample);
     assert.equal(renderer?.name, server?.name, "same window chosen");
@@ -234,6 +270,65 @@ test("the gateway and the renderer read the same credit rule", async () => {
   assert.ok(gateway.CREDIT_WINDOW_NAMES.plan.includes("基础积分包"));
   assert.ok(gateway.CREDIT_WINDOW_NAMES.extra.includes("按需积分包"));
   assert.ok(gateway.CREDIT_WINDOW_NAMES.extra.includes("赠送积分包"));
+  // Raccoon's pool, in both spellings the plugin may use.
+  assert.ok(gateway.CREDIT_WINDOW_NAMES.daily.includes("Daily pool"));
+  assert.ok(gateway.CREDIT_WINDOW_NAMES.daily.includes("每日池"));
+});
+
+test("Raccoon's balance is the aggregate, and its daily pool is the part that lapses", async () => {
+  // The plugin reports a daily pool beside an aggregate "Credits" window. The
+  // pool is a *slice* of the aggregate — its 300-credit grants are part of the
+  // account's whole balance — so the headline stays the aggregate and the pool
+  // is shown apart as the part that expires. Reading the pool as the balance
+  // showed 334 of an 1,800-credit account as if that were all it held.
+  const gateway = await import("../src/credit-window.js");
+  const window = gateway.creditWindowOf(raccoonUsage());
+  assert.equal(window.name, "Credits");
+  assert.equal(window.limit, 7800, "the account's whole balance");
+  assert.equal(window.amount, 0);
+  assert.equal(window.aside, true, "the vendor sets it aside because only the pool lapses");
+  // A build that reports the pool alone still has a balance to show.
+  const poolOnly = gateway.creditWindowOf({
+    windows: [{ name: "Daily pool", amount: 0, limit: 300, unit: "credits" }]
+  });
+  assert.equal(poolOnly.name, "Daily pool");
+});
+
+test("Raccoon's nested pools are split, not added, and the daily one is spent first", () => {
+  // The vendor's bills for one account: a 3,000-credit desktop onboarding
+  // reward, a 3,000-credit sign-up reward, a 1,500-credit invite reward and a
+  // 300-credit daily grant, so the aggregate is 7,800 and the pool is 300 *of*
+  // that. Two independent rows would read 8,100 and double-count the pool.
+  const rows = creditBreakdown(raccoonUsage({ aggregate: 7800, daily: 300 }));
+  assert.deepEqual(rows.map((row) => row.label), ["每日签到积分", "一次性奖励积分"]);
+  assert.equal(rows[0].limit, 300, "the daily grant's own face value");
+  assert.equal(rows[1].limit, 7500, "the aggregate less the pool, not the aggregate again");
+  assert.equal(rows[0].limit + rows[1].limit, 7800, "the two rows add up to the balance");
+  // The pool lapses at midnight; the one-off rewards never do. That is why the
+  // pool is what routing must spend first.
+  assert.equal(rows[0].first, true, "the lapsing pool is the one being consumed");
+  assert.equal(rows[0].kind, "daily");
+  assert.match(rows[0].lapsesAt, /^2026-12-08/);
+  assert.equal(rows[1].kind, "grant", "a one-off reward is not a lapsing pool");
+  assert.equal(rows[1].lapsesAt, "", "no one-off reward expires");
+  // The row is named for every one-off reward at once: the vendor merges the
+  // onboarding, sign-up and invite grants into this single aggregate, so
+  // naming only two of them read as if the third had gone missing.
+  assert.doesNotMatch(rows[1].label, /注册|登录|邀请/, "no partial list of rewards");
+});
+
+test("a daily pool larger than its aggregate is two balances, not a nested one", () => {
+  // A build that reports a pool bigger than the aggregate beside it is
+  // reporting two separate balances; splitting would invent a negative
+  // remainder, so the rows stay as they were.
+  const rows = creditBreakdown({
+    windows: [
+      { name: "Daily pool", amount: 0, limit: 900, unit: "credits" },
+      { name: "Credits", amount: 0, limit: 300, unit: "credits" }
+    ]
+  });
+  assert.deepEqual(rows.map((row) => row.label), ["每日签到积分", "赠送积分"]);
+  assert.ok(rows.every((row) => row.limit > 0), "no negative remainder");
 });
 
 test("the free-model card is gone from the page and the renderer", () => {

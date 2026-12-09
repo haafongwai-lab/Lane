@@ -397,7 +397,7 @@ function renderUsageQuota(quota) {
       </div>
       <div class="quota-meter slim"><i style="width:${share.toFixed(1)}%"></i></div>
       <div class="quota-model-foot">
-        <span>${row.kind === "plan" ? "按周期重置" : "用不完即作废"}</span>
+        <span>${row.kind === "plan" ? "按周期重置" : row.kind === "grant" ? "不限期" : "用不完即作废"}</span>
         ${dates ? `<span>${esc(dates)}</span>` : ""}
       </div>
     </div>`;

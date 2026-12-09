@@ -67,12 +67,12 @@ export function renderAccounts() {
     const tags = [
       account.enterpriseId ? '<em class="tag-soft">企业</em>' : "",
       account.site === "workbuddy-ai" ? '<em class="tag-soft">海外</em>' : "",
-      (account.provider === "trae" || account.provider === "qoder" || account.provider === "codearts" || account.provider === "kiro" || account.provider === "agy-cli") ? `<em class="tag-soft">${upstreamLabel(account)}</em>` : "",
+      (account.provider === "trae" || account.provider === "qoder" || account.provider === "codearts" || account.provider === "kiro" || account.provider === "agy-cli" || account.provider === "raccoon") ? `<em class="tag-soft">${upstreamLabel(account)}</em>` : "",
       routable ? "" : '<em class="tag-soft">不供模型</em>'
     ].filter(Boolean).join("");
     return `
     <div class="account-row" data-id="${esc(account.id)}">
-      <div class="account-avatar${account.provider === "qoder" || account.provider === "codearts" || account.provider === "kiro" || account.provider === "agy-cli" ? " tile" : ""}"><img src="${upstreamIcon(account)}" alt=""></div>
+      <div class="account-avatar${account.provider === "qoder" || account.provider === "codearts" || account.provider === "kiro" || account.provider === "agy-cli" || account.provider === "raccoon" ? " tile" : ""}"><img src="${upstreamIcon(account)}" alt=""></div>
       <div class="account-main">
         <div class="account-title"><b>${esc(shownName(account))}</b>${tags}</div>
         <div class="account-meta">
@@ -102,6 +102,12 @@ function checkinChip(item) {
     return `<span class="account-chip ok">${item.reward ? `已签到 +${esc(item.reward)}` : "已签到"}</span>`;
   }
   if (item.status === "failed") return '<span class="account-chip warn">签到失败</span>';
+  // The day's credits are claimed by hand behind a captcha, so Lane cannot
+  // claim them: the chip says where to, instead of "今日未签到" reading as a
+  // missed task (Raccoon 0.1.25).
+  if (item.status === "manual") {
+    return `<span class="account-chip idle" data-tip="${esc(item.message || "今日积分需在客户端手动领取")}">需手动领取</span>`;
+  }
   // No daily claim exists on this upstream at all, so "未签到" would read as a
   // missed task. The wording is the one that fits every such upstream: Kiro
   // and Trae grant credits with the plan, and WorkBuddy's overseas build does
@@ -211,15 +217,24 @@ export function renderCheckin() {
     sub.textContent = retryNote || `下次自动签到 ${nextCheckinText(settings)}`;
   }
 
-  // Only what needs attention stays below the state line.
+  // Only what needs attention stays below the state line: a failure, or a
+  // day's credits only the user can claim (Raccoon 0.1.25).
   const issues = items.filter((item) => item.status === "failed");
+  const manual = items.filter((item) => item.status === "manual");
   const list = $("#checkin-list");
-  list.hidden = issues.length === 0;
-  list.innerHTML = issues.map((item) => `
+  list.hidden = issues.length === 0 && manual.length === 0;
+  list.innerHTML = [
+    ...issues.map((item) => `
     <div class="checkin-item">
       <span>${esc(state.accountMasked ? maskName(item.label) : item.label)}</span>
       <b class="err">${esc(item.error || "签到失败")}</b>
-    </div>`).join("");
+    </div>`),
+    ...manual.map((item) => `
+    <div class="checkin-item">
+      <span>${esc(state.accountMasked ? maskName(item.label) : item.label)}</span>
+      <b>${esc(item.message || "需手动领取")}</b>
+    </div>`)
+  ].join("");
 }
 
 async function accountAction(action, id, options = {}) {
@@ -237,11 +252,15 @@ async function accountAction(action, id, options = {}) {
 }
 
 async function signIn(site = "workbuddy", inputs = {}) {
-    const siteNames = { "workbuddy": "WorkBuddy", "workbuddy-ai": "WorkBuddy AI", "trae-cn": "Trae CN", "trae-global": "Trae Global", "qoder": "Qoder", "qoder-cn": "Qoder CN", "codearts": "CodeArts", "codearts-intl": "CodeArts 国际站", "kiro": "Kiro", "agy-cli": "Antigravity (agy CLI)" };
+    const siteNames = { "workbuddy": "WorkBuddy", "workbuddy-ai": "WorkBuddy AI", "trae-cn": "Trae CN", "trae-global": "Trae Global", "qoder": "Qoder", "qoder-cn": "Qoder CN", "codearts": "CodeArts", "codearts-intl": "CodeArts 国际站", "kiro": "Kiro", "agy-cli": "Antigravity (agy CLI)", "raccoon": "商汤小浣熊" };
   try {
     // agy-cli's host hook installs Google's Antigravity CLI on first use; the
     // download runs before the Google page opens, so say why the click waits.
     if (site === "agy-cli" && !inputs.code) toast("正在准备 Antigravity CLI（首次使用会自动安装）…");
+    // Raccoon's desktop method opens no page at all: it reads the Raccoon
+    // client's own sign-in on this machine, so there is nothing to open and
+    // nothing to wait for.
+    if (site === "raccoon" && inputs.desktop) toast("正在读取本机小浣熊客户端的登录态…");
     const result = await window.lane.signIn({ site, ...inputs });
     // agy-cli's Google sign-in opens a page and then waits for its code.
     if (result.code) {
@@ -256,7 +275,11 @@ async function signIn(site = "workbuddy", inputs = {}) {
     }
     closeAddMenu();
     if (result.url) await window.lane.openURL(result.url);
-    toast(`已打开 ${siteNames[site] || site} 登录页，完成后会自动更新状态`);
+    // The desktop method returns no URL: its callback already completed, and
+    // saying a page was opened would be a lie about what happened.
+    toast(result.url
+      ? `已打开 ${siteNames[site] || site} 登录页，完成后会自动更新状态`
+      : `${siteNames[site] || site} 已登录，正在读取账号`);
   } catch (error) {
     toast(`登录失败：${error.message}`, true);
   }
@@ -323,6 +346,14 @@ $("#add-menu").addEventListener("click", (event) => {
   if (agy) {
     // Keep the menu open: a first sign-in reveals the code field under its row.
     signIn("agy-cli", agy.dataset.agyMethod === "add" ? { addAccount: true } : {});
+    return;
+  }
+  // Raccoon's second row reads the desktop client's own sign-in instead of
+  // opening a page; the row above it is the browser flow.
+  const raccoon = event.target.closest("button[data-raccoon-desktop]");
+  if (raccoon) {
+    closeAddMenu();
+    signIn("raccoon", { desktop: true });
     return;
   }
   const kiro = event.target.closest("button[data-kiro-method]");
@@ -465,11 +496,15 @@ async function runCheckin(id) {
     // Builds that grant credits with the plan have nothing to claim; saying
     // "0 done" would imply the round misfired.
     const automatic = results.filter((item) => item.status === "unavailable");
+    // Accounts whose credits only a person can claim say so.
+    const manual = results.filter((item) => item.status === "manual");
     // A check-in the switch blocked says so, instead of counting zero.
     if (!done && !failed && skipped.length) {
       toast(skipped.map((item) => item.reason).join("；"), true);
     } else if (failed) {
       toast(`签到完成 ${done} 个，失败 ${failed} 个`, true);
+    } else if (manual.length) {
+      toast(manual[0].message || "有账号的今日积分需在客户端手动领取");
     } else if (!done && automatic.length) {
       toast(automatic[0].message || "积分随账户自动发放，无需签到");
     } else {

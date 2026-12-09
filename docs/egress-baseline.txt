@@ -48,5 +48,6 @@ www.trae.ai
 www.trae.cn
 www.workbuddy.ai
 www.workbuddy.cn
+xiaohuanxiong.com
 your-company.vpc.qwenwork.cn
 your-corp.rdc.aliyuncs.com

@@ -11,7 +11,9 @@ Lane is a small, Windows-local desktop gateway for multiple upstreams and four a
   CodeArts auth plugin; Kiro (Free, Pro, Pro+, Power) as a fifth, with Kiro's
   own page, AWS Builder ID or IAM Identity Center sign-in, via the community
   Kiro auth plugin; Antigravity through the local `agy` CLI as a sixth, with
-  agy keeping the Google sign-in and making every model request itself
+  agy keeping the Google sign-in and making every model request itself; and
+  SenseTime Raccoon (商汤小浣熊, xiaohuanxiong.com) as a seventh, via the
+  community Raccoon auth plugin
 - Agents: Claude Desktop, Codex, ZCode and VS Code Chat (local)
 
 It is intentionally independent from magpie. It does not read magpie's data
@@ -82,6 +84,9 @@ own client and got accounts suspended.
 - Antigravity through the local `agy` CLI: agy's own Google sign-in (and extra
   accounts in their own homes), model discovery, quota windows and Anthropic
   Messages chat through the vendored agy-cli community plugin
+- SenseTime Raccoon (商汤小浣熊) sign-in — the browser flow or the local
+  Raccoon client's own session — model discovery, credit usage, the daily
+  grant and chat through the vendored Raccoon community plugin
 - Reversible Claude Desktop, Codex, ZCode and VS Code Chat wiring
 
 The desktop app keeps the scope intentionally small. It does not implement a
@@ -356,8 +361,8 @@ src/
   relay.js        upstream -> client: the three protocols' relay paths
   control-center.js  the window's API (accounts, wiring, usage, extensions)
   workbuddy.js    the provider boundary over the auth plugin (trae.js,
-                  qoder.js, codearts.js, kiro.js, agy-cli.js follow the same
-                  shape)
+                  qoder.js, codearts.js, kiro.js, agy-cli.js, raccoon.js
+                  follow the same shape)
   request-journal.js the append-only request log
   translate/      protocol converters, pure and separately tested
   agents/         Claude Desktop, Codex and ZCode wiring
@@ -456,19 +461,19 @@ That distinction is asserted in the same test.
 ## Upstream plugins
 
 The WorkBuddy adapter uses a vendored copy of
-`@magpie-community/opencode-workbuddy-auth` `0.2.52` (MIT), kept at
+`@magpie-community/opencode-workbuddy-auth` `0.2.64` (MIT), kept at
 `vendor/workbuddy-auth/`. WorkBuddy-specific sign-in, refresh, model
 discovery, headers, and request fixes live in that one file; Lane imports it
 directly by path from `src/workbuddy.js` and `src/sanitize.js`.
 
 The Trae adapter uses a vendored copy of
-`@magpie-community/opencode-trae-auth` `0.2.64` (MIT), kept at
+`@magpie-community/opencode-trae-auth` `0.2.65` (MIT), kept at
 `vendor/trae-auth/`. Trae-specific sign-in, model discovery, usage and request
 handling live in that file; Lane imports it directly by path from
 `src/trae.js`.
 
 The Qoder adapter uses a vendored copy of
-`@magpie-community/opencode-qoder-auth` `0.2.89` (MIT), kept at
+`@magpie-community/opencode-qoder-auth` `0.2.94` (MIT), kept at
 `vendor/qoder-auth/`. Qoder-specific sign-in, model discovery, usage, the
 daily check-in and request handling live in that file; Lane imports it
 directly by path from `src/qoder.js`. Only the package's two Qoder factories
@@ -476,7 +481,7 @@ are registered — its QwenWork, QwenWork-enterprise and Qoder Teams sites are
 not wired.
 
 The CodeArts adapter uses a vendored copy of
-`@magpie-community/opencode-codearts-auth` `0.3.22` (MIT, © yuweihao17 and
+`@magpie-community/opencode-codearts-auth` `0.3.35` (MIT, © yuweihao17 and
 Sakura-Natsu — the package carries its own authors' MIT text rather than the
 magpie-community notice), kept at
 `vendor/codearts-auth/`. CodeArts-specific sign-in (Huawei Cloud OAuth with
@@ -486,7 +491,7 @@ path from `src/codearts.js`. Only the package's CodeArts factory is
 registered — its second provider, OfficeAce (华为云 AgentArts), is not wired.
 
 The Kiro adapter uses a vendored copy of
-`@magpie-community/opencode-kiro-auth` `0.1.51` (MIT), kept at
+`@magpie-community/opencode-kiro-auth` `0.1.55` (MIT), kept at
 `vendor/kiro-auth/`. Kiro-specific sign-in (Kiro's page, AWS Builder ID, IAM
 Identity Center, the CLI/IDE's cached sign-in and `ksk_…` keys), model
 discovery, credit usage and Anthropic Messages request handling live in that
@@ -494,25 +499,34 @@ file; Lane imports it directly by path from `src/kiro.js` and converts between
 Messages and the client protocols in `src/translate/kiro.js`.
 
 The Antigravity (agy CLI) adapter uses a vendored copy of
-`@magpie-community/opencode-agy-cli-auth` `0.1.205` (MIT), kept at
+`@magpie-community/opencode-agy-cli-auth` `0.1.237` (MIT), kept at
 `vendor/agy-cli-auth/`. It runs the local `agy` CLI through ACP, so agy keeps
 the Google sign-in and makes every model request; Lane imports it directly by
 path from `src/agy-cli.js` and reuses `src/translate/kiro.js` for its
 Anthropic Messages answer.
 
-All six copies are vendored, so a fresh clone builds and runs without the npm
-registry. Qoder, Kiro and CodeArts are byte-identical to their upstream
-sources; WorkBuddy, Trae and agy-cli carry the small local patches recorded in
-their `NOTICE.md`. agy-cli's patch only adds the `AGY_BRIDGE_NC_EXE` hook that
-lets Lane supply its own `nc.exe` (see `vendor/lane-nc/`) instead of requiring
-a Bun plugin host. The four published ones have their original tarballs and
-integrity records archived in `vendor/originals/`; CodeArts and agy-cli are not
-published on npm, so their copies are pinned to the upstream commit and
-per-file SHA-256s in their `NOTICE.md`. The upstream MIT licenses are at
-`vendor/*/LICENSE` — Kiro's package ships no LICENSE file, so
-`vendor/kiro-auth/NOTICE.md` records the MIT declaration instead — and any
-local changes are recorded in `vendor/*/NOTICE.md`. See
-`THIRD_PARTY_NOTICES.md` for the consolidated notice.
+The Raccoon adapter uses a vendored copy of
+`@magpie-community/opencode-raccoon-auth` `0.1.25` (MIT), kept at
+`vendor/raccoon-auth/`. SenseTime Raccoon (商汤小浣熊) sign-in — its own browser
+flow or the local Raccoon client's read-only session — model discovery with the
+vendor's thinking levels, credit usage, the daily grant and OpenAI-shaped chat
+all live in that file; Lane imports it directly by path from `src/raccoon.js`.
+
+All seven copies are vendored, so a fresh clone builds and runs without the npm
+registry. Qoder, Kiro, CodeArts and Raccoon are byte-identical to their
+upstream sources; WorkBuddy, Trae and agy-cli carry the small local patches
+recorded in their `NOTICE.md`. agy-cli's patch only adds the
+`AGY_BRIDGE_NC_EXE` hook that lets Lane supply its own `nc.exe` (see
+`vendor/lane-nc/`) instead of requiring a Bun plugin host. The four published
+ones have their original tarballs and integrity records archived in
+`vendor/originals/`; CodeArts, agy-cli and Raccoon are not published on npm, so
+their copies are pinned to the upstream commit and per-file SHA-256s in their
+`NOTICE.md`. The upstream MIT licenses are at `vendor/*/LICENSE` — Kiro's
+package ships no LICENSE file, so `vendor/kiro-auth/NOTICE.md` records the MIT
+declaration instead; Raccoon's package ships none either, so Lane keeps the
+upstream repository's root MIT text beside the copy — and any local changes are
+recorded in `vendor/*/NOTICE.md`. See `THIRD_PARTY_NOTICES.md` for the
+consolidated notice.
 
 ### Plugin updates
 
@@ -524,9 +538,9 @@ release's SHA-512 integrity, and unpacked into
 and the vendored one is newer, so a leftover external directory that the
 vendored baseline has since passed cannot keep running older code; an
 unreadable or failed update falls back instead of leaving Lane without a
-plugin. A package the registry does not carry (CodeArts, agy-cli) is reported
-as **源码内置** rather than checked, so the page never claims a comparison it
-could not make.
+plugin. A package the registry does not carry (CodeArts, agy-cli, Raccoon) is
+reported as **源码内置** rather than checked, so the page never claims a
+comparison it could not make.
 
 Before anything is replaced, the page shows the hosts and paths the new
 version names that the installed copy did not. Installing keeps the previous
@@ -537,8 +551,8 @@ that adds an endpoint is staged and left for review.
 ## Disclaimer
 
 Lane is an independent personal open-source project. It is **not affiliated
-with, endorsed by, sponsored by, or approved by Tencent, ByteDance, Amazon,
-Anthropic, OpenAI, or any upstream provider**. Product names, logos, and trademarks
+with, endorsed by, sponsored by, or approved by Tencent, ByteDance, SenseTime,
+Amazon, Anthropic, OpenAI, or any upstream provider**. Product names, logos, and trademarks
 belong to their respective owners; the MIT license does not grant any right to
 use those marks. See [DISCLAIMER.md](DISCLAIMER.md) for the full disclaimer.
 

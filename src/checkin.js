@@ -394,11 +394,32 @@ async function claimRound({
       results.push({ id: account.id, label: account.label, ...skipEntry });
       continue;
     }
+    // The day's credits are claimed by hand behind a captcha, and the plugin
+    // never claims them. Not a failure: it says so, and is asked again later so
+    // it reads `done` once the user has claimed them (Raccoon 0.1.25).
+    if (outcome.manual) {
+      const manualEntry = {
+        date: today,
+        at: new Date().toISOString(),
+        status: "manual",
+        reward: "",
+        message: outcome.message || "",
+        error: "",
+        nextTryAt: new Date(now.getTime() + RETRY_MS).toISOString()
+      };
+      entries.set(account.id, manualEntry);
+      results.push({ id: account.id, label: account.label, ...manualEntry });
+      continue;
+    }
     const entry = {
       date: today,
       at: new Date().toISOString(),
       status: outcome.ok ? "done" : "failed",
       reward: outcome.reward || "",
+      // Whether that figure is Lane's own measurement. A record written before
+      // a provider measured its reward carries the plugin's bundled number
+      // instead, and checkinOverview() will not show it.
+      ...(outcome.rewardMeasured === true ? { rewardMeasured: true } : {}),
       message: outcome.message || "",
       error: outcome.ok ? "" : outcome.message || "check-in failed",
       nextTryAt: outcome.ok ? "" : new Date(now.getTime() + RETRY_MS).toISOString()
@@ -436,6 +457,34 @@ async function creditLeft(provider, id) {
   }
 }
 
+/**
+ * The allowance a named window holds, or null when that window is not there.
+ *
+ * A provider can name one window as the thing its check-in grants
+ * (`checkinRewardWindow`). Its **limit** is then the measurement: the daily
+ * grant raises it, and nothing else touches it. That matters where the
+ * provider's own figure bundles a one-off grant with the recurring one — a
+ * Raccoon account's first check-in also collects the desktop onboarding
+ * reward, and its hook adds the two together, so the balance moves by 3300
+ * while the day's check-in is worth 300.
+ *
+ * The limit, not the balance, is what gets read: a balance would include the
+ * one-off grants too. A read that cannot place the window answers null rather
+ * than a zero, so a missing pool never prints as "you earned nothing".
+ */
+async function windowLimit(provider, id, name) {
+  try {
+    const usage = await provider.usage(id);
+    const windows = Array.isArray(usage?.windows) ? usage.windows : [];
+    const window = windows.find((item) => item?.name === name);
+    if (!window) return null;
+    const limit = Number(window.limit);
+    return Number.isFinite(limit) && limit >= 0 ? limit : null;
+  } catch {
+    return null;
+  }
+}
+
 async function claimFor(provider, account, { env, fetchImpl, now = new Date() }) {
   let session;
   try {
@@ -462,18 +511,36 @@ async function claimFor(provider, account, { env, fetchImpl, now = new Date() })
     const hook = session.hooks?.auth?.checkin;
     if (typeof hook === "function") {
       // A provider whose hook reports something other than the day's grant
-      // has to be measured instead. Qoder's campaign carries one `amount` for
-      // the whole campaign (500 on a 100-credit day), so its number is not a
-      // reward Lane can print — the balance is. Measured before and after the
-      // claim, the difference is what actually landed.
+      // has to be measured instead. Two ways, and the provider says which:
+      //
+      //   - `checkinRewardWindow` names the window its daily grant raises
+      //     (Raccoon's "Daily pool"). That window's limit is the measurement,
+      //     because the hook's own figure bundles one-off grants in — a first
+      //     Raccoon check-in reports 3300 (300 daily + 3000 onboarding) while
+      //     the day's check-in is worth 300. A balance would carry the one-off
+      //     grants too, which is why this reads the limit.
+      //   - otherwise the balance before and after is the difference
+      //     (Qoder: its campaign carries one `amount` for the whole campaign,
+      //     500 on a 100-credit day).
       const measure = provider.checkinRewardMeasured === true;
-      const before = measure ? await creditLeft(provider, account.id) : null;
+      const windowName = String(provider.checkinRewardWindow || "");
+      const before = measure && !windowName ? await creditLeft(provider, account.id) : null;
+      const beforeLimit = windowName ? await windowLimit(provider, account.id, windowName) : null;
       const outcome = await hook.call(session.hooks.auth, async () => session.auth);
       const mapped = fromHook(outcome);
       if (!measure) return mapped;
+      // `rewardMeasured` marks a figure Lane worked out for itself rather than
+      // one the plugin handed over. A record without it may carry the plugin's
+      // bundled number, which is not the day's check-in — see the repair in
+      // checkinOverview().
+      if (windowName) {
+        const afterLimit = mapped.ok ? await windowLimit(provider, account.id, windowName) : null;
+        const gained = beforeLimit != null && afterLimit != null ? afterLimit - beforeLimit : 0;
+        return { ...mapped, reward: gained > 0 ? String(gained) : "", rewardMeasured: true };
+      }
       const after = mapped.ok ? await creditLeft(provider, account.id) : null;
       const gained = before != null && after != null ? Math.round((after - before) * 100) / 100 : 0;
-      return { ...mapped, reward: gained > 0 ? String(gained) : "" };
+      return { ...mapped, reward: gained > 0 ? String(gained) : "", rewardMeasured: true };
     }
     // No hook, and not a WorkBuddy account: this upstream has no daily claim
     // at all (Kiro). The two paths below are WorkBuddy's own billing meter, so
@@ -515,7 +582,10 @@ async function claimFor(provider, account, { env, fetchImpl, now = new Date() })
 /**
  * Turns the plugin's checkin outcome into Lane's record. `done` and `claimed`
  * are successes; `inactive` and `ineligible` are the build/account having no
- * check-in at all, which must not be retried; anything else is a failure.
+ * check-in at all, which must not be retried; `captcha` is a day's credits
+ * that only a person can claim, which Lane must say rather than retry as a
+ * failure every half hour (Raccoon 0.1.25, plugins#2211); anything else is a
+ * failure.
  */
 function fromHook(outcome) {
   const kind = String(outcome?.outcome || "").toLowerCase();
@@ -529,6 +599,9 @@ function fromHook(outcome) {
   }
   if (kind === "inactive" || kind === "ineligible") {
     return { ok: false, skip: true, message: outcome?.message || "该账户没有签到活动" };
+  }
+  if (kind === "captcha") {
+    return { ok: false, manual: true, message: outcome?.message || "今日积分需在客户端手动领取" };
   }
   return { ok: false, message: outcome?.message || "check-in failed" };
 }
@@ -579,18 +652,37 @@ export async function checkinOverview(provider, env = process.env) {
   try {
     accounts = await provider.accounts();
   } catch {}
+  // The provider that owns one account, so its reward rules can be read. A
+  // bare provider is its own owner; the router resolves per account.
+  const ownerOf = (account) => {
+    if (typeof provider.providerForAccount === "function") {
+      return provider.providerForAccount(account) || provider;
+    }
+    return provider;
+  };
   return {
     settings: state.settings,
     today,
     accounts: accounts.map((account) => {
       const record = state.accounts[account.id] || null;
+      // A provider that measures its reward (Raccoon, Qoder) used to print
+      // whatever its plugin hook answered. For a provider whose hook bundles
+      // one-off grants in — Raccoon adds the 3000-credit onboarding and
+      // sign-up rewards to the 300-credit daily grant — that number was never
+      // the day's check-in, and a record written before the measurement
+      // existed still carries it. Such a record is repaired at read time: the
+      // reward is dropped rather than shown as a figure Lane cannot vouch for.
+      // Re-measuring is impossible once the grant has landed, and the next
+      // check-in records the right number.
+      const measuredByWindow = Boolean(String(ownerOf(account)?.checkinRewardWindow || ""));
+      const trustworthy = !measuredByWindow || record?.rewardMeasured === true;
       return {
         id: account.id,
         label: account.label,
         enabled: account.enabled,
         date: record?.date || "",
         status: record?.date === today ? record.status : record ? "stale" : "none",
-        reward: record?.reward || "",
+        reward: trustworthy ? record?.reward || "" : "",
         message: record?.message || "",
         at: record?.at || "",
         error: record?.error || ""

@@ -28,10 +28,10 @@ const SANITIZE = read(path.join(ROOT, "src/sanitize.js"));
 const TRAE = read(path.join(ROOT, "src/trae.js"));
 const PKG = JSON.parse(read(path.join(ROOT, "package.json")));
 const LOCK = JSON.parse(read(path.join(ROOT, "package-lock.json")));
-const INTEGRITY = "sha512-MjfrDjs1OXIt8KmxlmmdzlxB06kuPRc4/vao89AiYgoMra8ooT0VXmsuJxAE+Cp072LL6nZo3YVXFIgQXXCvDg==";
-const TRAE_INTEGRITY = "sha512-/v7OUUAz4DMMxEd25sRf+SeDrqakyWh8AJfZXTGOegqCRmJHnKyM3KpSWFxwmJxHDc34/ldcsyJrTpUHzZqmVg==";
-const QODER_INTEGRITY = "sha512-WtcGadddZDTbSq9u4Ifyz3FPnS8W0Uk7d/AvaLiPO1i+yLANgriQTvKDqipUjKN6sZ7YaGy2FrDbv4/Dd9jgaQ==";
-const KIRO_INTEGRITY = "sha512-wWeqkz798Jj0sGTanCLPxmrDeytu3Rf1G9U3Is1FZ0Ief85oAJj0SUFnbsHx7/1jvNy2PBjTAm9TUImVRbmCSQ==";
+const INTEGRITY = "sha512-LlHfWn+z0xphwEIo5sXHOt4mDCfXtDSdUczKvkBsk1NyoIpABPM3D/nfF1LRhO+BG0DaLgIcansROL9bGdC6yQ==";
+const TRAE_INTEGRITY = "sha512-SHhxv78JkU8yQAGMv8qkMwljqbGAlQsKAQGFzC7jCLqyWb1Do6SZilP2VS3J0bD/49pqCliX+Kk8YwIlc1NY0Q==";
+const QODER_INTEGRITY = "sha512-djUUmTqNHVRJ12+QIKtoIVpdapL67LRv7AJ+x+tvd5t5aCtEMgsHy2xiGnCkzftU77n50+hSAaw/ZHimSGosFw==";
+const KIRO_INTEGRITY = "sha512-1MLthOoyLPUFLj14TUMkdvWKctRoxWAo8NhRmpq4Wz24D9vklgFnSrib3QKd0xyR3zSZnMnK8e9g0vMn52vbPg==";
 
 /** Pull one file out of a gzip tarball without a tar dependency. */
 function untarOne(gz, wanted) {
@@ -51,7 +51,7 @@ function untarOne(gz, wanted) {
 
 test("the copy is traceable, and any local change is recorded", () => {
   const copy = fs.readFileSync(path.join(VENDOR, "index.mjs"));
-  const tgz = fs.readFileSync(path.join(ORIGINALS, "opencode-workbuddy-auth-0.2.52.tgz"));
+  const tgz = fs.readFileSync(path.join(ORIGINALS, "opencode-workbuddy-auth-0.2.64.tgz"));
   assert.equal(
     "sha512-" + crypto.createHash("sha512").update(tgz).digest("base64"),
     INTEGRITY,
@@ -79,7 +79,7 @@ test("the copy is traceable, and any local change is recorded", () => {
 
 test("the Trae copy is traceable, and any local change is recorded", () => {
   const copy = fs.readFileSync(path.join(TRAE_VENDOR, "index.mjs"));
-  const tgz = fs.readFileSync(path.join(ORIGINALS, "opencode-trae-auth-0.2.64.tgz"));
+  const tgz = fs.readFileSync(path.join(ORIGINALS, "opencode-trae-auth-0.2.65.tgz"));
   assert.equal(
     "sha512-" + crypto.createHash("sha512").update(tgz).digest("base64"),
     TRAE_INTEGRITY,
@@ -102,7 +102,7 @@ test("the Trae copy is traceable, and any local change is recorded", () => {
     assert.ok(!saysNone, "a modified copy must remove the 'None.' line");
     assert.ok(bullets.length > 0, "a modified copy must list its changes as bullets in NOTICE.md");
   }
-  assert.match(notice, /0\.2\.64/);
+  assert.match(notice, /0\.2\.65/);
 });
 
 test("the Trae browser callback binds state and does not grant wildcard CORS", () => {
@@ -115,7 +115,7 @@ test("the Trae browser callback binds state and does not grant wildcard CORS", (
 
 test("the Qoder copy is traceable, and any local change is recorded", async () => {
   const copy = fs.readFileSync(path.join(QODER_VENDOR, "index.mjs"));
-  const tgz = fs.readFileSync(path.join(ORIGINALS, "opencode-qoder-auth-0.2.89.tgz"));
+  const tgz = fs.readFileSync(path.join(ORIGINALS, "opencode-qoder-auth-0.2.94.tgz"));
   assert.equal(
     "sha512-" + crypto.createHash("sha512").update(tgz).digest("base64"),
     QODER_INTEGRITY,
@@ -125,7 +125,7 @@ test("the Qoder copy is traceable, and any local change is recorded", async () =
   assert.ok(fromTarball, "package/index.mjs is in the Qoder tarball");
   assert.equal(sha256(copy), sha256(fromTarball), "the vendored Qoder copy is byte-identical");
   const notice = read(path.join(QODER_VENDOR, "NOTICE.md"));
-  assert.match(notice, /0\.2\.89/);
+  assert.match(notice, /0\.2\.94/);
   assert.match(notice, /Local modifications/);
   assert.match(notice, /None\./);
 });
@@ -145,21 +145,21 @@ test("the agy-cli copy is traceable to its upstream commit and records its one l
   const notice = read(path.join(vendor, "NOTICE.md"));
   // Not on npm (404 in both registries), so the provenance is the commit and
   // the per-file SHA-256s, the same rule the CodeArts copy follows.
-  assert.match(notice, /0\.1\.205/);
-  assert.match(notice, /5176678054ea5ad4c5d074063583f84748b4f733/);
+  assert.match(notice, /0\.1\.237/);
+  assert.match(notice, /f3bd894ec9f47701467daba00d5135052b03c1b9/);
   assert.match(notice, /not published on npm/);
   assert.match(notice, /Local modifications/);
   // The one local change: honor Lane's prebuilt nc.exe instead of requiring a
   // Bun host. The notice records it as a bullet, not "None."
   assert.doesNotMatch(notice, /^None\.\s*$/m);
   assert.match(notice, /`index\.mjs`.*AGY_BRIDGE_NC_EXE/);
-  for (const name of ["index.mjs", "package.json", "opencode.mjs", "LICENSE"]) {
+  for (const name of ["index.mjs", "package.json", "opencode.mjs", "LICENSE", "history-gc.mjs"]) {
     const sha = sha256(fs.readFileSync(path.join(vendor, name)));
     assert.ok(notice.includes(sha), `${name}'s SHA-256 is recorded in NOTICE.md`);
   }
   assert.ok(fs.existsSync(path.join(vendor, "NOTICE.upstream.md")), "the upstream notice is kept");
   const pkg = JSON.parse(read(path.join(vendor, "package.json")));
-  assert.equal(pkg.version, "0.1.205");
+  assert.equal(pkg.version, "0.1.237");
   assert.equal(pkg.license, "MIT");
   assert.match(read(path.join(ROOT, "THIRD_PARTY_NOTICES.md")), /opencode-agy-cli-auth/);
 });
@@ -193,17 +193,17 @@ test("the CodeArts copy is traceable to its upstream commit", () => {
   // SHA-256 instead, and this holds the two together.
   const vendor = path.join(ROOT, "vendor/codearts-auth");
   const notice = read(path.join(vendor, "NOTICE.md"));
-  assert.match(notice, /0\.3\.22/);
-  assert.match(notice, /4e0cdabbbae17eaab9d62b2995f90033362b92b9/);
+  assert.match(notice, /0\.3\.35/);
+  assert.match(notice, /c5cc1f07b0be65434d049de601428c7d235bdff6/);
   assert.match(notice, /not published on npm/);
   assert.match(notice, /Local modifications/);
   assert.match(notice, /None\./);
-  for (const name of ["index.mjs", "opencode.mjs", "opencode2.mjs", "README.md", "LICENSE"]) {
+  for (const name of ["index.mjs", "client-profile.mjs", "opencode.mjs", "opencode2.mjs", "README.md", "LICENSE"]) {
     const sha = sha256(fs.readFileSync(path.join(vendor, name)));
     assert.ok(notice.includes(sha), `${name}'s SHA-256 is recorded in NOTICE.md`);
   }
   const pkg = JSON.parse(read(path.join(vendor, "package.json")));
-  assert.equal(pkg.version, "0.3.22");
+  assert.equal(pkg.version, "0.3.35");
   assert.equal(pkg.license, "MIT");
   // The CodeArts package carries its own authors' MIT text, not the
   // magpie-community notice the other three copies ship.
@@ -238,7 +238,7 @@ test("Lane loads the CodeArts copy by path, not from node_modules", () => {
 
 test("the Kiro copy is traceable, and it carries no Lane patch", () => {
   const vendor = path.join(ROOT, "vendor/kiro-auth");
-  const tgz = fs.readFileSync(path.join(ORIGINALS, "opencode-kiro-auth-0.1.51.tgz"));
+  const tgz = fs.readFileSync(path.join(ORIGINALS, "opencode-kiro-auth-0.1.55.tgz"));
   assert.equal(
     "sha512-" + crypto.createHash("sha512").update(tgz).digest("base64"),
     KIRO_INTEGRITY,
@@ -255,13 +255,13 @@ test("the Kiro copy is traceable, and it carries no Lane patch", () => {
     );
   }
   const pkg = JSON.parse(read(path.join(vendor, "package.json")));
-  assert.equal(pkg.version, "0.1.51");
+  assert.equal(pkg.version, "0.1.55");
   assert.equal(pkg.license, "MIT");
   // The tarball carries no LICENSE of its own; NOTICE.md records that.
   assert.equal(fs.existsSync(path.join(vendor, "LICENSE")), false);
   const notice = read(path.join(vendor, "NOTICE.md"));
-  assert.match(notice, /0\.1\.51/);
-  assert.match(notice, /f27c35b8d589715b57c794ba6b847b1406567f7d/, "the npm shasum is recorded");
+  assert.match(notice, /0\.1\.55/);
+  assert.match(notice, /a8fba54d9757dd58ed0234e7071d8c31b9e38417/, "the npm shasum is recorded");
   assert.match(read(path.join(ROOT, "THIRD_PARTY_NOTICES.md")), /opencode-kiro-auth/);
 });
 

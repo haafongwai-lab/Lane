@@ -38,10 +38,13 @@
  * renderer cannot import from `src/`.
  */
 
-// One rule, several spellings: the total, the plan's grant, and the pools
-// that lapse on their own dates.
+// One rule, several spellings: the total, the plan's grant, the daily pool
+// that is part of it, and the pools that lapse on their own dates.
 const CREDIT_NAMES = {
   total: ["Total credits", "总积分"],
+  // Raccoon's daily check-in pool: 300 a day, each slice good for 7 days. It
+  // is a slice of the aggregate "Credits" beside it, not another balance.
+  daily: ["Daily pool", "每日池"],
   plan: ["Credits", "基础积分包"],
   extra: ["Extra credits", "Add-on credits", "Shared credits", "Dedicated credits", "按需积分包", "赠送积分包"]
 };
@@ -100,6 +103,10 @@ export function creditWindowOf(usage) {
     }
   }
   if (plan) return plan;
+  // A build that reports only the daily pool still has a balance to show, and
+  // it is the only one there is.
+  const daily = firstOf(CREDIT_NAMES.daily);
+  if (daily) return daily;
   // Trae Global reports a dollar entitlement window rather than credits.
   const dollar = windows.find((item) => item?.unit === "usd" || item?.name === "Dollar Usage");
   if (dollar) return dollar;
@@ -136,12 +143,74 @@ export function creditWindowOf(usage) {
 export function creditBreakdown(usage) {
   const windows = Array.isArray(usage?.windows) ? usage.windows : [];
   const rows = [];
+  // Raccoon reports the daily check-in pool *inside* its aggregate "Credits"
+  // window, not beside it: the 300-credit grant is part of the account's whole
+  // balance, and only it lapses. Listed as two independent rows the two figures
+  // would read as more than the account holds, so the pair is split into what
+  // lapses and what does not.
+  const dailyWindow = windows.find((item) => CREDIT_NAMES.daily.includes(item?.name) && !isTokenWindow(item));
+  const aggregateWindow = windows.find((item) => CREDIT_NAMES.plan.includes(item?.name) && !isTokenWindow(item));
+  const dailyLimit = Number(dailyWindow?.limit) || 0;
+  const aggregateLimit = Number(aggregateWindow?.limit) || 0;
+  // Only when the aggregate really covers the pool: a build that reports a
+  // pool larger than its aggregate is reporting two separate balances, and
+  // splitting would invent a negative remainder.
+  const nested = dailyLimit > 0 && aggregateLimit >= dailyLimit;
+  if (nested) {
+    const dailyUsed = Number.isFinite(Number(dailyWindow.amount))
+      ? Number(dailyWindow.amount)
+      : (Number(dailyWindow.used) || 0) / 100 * dailyLimit;
+    const aggregateUsed = Number.isFinite(Number(aggregateWindow.amount))
+      ? Number(aggregateWindow.amount)
+      : (Number(aggregateWindow.used) || 0) / 100 * aggregateLimit;
+    // The pool is the slice the vendor draws from first, so the aggregate's
+    // remainder is what is left once the pool is taken out of it.
+    const restLimit = aggregateLimit - dailyLimit;
+    const restUsed = Math.max(0, Math.min(restLimit, aggregateUsed - dailyUsed));
+    rows.push({
+      label: "每日签到积分",
+      kind: "daily",
+      used: dailyUsed,
+      limit: dailyLimit,
+      left: Math.max(0, dailyLimit - dailyUsed),
+      lapsesAt: dailyWindow.runsOutAt || "",
+      resetsAt: "",
+      orderAt: dailyWindow.runsOutAt || "",
+      // The vendor spends the lapsing pool first, which is the whole reason
+      // the two are shown apart.
+      first: true
+    });
+    if (restLimit > 0) {
+      rows.push({
+        // One name for every one-off reward the vendor pays into the same
+        // balance: the desktop onboarding grant, the sign-up pack and the
+        // invite-a-friend reward all arrive as `reward_grant` bills, and the
+        // plugin's usage hook merges them into this one aggregate — it exposes
+        // no per-bill figure, so Lane cannot itemise them and must not pretend
+        // to. Naming just two of them read as if a third had gone missing.
+        label: "一次性奖励积分",
+        // Not "extra": those lapse on their own day. These never expire, so
+        // the row must not promise they will be lost.
+        kind: "grant",
+        used: restUsed,
+        limit: restLimit,
+        left: Math.max(0, restLimit - restUsed),
+        lapsesAt: "",
+        resetsAt: "",
+        orderAt: ""
+      });
+    }
+    return rows;
+  }
   // `plan` renews with the cycle; `extra` lapses on its own date. The plan
   // row is the one the upstream's own reset date belongs to. A build can
   // report more than one extra pool (CodeArts reports two), and each is its
   // own row: they lapse on their own days, and the vendor's own name for a
   // bucket is clearer than a shared label.
   for (const [names, label, kind] of [
+    // A pool reported as its own balance rather than inside an aggregate: it
+    // still lapses, and it is still what routing must spend first.
+    [CREDIT_NAMES.daily, "每日签到积分", "daily"],
     [["Credits"], "赠送积分", "plan"],
     [["基础积分包"], "基础积分包", "plan"],
     [["Extra credits", "Add-on credits"], "签到与额外积分", "extra"],

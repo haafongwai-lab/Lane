@@ -1,14 +1,14 @@
 # Vendored Trae auth plugin
 
 index.mjs, opencode.mjs and README.md in this directory are a copy of
-`@magpie-community/opencode-trae-auth@0.2.64`, as published on npm. The
+`@magpie-community/opencode-trae-auth@0.2.65`, as published on npm. The
 published `index.mjs` SHA-256 was
-`9BA05D1AF839C25717701779549B7CB6F71BB03214EAF9B436939F6BDF4D1092`; the copy
+`2CEF4031E2D19C75F1B8D1D1FFD110044D308C6F1F798B4E35D6AC6FAF3B2C3E`; the copy
 Lane ships — the same file plus the local patch recorded below — has SHA-256
-`F512FA294469B92DECD08C00E37ABC798B64A15C31CA21B51D6D2EF6BBC82C2E`.
+`227D219A56FEB77237284F93D8611C65DC48418EFA5A4D07265D429A39C2BE0F`.
 
 - Upstream source: <https://github.com/magpie-community/plugins/tree/main/packages/trae>
-- Version: `0.2.64`
+- Version: `0.2.65`
 - License: MIT — see `LICENSE` (Copyright (c) 2026 magpie-community contributors)
 - Why: a fresh clone must build and run even if the registry is unreachable.
 
@@ -22,19 +22,19 @@ dependency. The directory's own `package.json` only identifies the copy.
   serves those models only to paid identities, and asking for one on a free
   account answers `4001` on every function. Lane shows such a model as 需订阅
   (`desktop/format.js`); a model whose entry says nothing carries no flag.
-  Re-applied on 0.2.60, 0.2.61 and now 0.2.64; the first two anchors
+  Re-applied on 0.2.60, 0.2.61, 0.2.64 and now 0.2.65; the first two anchors
   (`seesOf`'s block, `modelOf`'s tail after `...traeRateOf(m)`) are unchanged
-  from 0.2.57. The third — the `_internal` export — drifted: 0.2.64 added
-  `settleMs: SETTLE_MS,` at the start of that same line, so the patch now
-  inserts `needsSubscriptionOf` after `chatModel` on the new line. No other
-  change was needed.
+  from 0.2.57. The third — the `_internal` export — drifted again: 0.2.65 added
+  `seatTokenPoolOf`, `tokenBilled` and `tokenSeatOf` to that same line, so the
+  patch now inserts `needsSubscriptionOf` after `chatModel` on the new line. No
+  other change was needed. 36 lines, `+36 / -7`.
 - The browser callback binds a random `state` into `auth_callback_url` and
   refuses a callback that does not carry the same value. The callback no longer
   answers `Access-Control-Allow-Origin: *`; a top-level browser navigation does
   not need CORS, and a page that could read the callback response could also
   drive a sign-in with tokens it chose.
 
-The patch still earns its place on 0.2.64 even though upstream filters some
+The patch still earns its place on 0.2.65 even though upstream filters some
 models by plan: that filter is **Trae CN only** (`site.plans` exists for
 `trae-cn` alone), it is skipped for enterprise seats, and it holds nothing back
 when the plan read fails — in all three cases the list is served whole and
@@ -45,35 +45,25 @@ Global, which has no plan table, it is the only signal.
 `test/vendor-plugin.test.js` enforces that a modified copy records its changes
 here.
 
-## What 0.2.62 — 0.2.64 add
+## What 0.2.65 adds
 
-Three releases: a renewal that fails to save is kept, the Trae IDE's own model
-lists are asked, and an empty list stops reading as an account with no models.
+One release: a tenant whose seat pool is counted in tokens, not money.
 
-- **0.2.62 — a renewal that fails to save is retried and kept**
-  (`SETTLE_MS`, `saveRenewal`, `storedNewer`, plugins#1909): Trae spends the
-  refresh token a renewal replaces, so one that never reaches the store signs
-  the account out at the next start. `saveRenewal` tries three times, logs a
-  failure, and keeps the renewal by the token it spent; `fresh` saves it again
-  at the next use and `refresh` hands it to magpie. A refused refresh token is
-  waited on (`SETTLE_MS`, 250/500/750 ms) for another process of magpie's to
-  save what it got before the account is taken as signed out.
-- **0.2.63 — the Trae IDE's own model lists** (`FUNCTIONS`, `builder_v3`,
-  `builder`): Trae CN 3.4.24's `refreshModelListConfig` asks the IDE's Builder
-  agent's list beside `chat_v3` and `solo_agent`, so a model the IDE offers
-  only there (a free model in its picker) wasn't listed. Both are asked last,
-  so a model SOLO lists too keeps its function.
-- **0.2.64 — an empty list is a failed read** (`FELL_BACK`,
-  `magpie.fellBack`, plugins#1928): since 2026-12-03 Trae Global's
-  `get_detail_param` answers 200 with an empty list for every function while
-  the batch carries the lists. A batch that timed out or came back cut short
-  fell through to those always-empty lists and the account was handed the
-  short fallback list as its own. Now a read where neither gives a model
-  throws, the last list that answered stands, and magpie is told the list
-  wasn't read now (`Symbol.for("magpie.fellBack")`) so it keeps its own.
+- **A token-metered seat pool** (`TOKEN_PRODUCTS`, `tokenBilled`,
+  `seatTokenPoolOf`, `tokenSeatOf`, `tokenCount`, `GetUserInfo`, plugins#1989):
+  the console's `GetUserInfo` names the tenant's product
+  (`Data.TenantInfoBase.ProductType`), and TeamStarter (210), TeamGroup (220),
+  TeamFlagship (230) and PrivateEnt (310) count their seat pool in tokens.
+  `seat_pool_token_quota` is in units of 10,000 tokens; what the account's own
+  seat used is each model's `total_token_usage`, reset with the console's
+  period. A product that did not answer is read as money, as before — a
+  money-billed tenant's quota carries a token figure too (#1040), and a real
+  tenant's money pool of ¥0 was a money tenant's (#1143).
 
-The host set is unchanged (12) and the path set unchanged (15), so
-`docs/egress-baseline.txt` / `docs/egress-paths-baseline.txt` need no change.
+The host set is unchanged (12). The path set is now 16: the new
+`/cloudide/api/v3/trae/GetUserInfo` is asked on the same enterprise console
+host the other seat reads use, and is recorded in
+`docs/egress-paths-baseline.txt`.
 
 ## Egress
 

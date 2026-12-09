@@ -1,12 +1,13 @@
 {
   "name": "@lane/codearts-auth",
-  "version": "0.3.22",
-  "description": "Vendored copy of @magpie-community/opencode-codearts-auth 0.3.22 (MIT) for Huawei Cloud CodeArts (码道)",
+  "version": "0.3.35",
+  "description": "Vendored copy of @magpie-community/opencode-codearts-auth 0.3.35 (MIT) for Huawei Cloud CodeArts (码道)",
   "type": "module",
   "main": "./opencode.mjs",
   "exports": "./index.mjs",
   "files": [
     "index.mjs",
+    "client-profile.mjs",
     "opencode.mjs",
     "opencode2.mjs",
     "README.md",

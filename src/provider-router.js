@@ -10,6 +10,7 @@ import { QoderProvider } from "./qoder.js";
 import { CodeArtsProvider } from "./codearts.js";
 import { KiroProvider } from "./kiro.js";
 import { AgyCliProvider } from "./agy-cli.js";
+import { RaccoonProvider } from "./raccoon.js";
 import { restrictModels, PROVIDER_PREFIXES } from "./model-gate.js";
 import { modelLabel } from "./models.js";
 
@@ -24,7 +25,8 @@ export const SITE_PROVIDER = {
   codearts: "codearts",
   "codearts-intl": "codearts",
   kiro: "kiro",
-  "agy-cli": "agy-cli"
+  "agy-cli": "agy-cli",
+  raccoon: "raccoon"
 };
 
 export function providerOfSiteName(site) {
@@ -86,7 +88,7 @@ function uniqueSuffix(modelId, accountId, used) {
 }
 
 export class ProviderRouter {
-  constructor({ env = process.env, workbuddy = null, trae = null, qoder = null, codearts = null, kiro = null, agyCli = null } = {}) {
+  constructor({ env = process.env, workbuddy = null, trae = null, qoder = null, codearts = null, kiro = null, agyCli = null, raccoon = null } = {}) {
     this.env = env;
     this.providers = {
       workbuddy: workbuddy || new WorkBuddyProvider({ env }),
@@ -94,7 +96,8 @@ export class ProviderRouter {
       qoder: qoder || new QoderProvider({ env }),
       codearts: codearts || new CodeArtsProvider({ env }),
       kiro: kiro || new KiroProvider({ env }),
-      "agy-cli": agyCli || new AgyCliProvider({ env })
+      "agy-cli": agyCli || new AgyCliProvider({ env }),
+      raccoon: raccoon || new RaccoonProvider({ env })
     };
     // Named handles kept for callers that already reach for one provider.
     this.workbuddy = this.providers.workbuddy;
@@ -103,6 +106,7 @@ export class ProviderRouter {
     this.codearts = this.providers.codearts;
     this.kiro = this.providers.kiro;
     this.agyCli = this.providers["agy-cli"];
+    this.raccoon = this.providers.raccoon;
     this.routeFile = path.join(dataDir(env), "provider-route.json");
     this.ready = false;
     this.route = null;
@@ -120,15 +124,16 @@ export class ProviderRouter {
   async init() {
     if (this.ready) return this;
     // A broken optional upstream must not take the primary one down: a
-    // truncated Trae, Qoder, CodeArts or Kiro account file is that provider's
-    // problem, not a WorkBuddy outage.
+    // truncated Trae, Qoder, CodeArts, Kiro, agy-cli or Raccoon account file
+    // is that provider's problem, not a WorkBuddy outage.
     await Promise.all([
       this.workbuddy.init(),
       this.trae.init().catch(() => null),
       this.qoder.init().catch(() => null),
       this.codearts.init().catch(() => null),
       this.kiro.init().catch(() => null),
-      this.agyCli.init().catch(() => null)
+      this.agyCli.init().catch(() => null),
+      this.raccoon.init().catch(() => null)
     ]);
     this.route = await this.readRoute();
     this.ready = true;

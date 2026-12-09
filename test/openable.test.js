@@ -29,7 +29,10 @@ test("the sign-in pages the plugins actually return are openable", () => {
     "https://codearts.huaweicloud.com/portal/authorize?client_id=codearts-agent",
     "https://codearts.ap-southeast-1.huaweicloud.com/portal/authorize?client_id=codearts-agent",
     "https://auth.huaweicloud.com/authui/login?site=intl",
-    "https://copilot.tencent.com/"
+    "https://copilot.tencent.com/",
+    // Raccoon: the vendor's own authorize page, with the loopback return the
+    // desktop callback contract asks for.
+    "https://xiaohuanxiong.com/code/authorize?login_source=desktop&state=abc"
   ]) {
     assert.equal(openableUrl(url), new URL(url).href, url);
   }
@@ -96,7 +99,9 @@ test("the allowlist is exactly the named hosts and the two families", () => {
       "www.trae.ai",
       "www.trae.cn",
       "www.workbuddy.ai",
-      "www.workbuddy.cn"
+      "www.workbuddy.cn",
+      // Raccoon's own authorize page.
+      "xiaohuanxiong.com"
     ]
   );
   // Suffix-matched, so each of these reaches every organization and region.

@@ -101,7 +101,13 @@ export const ALLOW_HOSTS = new Map([
   ["www.googleapis.com", "Google userinfo (the signed-in account's email)"],
   ["storage.googleapis.com", "agy CLI binary download (release manifest)"],
   ["antigravity.google", "Antigravity install page and install scripts"],
-  ["antigravity-cli-auto-updater-974169037036.us-central1.run.app", "agy CLI update manifest"]
+  ["antigravity-cli-auto-updater-974169037036.us-central1.run.app", "agy CLI update manifest"],
+  // ---- Raccoon (商汤小浣熊, xiaohuanxiong.com) ----
+  // One host serves the whole service: the authorize page, the token exchange,
+  // the model catalogue, chat completions, credits and the daily grant. The
+  // plugin reads the desktop app's own auth.json from this machine instead of
+  // the network, so the app itself is not a host.
+  ["xiaohuanxiong.com", "sign-in, tokens, models, chat, credits and the daily grant"]
 ]);
 
 // Domain families each provider owns. A host under one of these is treated as
@@ -153,7 +159,12 @@ export const VENDOR_FAMILIES = [
   "awsapps.com",
   // Google's API domain used for the account email read at sign-in. The agy
   // binary runs outside Lane's fetch, so its own traffic is not in this scope.
-  "googleapis.com"
+  "googleapis.com",
+  // SenseTime's Raccoon. The plugin builds no host from a server response, but
+  // the sign-in page's own asset host (`sta-volc.xiaohuanxiong.com`) and any
+  // future regional endpoint are SenseTime's, so the family keeps a valid
+  // service host from reading as a third party.
+  "xiaohuanxiong.com"
 ];
 
 /** True when `host` equals, or is a subdomain of, one of `families`. */

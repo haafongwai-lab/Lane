@@ -14,7 +14,8 @@
  * `https://app.kiro.dev/signin?...` — or, for an AWS sign-in, the
  * organization's own Start URL under `*.awsapps.com` and the region's OIDC
  * authorize page under `oidc.<region>.amazonaws.com`. agy-cli opens Google's
- * own consent page (`accounts.google.com`) for agy's sign-in.
+ * own consent page (`accounts.google.com`) for agy's sign-in, and Raccoon
+ * its own authorize page on `https://xiaohuanxiong.com/code/authorize?...`.
  * API traffic goes to the providers' own gateways. The check-in card links
  * the project's own repository, so github.com is openable too. Anything else
  * is refused.
@@ -45,6 +46,10 @@ const OPENABLE_HOSTS = new Set([
   "view.awsapps.com",
   // agy-cli's sign-in opens Google's consent page.
   "accounts.google.com",
+  // Raccoon signs in on its own site: the authorize page lives on
+  // xiaohuanxiong.com. The page loads its own assets (a CDN subdomain) in the
+  // browser, which is not a URL Lane opens, so only the exact host is listed.
+  "xiaohuanxiong.com",
   "github.com"
 ]);
 

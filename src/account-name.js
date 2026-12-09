@@ -53,6 +53,10 @@ export function looksLikeId(value) {
   return (
     /^iam::/i.test(text) ||
     /^urn:/i.test(text) ||
+    // Raccoon's JWT names the signer `Raccoon-pu-<uuid>` (or `Raccoon-<uid>`):
+    // the provider's own product name in front of an opaque id. The card
+    // should show the account's masked phone instead.
+    /^Raccoon-[\w-]+$/i.test(text) ||
     /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(text) ||
     /^[0-9a-f]{16,}$/i.test(text) ||
     /^\d{8,}$/.test(text)
